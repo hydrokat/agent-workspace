@@ -56,6 +56,28 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(plannerText.includes('Test Cleanup'), 'spec-planner SKILL.md has Test Cleanup mandate');
   });
 
+  it('spec-planner threat-models with STRIDE where applicable and scaffolds it in the templates', () => {
+    const plannerText = skill('spec-planner');
+    const categories = ['Spoofing', 'Tampering', 'Repudiation', 'Information Disclosure', 'Denial of Service', 'Elevation of Privilege'];
+    const workflow = plannerText.split('### 3b. Threat Model With STRIDE (Where Applicable)')[1]?.split('\n### ')[0];
+    assert.ok(workflow, 'Workflow 3b exists');
+    for (const category of categories) assert.ok(workflow.includes(`**${category}**`), category);
+    assert.match(workflow, /\*\*When STRIDE applies\*\*/);
+    assert.match(workflow, /\*\*When `N\/A` applies\*\*/);
+    assert.ok(workflow.includes('## Threat Model (STRIDE)') && workflow.includes('malicious-payloads.md'));
+    assert.match(plannerText.split('\n---\n')[0], /description:.*STRIDE threat modeling/);
+    assert.match(plannerText, /- \*\*Threat Modeling \(STRIDE\)\*\*:/);
+    for (const workflowName of ['### 5. Creating a New Phase', '### 6. Adding a Task to an Existing Phase']) {
+      assert.ok(plannerText.split(workflowName)[1].split('\n### ')[0].includes('**Threat Model With STRIDE (Where Applicable)**'), workflowName);
+    }
+    const impl = readFile(dir, '.agents/skills/spec-planner/assets/impl.md');
+    assert.ok(impl.indexOf('## Threat Model (STRIDE)') > 0 && impl.indexOf('## Threat Model (STRIDE)') < impl.indexOf('## UI Mockups'));
+    for (const category of categories) assert.ok(impl.includes(`${category} (`), category);
+    const task = readFile(dir, '.agents/skills/spec-planner/assets/task.md');
+    assert.ok(task.includes('- [ ] STRIDE threat model reviewed (or N/A'));
+    assert.ok(task.includes('- **STRIDE Mitigations & Sad-Path Tests**: ['));
+  });
+
   const NEW_SKILLS = {
     'spec-explain': { command: '/spec-explain', files: ['assets/explanation.md'] },
     explain: { command: '/explain', files: ['scripts/locate.py', 'assets/technical.md', 'assets/non-technical.md'] },

@@ -1,6 +1,6 @@
 ---
 name: specs-planner
-description: Use when the user asks to create implementation plans, start a new phase, break down work into /specs/ tasks, or invoke /spec-plan, /spec-planner, /spec-planning, or /specs-planner. Captures branch strategy, repo-scoped p-### phase directories, t-### task files, involved repositories, requirement type, codebase structure, UI mockups for frontend/UI work, existing implementation patterns, regression gates, task files, delivery gates, PR review loops, pipeline loops, cleanup, and merge readiness.
+description: Use when the user asks to create implementation plans, start a new phase, break down work into /specs/ tasks, or invoke /spec-plan, /spec-planner, /spec-planning, or /specs-planner. Captures branch strategy, repo-scoped p-### phase directories, t-### task files, involved repositories, requirement type, codebase structure, STRIDE threat modeling where applicable, UI mockups for frontend/UI work, existing implementation patterns, regression gates, task files, delivery gates, PR review loops, pipeline loops, cleanup, and merge readiness.
 ---
 
 # Specs Planner
@@ -62,6 +62,25 @@ Classify every implementation requirement before tasking it:
 
 Use the classification to choose branch type, testing strategy, regression coverage, rollout notes, and review focus. When a task contains mixed work, split it or clearly label the primary classification and any secondary impacts.
 
+### 3b. Threat Model With STRIDE (Where Applicable)
+Before tasking, decide whether the phase needs a STRIDE threat model and record the result in the `## Threat Model (STRIDE)` section of `impl.md`.
+
+**When STRIDE applies**: the phase adds or changes authentication or session identity, authorization or privileges, public or internal APIs, IPC or webhooks, user-controlled input or file paths, subprocess or shell execution, persisted secrets, state, or audit logs, third-party integrations, multi-agent trust boundaries, or resource and rate limits.
+
+**When `N/A` applies**: the phase has no trust boundary, input, auth, data-store, privilege, execution, or resource-limit surface, for example docs or copy, comments, visual-only styling, or an internal refactor that adds no new input, permission, persisted state, or execution path. Replace the whole section with one line: `N/A — <rationale>`. A bare `N/A` is not enough.
+
+When STRIDE applies:
+1. Fill **Applicability** and **Trust Boundaries & Data Flows**: the actors, components, and data that cross each boundary the phase touches.
+2. Walk every category against those boundaries and fill its table row with the concrete threat, the mitigation, and the owning `t-###` with its sad-path test. Mark a single category `N/A` with a reason when it truly does not apply.
+   - **Spoofing** (Authentication): a caller, session, or identity is impersonated. Mitigate with strong authentication, verified caller identity, and token or session binding.
+   - **Tampering** (Integrity): data, config, argv, or paths are modified without authorization. Mitigate with input and schema validation, canonical path containment, integrity checks, and atomic writes.
+   - **Repudiation** (Non-repudiation): actions cannot be attributed or security events are silenced. Mitigate with append-only or tamper-evident audit logs recording actor, timestamp, and correlation ID.
+   - **Information Disclosure** (Confidentiality): PII, secrets, internal IDs, prompts, or stack traces leak. Mitigate with redaction, environment scrubbing, hashed public identifiers (`knowledgebase/guidelines/security.md`), least-privilege file modes such as `0o600`, and sanitized errors.
+   - **Denial of Service** (Availability): unbounded inputs, processes, locks, or queues exhaust resources. Mitigate with size and depth caps, timeouts, rate limits, non-blocking I/O, and bounded concurrency.
+   - **Elevation of Privilege** (Authorization): RBAC or IDOR checks are bypassed or an isolation boundary is escaped. Mitigate with fail-closed authorization enforced at the core or backend boundary and least privilege.
+3. Turn every mitigation into work: an objective in the owning task, an entry in that task's `## Security` (`STRIDE threat model reviewed` checkbox and **STRIDE Mitigations & Sad-Path Tests**), and a malicious-input or abuse-case test drawn from `knowledgebase/best-practices/malicious-payloads.md` when it exists.
+4. For tasks with no security surface, tick the STRIDE checkbox with its `N/A` wording and write `N/A` in **STRIDE Mitigations & Sad-Path Tests**.
+
 ### 4. Add UI Mockups For Frontend/UI Work
 When a phase or task creates or changes user-facing frontend/UI behavior, include UI mockups before implementation tasking is finalized.
 
@@ -95,6 +114,7 @@ When a user asks to "create a plan" for a new milestone:
 3. Complete **Inspect The Existing Codebase**.
 4. Complete **Identify Repository Scope And Phase Name**.
 5. Complete **Classify Requirements**.
+5b. Complete **Threat Model With STRIDE (Where Applicable)**.
 6. Complete **Add UI Mockups For Frontend/UI Work**.
 6b. Complete **Check Active & Planned Work**.
 6c. Complete **Sprint Sizing & Sprint Integration**: if oversized, split into multiple cohesive phases and invoke `/pm-new-sprint`. If fitting into an active open sprint, run `sprints.py add-phase`. If active sprint is locked, require `--hotfix` and reason or defer to next sprint.
@@ -103,7 +123,7 @@ When a user asks to "create a plan" for a new milestone:
    `python3 .agents/skills/spec-planner/scripts/specs.py new-phase (--repo <repo-slug> | --multi) --title "<phase title>" --branch <working-branch> --target <merge-branch> [--pattern "<branch pattern>"] [--pattern-source "<source>"]`
    It writes `specs/p-###-[repo-or-multi]/impl.md` from `assets/impl.md` and the delivery task `t-001.md` from `assets/delivery-task.md`, with the numbers, branches, and scope filled in.
 9. Add each implementation task: `python3 .agents/skills/spec-planner/scripts/specs.py new-task <phase> --title "<title>" --type "<New Feature|Enhancement|Bug Fix>" [--depends t-###…] [--paths <path>…]`. It renders `assets/task.md`, inserts the task before the delivery task, renumbers the delivery task so it stays last, and updates the `impl.md` Timeline and Tasks lists.
-10. Fill every `[...]` placeholder in `impl.md` and the task files with the real plan content (description, classification, knowledge references, codebase guide, structure diagram, UI mockups, objectives, and the rest). Leave nothing in brackets.
+10. Fill every `[...]` placeholder in `impl.md` and the task files with the real plan content (description, classification, knowledge references, codebase guide, structure diagram, STRIDE threat model, UI mockups, objectives, and the rest). Leave nothing in brackets.
 11. Generate the plan's parallelism: `python3 .agents/skills/spec-planner/scripts/specs.py waves <phase> --write` fills the `## Parallel Waves` section of `impl.md` from each task's `## Depends On` and `## Affected Paths`. Re-run it whenever tasks, dependencies, or paths change.
 12. Run `python3 .agents/skills/spec-planner/scripts/specs.py lint <phase>` and fix every reported problem (missing sections, unfilled placeholders, status or title disagreement between `impl.md` and the task files, delivery task not last) until it reports `"ok": true`.
 13. Update `GEMINI.md` to point to the new active phase when that file exists.
@@ -117,6 +137,7 @@ When a user asks to "add a task" or "break down" part of a phase:
 3. If the phase does not already record repository scope, complete **Identify Repository Scope And Phase Name** and update `impl.md`.
 4. Inspect the existing codebase area affected by the new task and update the phase's code structure diagram or existing pattern notes when needed.
 5. Classify the new requirement as `New Feature`, `Enhancement`, or `Bug Fix`.
+5b. Complete **Threat Model With STRIDE (Where Applicable)** for the new task: add its threats and mitigations to the phase's `## Threat Model (STRIDE)` (or record `N/A — <rationale>` when the phase has none yet) and fill the task's STRIDE items under `## Security`.
 6. Complete **Add UI Mockups For Frontend/UI Work** for any frontend/UI tasks.
 7. Create each task with `specs.py new-task` (see Workflow 5, step 9). The script picks the next task number, inserts the task before the final delivery task, renumbers the delivery task, and updates the `impl.md` Timeline and Tasks lists.
 8. Fill the task's `[...]` placeholders, run `specs.py waves <phase> --write` to refresh the `## Parallel Waves` section, then run `specs.py lint <phase>` until it reports `"ok": true`.
@@ -135,7 +156,7 @@ The templates live in `assets/` next to this file. `specs.py` renders them; they
 
 Everything else in a template is a `[...]` placeholder for the agent to replace with real content. `specs.py lint` fails while a placeholder or a `{{field}}` is left in a phase file.
 
-Every task file includes `## Affected Paths` and `## Depends On` so overlapping work can be detected. Every phase plan includes Branch Strategy, Repository Scope, Code Structure Diagram, Timeline, and Tasks. The delivery task always comes last and, when the agent workspace itself is a git repository, also delivers the workspace changes.
+Every task file includes `## Affected Paths` and `## Depends On` so overlapping work can be detected. Every phase plan includes Branch Strategy, Repository Scope, Code Structure Diagram, Timeline, and Tasks. `assets/impl.md` also scaffolds `## Threat Model (STRIDE)` (applicability, trust boundaries, and one row per S/T/R/I/D/E category), and `assets/task.md` adds a STRIDE review checkbox and **STRIDE Mitigations & Sad-Path Tests** under `## Security`; `specs.py lint` flags them while unfilled, and `specs.py show` returns the section as `threat_model`. Phases planned before the section existed are not required to add it. The delivery task always comes last and, when the agent workspace itself is a git repository, also delivers the workspace changes.
 
 ## Mandates
 - **Script-First**: Create phases and tasks with `specs.py new-phase` / `new-task` and finish with `specs.py lint`, falling back to the `assets/` templates by hand only when the script is unavailable.
@@ -156,6 +177,7 @@ Every task file includes `## Affected Paths` and `## Depends On` so overlapping 
 - **Delivery Task Last**: The final task in every phase MUST be the delivery task: commit > create PR > code review and remediation loop until review passes > pipeline wait and fix loop until pipelines pass > merge PR.
 - **Workspace Is Delivered Too**: When the agent workspace is itself a git repository, the delivery task MUST also commit (and, when it has a remote, PR and merge) the workspace's own changes so specs and knowledgebase stay git-managed. Without a remote, commit on a branch and ask the user how to integrate.
 - **Test-First**: A task is not "Pending → In Progress → Done" without its unit tests written *before* implementation code and passing before the task is marked complete.
+- **Threat Modeling (STRIDE)**: Every new phase MUST complete **Threat Model With STRIDE (Where Applicable)** before tasking: model all six categories against the phase's trust boundaries and turn each mitigation into task objectives, `## Security` items, and sad-path tests, or record `N/A — <rationale>` when the phase has no security surface.
 - **Security Gate**: A task involving code changes MUST be security audited, with the audit passing, before it can be marked complete. Use the `security-auditor` agent or `security-review` skill for the audit.
 - **Knowledge Loop**: Every task MUST record which `knowledgebase/` references were consulted going in, and what (if anything) should be added back to `knowledgebase/best-practices/` coming out.
 - **Review Cleanup**: The final delivery task's code review phase MUST include a cleanup pass (`/code-cleanup --diff <merge-target>`) that removes unnecessary comments, favors self-documenting code, and permits documentation-generator comments when they add value.

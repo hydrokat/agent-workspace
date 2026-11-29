@@ -94,6 +94,7 @@ MAX_PATHS = 50
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}$")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CTRL_EXCEPT_LAYOUT_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 FIELD_RE = re.compile(r"\{\{([a-z_]+)\}\}")
 PLACEHOLDER_RE = re.compile(r"\[[^\]\n]{3,}\]")
 FENCED_RE = re.compile(r"^(`{3,}|~{3,}).*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
@@ -184,6 +185,7 @@ class Phase:
     branches: dict[str, str | None] | None
     objectives: list[str] | None
     architecture: str | None
+    threat_model: str | None
     decisions: list[dict[str, str]] | None
     open_questions: list[dict[str, str | None]]
     counts: dict[str, int]
@@ -276,6 +278,12 @@ def excerpt(lines: list[str] | None, limit: int) -> str | None:
     if not text:
         return None
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def clean_excerpt(lines: list[str] | None, limit: int) -> str | None:
+    if lines is None:
+        return None
+    return excerpt([CTRL_EXCEPT_LAYOUT_RE.sub("", line) for line in lines], limit)
 
 
 def list_items(lines: list[str] | None) -> list[str]:
@@ -518,6 +526,7 @@ def parse_phase(directory: Path, specs: Path) -> Phase:
         primary_repo=bullet_field(scope, "Primary Repository"),
         repositories=parse_repositories(scope), branches=branches,
         objectives=objectives, architecture=excerpt(section(sections, "architecture"), 1200),
+        threat_model=clean_excerpt(section(sections, "threat model", "stride"), 1200),
         decisions=parse_decisions(section(sections, "decisions", "key decisions")),
         open_questions=parse_questions(section(sections, "open questions")),
         counts=counts, tasks=tasks, warnings=warnings,

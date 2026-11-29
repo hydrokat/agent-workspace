@@ -1250,3 +1250,81 @@ def test_prune_dry_run_guards_and_apply(tmp_path: Path) -> None:
 
 
 
+
+
+STRIDE_CATEGORIES = (
+    "Spoofing", "Tampering", "Repudiation", "Information Disclosure", "Denial of Service", "Elevation of Privilege",
+)
+
+
+def replace_section(path: Path, heading: str, body: str) -> None:
+    text = path.read_text()
+    start = text.index(f"## {heading}\n")
+    end = text.index("\n## ", start + 1)
+    path.write_text(text[:start] + f"## {heading}\n{body}" + text[end:])
+
+
+def test_new_phase_scaffolds_a_stride_threat_model_before_ui_mockups(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    new_phase(root, "--repo", "r")
+    impl = (root / "specs/p-001-r/impl.md").read_text()
+    assert impl.index("## Threat Model (STRIDE)") < impl.index("## UI Mockups")
+    model = impl.split("## Threat Model (STRIDE)")[1].split("\n## ")[0]
+    assert "**Applicability**" in model and "**Trust Boundaries" in model
+    for category in STRIDE_CATEGORIES:
+        row = next((line for line in model.splitlines() if category in line), None)
+        assert row is not None and row.startswith("| ") and PLACEHOLDER_RE.search(row), category
+
+
+def test_new_task_scaffolds_stride_review_under_security(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    new_phase(root, "--repo", "r")
+    out(run(root, "new-task", "p-001", "--title", "T", "--type", "Enhancement", "--paths", "a.py"))
+    security = (root / "specs/p-001-r/t-001.md").read_text().split("## Security\n")[1].split("\n## ")[0]
+    assert "- [ ] STRIDE threat model reviewed (or N/A" in security
+    assert re.search(r"- \*\*STRIDE Mitigations & Sad-Path Tests\*\*: \[[^\]]+\]", security)
+    assert "- [ ] Security audited" in security and "- [ ] Security audit passed" in security
+    shown = out(run(root, "show", "p-001", "t-001"))["task"]
+    assert shown["security"] == {"checked": 0, "total": 3}
+
+
+def test_lint_flags_unfilled_stride_placeholders_in_impl_and_task(tmp_path: Path) -> None:
+    root = filled_phase(tmp_path)
+    phase = root / "specs/p-001-r"
+    impl_asset = (ASSETS / "impl.md").read_text().split("## Threat Model (STRIDE)\n")[1].split("\n## ")[0]
+    replace_section(phase / "impl.md", "Threat Model (STRIDE)", impl_asset)
+    task_asset = (ASSETS / "task.md").read_text().split("## Security\n")[1].split("\n## ")[0]
+    replace_section(phase / "t-001.md", "Security", task_asset)
+    problems = json.loads(run(root, "lint", "p-001").stdout)["problems"]
+    flagged = {p["file"] for p in problems if p["code"] == "placeholder"}
+    assert flagged == {"impl.md", "t-001.md"}
+
+
+def test_lint_accepts_an_explicit_stride_not_applicable_rationale(tmp_path: Path) -> None:
+    root = filled_phase(tmp_path)
+    replace_section(root / "specs/p-001-r/impl.md", "Threat Model (STRIDE)",
+                    "N/A — docs-only change; no trust boundary, input, auth, data, or resource surface.\n")
+    assert lint_codes(root, "p-001") == set()
+
+
+def test_show_exposes_the_threat_model_excerpt(tmp_path: Path) -> None:
+    root = filled_phase(tmp_path)
+    replace_section(root / "specs/p-001-r/impl.md", "Threat Model (STRIDE)",
+                    "- **Applicability**: Applicable — webhook input\n\n| S — Spoofing | forged sender | HMAC check | t-001 |\n")
+    model = out(run(root, "show", "p-001"))["threat_model"]
+    assert model.startswith("- **Applicability**: Applicable") and "HMAC check" in model
+
+
+def test_show_threat_model_is_none_for_phases_without_one(root: Path) -> None:
+    assert out(run(root, "show", "p-001"))["threat_model"] is None
+    assert out(run(root, "show", "p-002"))["threat_model"] is None
+
+
+def test_show_threat_model_is_bounded_and_strips_control_characters(tmp_path: Path) -> None:
+    root = filled_phase(tmp_path)
+    replace_section(root / "specs/p-001-r/impl.md", "Threat Model (STRIDE)",
+                    "\x1b[31mred\x1b[0m\x07 bell\tok\n" + "x" * 5000 + "\n")
+    model = out(run(root, "show", "p-001"))["threat_model"]
+    assert len(model) <= 1201 and model.endswith("…")
+    assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", model)
+    assert model.startswith("[31mred[0m bell\tok\n")
