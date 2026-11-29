@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.29.0] — 2026-11-29
+
+### Added
+- **STRIDE threat modeling in `spec-planner` (`p-034`, Version impact: Minor)**: New Workflow 3b *Threat Model With STRIDE (Where Applicable)* in `spec-planner` `SKILL.md`, with an applicability rule (auth/identity, authorization, APIs/IPC/webhooks, user input and file paths, subprocess execution, secrets/state/audit logs, third-party integrations, multi-agent trust boundaries, resource limits) versus an explicit one-line `N/A — <rationale>`, guidance for all six categories (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege), Workflow 5/6 step `5b`, and a **Threat Modeling (STRIDE)** mandate. `assets/impl.md` scaffolds `## Threat Model (STRIDE)` (applicability, trust boundaries, one S/T/R/I/D/E row each) before `## UI Mockups`; `assets/task.md` adds a STRIDE review checkbox and **STRIDE Mitigations & Sad-Path Tests** under `## Security`. `specs.py lint` flags unfilled STRIDE placeholders and `specs.py show` returns a `threat_model` excerpt (control characters stripped, capped at 1200 chars, `null` when absent). Phases planned before this release lint unchanged.
+
 ## [1.28.0] — 2026-11-26
 
 ### Fixed

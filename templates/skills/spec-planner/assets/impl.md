@@ -32,6 +32,19 @@
 [Use a directory tree, Mermaid diagram, PlantUML diagram, or other concise diagram showing the affected code structure.]
 ```
 
+## Threat Model (STRIDE)
+- **Applicability**: [Applicable — the trust boundaries, inputs, auth, data stores, execution paths, or resource limits this phase touches, or N/A — one-line rationale why the phase has no security surface]
+- **Trust Boundaries & Data Flows**: [Actors, components, and the data crossing each boundary, or N/A]
+
+| Category | Threat | Mitigation | Tasks & Sad-Path Tests |
+|---|---|---|---|
+| **S** — Spoofing (Authentication) | [Spoofing threat, or N/A] | [Control, or N/A] | [t-### and the abuse-case test, or N/A] |
+| **T** — Tampering (Integrity) | [Tampering threat, or N/A] | [Control, or N/A] | [t-### and the abuse-case test, or N/A] |
+| **R** — Repudiation (Non-repudiation) | [Repudiation threat, or N/A] | [Control, or N/A] | [t-### and the abuse-case test, or N/A] |
+| **I** — Information Disclosure (Confidentiality) | [Information disclosure threat, or N/A] | [Control, or N/A] | [t-### and the abuse-case test, or N/A] |
+| **D** — Denial of Service (Availability) | [Denial of service threat, or N/A] | [Control, or N/A] | [t-### and the abuse-case test, or N/A] |
+| **E** — Elevation of Privilege (Authorization) | [Elevation of privilege threat, or N/A] | [Control, or N/A] | [t-### and the abuse-case test, or N/A] |
+
 ## UI Mockups
 [For frontend/UI work, include low-fidelity mockups for the primary screens, flows, responsive variants, and important states. Use `N/A` for backend-only, infrastructure-only, docs-only, or internal-only work.]
 

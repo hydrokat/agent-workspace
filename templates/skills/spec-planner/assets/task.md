@@ -55,6 +55,8 @@
 - [ ] Existing relevant test suites passing
 
 ## Security
+- [ ] STRIDE threat model reviewed (or N/A — no trust boundary, input, auth, data, or resource change)
+- **STRIDE Mitigations & Sad-Path Tests**: [Specific S/T/R/I/D/E controls and malicious-input / abuse-case tests to verify, or N/A]
 - [ ] Security audited
 - [ ] Security audit passed
 
