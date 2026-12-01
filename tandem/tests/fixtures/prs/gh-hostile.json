@@ -1,0 +1,7 @@
+[
+  {"number": 1, "title": "js", "author": {"login": "a"}, "state": "OPEN", "isDraft": false, "url": "javascript:alert(1)", "createdAt": "2026-10-24T09:12:00Z", "closedAt": null, "mergedAt": null, "statusCheckRollup": []},
+  {"number": 2, "title": "http", "author": {"login": "a"}, "state": "OPEN", "isDraft": false, "url": "http://github.com/o/r/pull/2", "createdAt": "2026-10-24T09:12:00Z", "closedAt": null, "mergedAt": null, "statusCheckRollup": []},
+  {"number": 3, "title": "foreign host", "author": {"login": "a"}, "state": "OPEN", "isDraft": false, "url": "https://evil.com/x/y/pull/3", "createdAt": "2026-10-24T09:12:00Z", "closedAt": null, "mergedAt": null, "statusCheckRollup": []},
+  {"number": 4, "title": "file", "author": {"login": "a"}, "state": "OPEN", "isDraft": false, "url": "file:///etc/passwd", "createdAt": "2026-10-24T09:12:00Z", "closedAt": null, "mergedAt": null, "statusCheckRollup": []},
+  {"number": 5, "title": "good", "author": {"login": "a"}, "state": "OPEN", "isDraft": false, "url": "https://github.com/o/r/pull/5", "createdAt": "2026-10-24T09:12:00Z", "closedAt": null, "mergedAt": null, "statusCheckRollup": []}
+]

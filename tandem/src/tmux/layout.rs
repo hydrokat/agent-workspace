@@ -12,6 +12,7 @@ use crate::tmux::tabs::{
 };
 
 pub const SESSION: &str = "tandem";
+pub const PRS_WINDOW: &str = "prs";
 pub const STATUS_ROWS: usize = 10;
 pub const SIDEBAR_COLS: usize = 26;
 pub const STACK_BELOW_COLS: usize = 100;
@@ -516,6 +517,68 @@ impl Layout {
         if !batch.is_empty() {
             self.client.run_batch_checked(&batch)?;
         }
+        Ok(())
+    }
+
+    pub fn open_prs_window(&self) -> Result<(), TmuxError> {
+        let listing = self.client.run_checked(&[
+            "list-windows",
+            "-t",
+            SESSION,
+            "-F",
+            "#{window_name}\t#{pane_dead}",
+        ])?;
+        let existing = listing
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(name, _)| *name == PRS_WINDOW);
+        let command = format!(
+            "{} prs",
+            crate::tmux::keys::launcher_for(
+                self.self_cmd
+                    .as_ref()
+                    .map(|c| c.iter().map(String::as_str).collect::<Vec<_>>())
+                    .as_deref(),
+                self.workspace.as_deref(),
+            )
+        );
+        let target = format!("{SESSION}:{PRS_WINDOW}");
+        if let Some((_, "0")) = existing {
+            self.client.run_checked(&["select-window", "-t", &target])?;
+            return Ok(());
+        }
+        if existing.is_some() {
+            self.client.run_checked(&["kill-pane", "-t", &target])?;
+        }
+        let pane_id = self.client.run_checked(&[
+            "new-window",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            SESSION,
+            "-n",
+            PRS_WINDOW,
+            &command,
+        ])?;
+        let pane_id = pane_id.trim();
+        if !pane_id.is_empty() {
+            self.client.run_checked(&[
+                "set-option",
+                "-p",
+                "-t",
+                pane_id,
+                "@tandem_kind",
+                PRS_WINDOW,
+            ])?;
+        }
+        Ok(())
+    }
+
+    pub fn close_prs_window(&self, pane_id: &str) -> Result<(), TmuxError> {
+        let main = format!("{SESSION}:main");
+        let _ = self.client.run_checked(&["select-window", "-t", &main]);
+        self.client.run_checked(&["kill-pane", "-t", pane_id])?;
         Ok(())
     }
 

@@ -164,6 +164,38 @@ pub enum Command {
         about = "show the tandem-web connect QR code (used by the Web tab popup)"
     )]
     WebQr,
+
+    #[command(about = "list pull requests for the workspace repositories")]
+    Prs(PrsArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct PrsArgs {
+    #[command(subcommand)]
+    pub action: Option<PrsAction>,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum PrsAction {
+    #[command(about = "list pull requests (JSON with --json)")]
+    List(PrsListArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct PrsListArgs {
+    #[arg(
+        long,
+        value_enum,
+        default_value = "open",
+        help = "open or closed pull requests"
+    )]
+    pub state: crate::prs::StateFilter,
+
+    #[arg(long, help = "limit to one repository by name")]
+    pub repo: Option<String>,
+
+    #[arg(long, help = "print the result as JSON")]
+    pub json: bool,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -395,6 +427,25 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 crate::commands::snapshot_json(&workspace, &config, args.pretty);
             }
         }
+        Some(Command::Prs(args)) => match &args.action {
+            Some(PrsAction::List(list)) => {
+                let runner = crate::prs::default_runner();
+                let result =
+                    crate::prs::list(&workspace, list.state, list.repo.as_deref(), &runner)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                if list.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&result).map_err(anyhow::Error::from)?
+                    );
+                } else {
+                    print!("{}", crate::prs::format_table(&result));
+                }
+            }
+            None => {
+                crate::prs_view::run_prs(&workspace)?;
+            }
+        },
         Some(Command::AnswerQuery(args)) => {
             crate::commands::answer_query_cmd(&workspace, &config, &args.id, &args.answer);
         }

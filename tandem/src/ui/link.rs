@@ -44,12 +44,22 @@ pub fn open_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(
         return Err(LinkError::DisallowedUrl(url.to_string()));
     }
 
+    spawn_opener(url, platform, spawner)
+}
+
+pub fn open_pr_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(), LinkError> {
+    if !crate::prs::gh::is_pull_request_url_shape(url) {
+        return Err(LinkError::DisallowedUrl(url.to_string()));
+    }
+    spawn_opener(url, platform, spawner)
+}
+
+fn spawn_opener(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(), LinkError> {
     let program = match platform.to_ascii_lowercase().as_str() {
         "macos" | "darwin" => "open",
         "linux" => "xdg-open",
         _ => return Err(LinkError::UnsupportedPlatform(platform.to_string())),
     };
-
     spawner
         .spawn(program, &[url])
         .map_err(|e| LinkError::SpawnFailed(e.to_string()))

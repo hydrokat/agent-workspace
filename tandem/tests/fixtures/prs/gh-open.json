@@ -1,0 +1,17 @@
+[
+  {"number": 27, "title": "ci: move all jobs to the self-hosted fleet-ci runner", "author": {"login": "hydrokat"}, "state": "OPEN", "isDraft": false, "url": "https://github.com/hydrokat/agent-workspace/pull/27", "createdAt": "2026-10-24T09:12:00Z", "closedAt": null, "mergedAt": null,
+   "statusCheckRollup": [
+     {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE"},
+     {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "CANCELLED"},
+     {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "TIMED_OUT"}]},
+  {"number": 28, "title": "feat: Pull Requests view", "author": {"login": "hydrokat"}, "state": "OPEN", "isDraft": true, "url": "https://github.com/hydrokat/agent-workspace/pull/28", "createdAt": "2026-11-10T09:12:00Z", "closedAt": null, "mergedAt": null,
+   "statusCheckRollup": [
+     {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+     {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""},
+     {"__typename": "StatusContext", "state": "PENDING"}]},
+  {"number": 29, "title": "docs: update readme", "author": {"login": "someone"}, "state": "OPEN", "isDraft": false, "url": "https://github.com/hydrokat/agent-workspace/pull/29", "createdAt": "2026-11-20T09:12:00Z", "closedAt": null, "mergedAt": null,
+   "statusCheckRollup": [
+     {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+     {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "NEUTRAL"},
+     {"__typename": "StatusContext", "state": "SUCCESS"}]}
+]

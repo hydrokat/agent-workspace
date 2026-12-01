@@ -124,6 +124,7 @@ impl SidebarApp {
             &selected_sessions,
             factory_summary.as_ref(),
         );
+        self.rows.push(SidebarRow::PullRequests);
         if !self.rows.is_empty()
             && !self.rows[self.selected.min(self.rows.len() - 1)].is_selectable()
         {
@@ -371,6 +372,7 @@ impl SidebarApp {
             SidebarRow::NewIdea => {
                 self.send_factory_intent(crate::factory::ui_intent::FactoryIntent::NewIdea);
             }
+            SidebarRow::PullRequests => self.open_pull_requests(),
             SidebarRow::Run { idea_id, .. } => {
                 let intent = crate::factory::ui_intent::FactoryIntent::OpenIdea {
                     idea_id: idea_id.clone(),
@@ -378,6 +380,18 @@ impl SidebarApp {
                 self.send_factory_intent(intent);
             }
             _ => {}
+        }
+    }
+
+    fn open_pull_requests(&mut self) {
+        let Some(ref tmux) = self.tmux else {
+            return;
+        };
+        let mut layout = crate::tmux::layout::Layout::new(tmux);
+        layout.workspace = Some(self.workspace.to_string_lossy().into_owned());
+        if let Err(e) = layout.open_prs_window() {
+            self.status_msg = Some(format!("Could not open Pull Requests: {e}"));
+            self.dirty = true;
         }
     }
 
@@ -550,6 +564,21 @@ impl SidebarApp {
                         Style::default()
                             .fg(Color::Cyan)
                             .add_modifier(Modifier::BOLD)
+                    };
+                    buf.set_string(
+                        area.x,
+                        current_y,
+                        truncate_to_width(&line, area.width as usize),
+                        style,
+                    );
+                }
+                SidebarRow::PullRequests => {
+                    let prefix = if is_selected { "▶ " } else { "  " };
+                    let line = format!("{prefix}⇅ Pull Requests");
+                    let style = if is_selected {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default().fg(Color::Green)
                     };
                     buf.set_string(
                         area.x,

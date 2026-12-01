@@ -72,8 +72,8 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
 
     let mut app = SidebarApp::new(temp.path().to_path_buf(), store, Some(tmux));
 
-    // Rows should have: PLANNERS header (0), %1 planner (1), IMPLEMENTERS header (2), %2 impl (3), AddAgent (4)
-    assert_eq!(app.rows.len(), 5);
+    // Rows should have: PLANNERS header (0), %1 planner (1), IMPLEMENTERS header (2), %2 impl (3), AddAgent (4), PullRequests (5)
+    assert_eq!(app.rows.len(), 6);
     assert_eq!(app.selected, 1);
     assert!(app.dirty);
 
@@ -97,6 +97,9 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
     assert_eq!(app.selected, 4); // AddAgent
 
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.selected, 5); // PullRequests
+
+    app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert!(app.brand_focused);
 
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -108,6 +111,9 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
 
     app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert!(!app.brand_focused);
+    assert_eq!(app.selected, 5);
+
+    app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert_eq!(app.selected, 4);
 
     // Enter activates

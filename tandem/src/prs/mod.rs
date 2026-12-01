@@ -1,0 +1,143 @@
+//! Pull request listing shared by the TUI window and the web panel.
+//!
+//! `list` discovers the workspace repositories, runs `gh pr list` in each one
+//! and returns a [`PrListResult`] (the JSON contract printed by
+//! `tandem prs list --json`). A repository that cannot be listed is reported as
+//! `unavailable` with a coarse reason; raw `gh` output is never returned.
+
+pub mod gh;
+pub mod model;
+pub mod repos;
+
+pub use gh::{GhRun, GhRunner, RunError, command_runner, default_runner};
+pub use model::{
+    ChecksSummary, EMPTY_MESSAGE, PrItem, PrListResult, PrState, RepoPrs, RepoStatus, StateFilter,
+};
+pub use repos::RepoRef;
+
+use crate::sanitize::clean;
+
+pub const MAX_CONCURRENT_REPOS: usize = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PrsError {
+    #[error("unknown repository: {0}")]
+    UnknownRepo(String),
+}
+
+fn fetch_state(
+    repo: &RepoRef,
+    state: &str,
+    runner: &GhRunner,
+    hosts: &[String],
+) -> Result<Vec<PrItem>, &'static str> {
+    let run = runner(&repo.path, &gh::list_args(state)).map_err(gh::failure_reason)?;
+    if run.code != 0 {
+        return Err(gh::exit_reason(&run.stderr));
+    }
+    gh::parse_prs(&run.stdout, hosts).map_err(|_| "invalid_output")
+}
+
+fn fetch_repo(repo: &RepoRef, filter: StateFilter, runner: &GhRunner) -> RepoPrs {
+    let hosts: Vec<String> = gh::origin_host(&repo.path).into_iter().collect();
+    let states: &[&str] = match filter {
+        StateFilter::Open => &["open"],
+        StateFilter::Closed => &["closed", "merged"],
+    };
+
+    let mut prs: Vec<PrItem> = Vec::new();
+    for state in states {
+        match fetch_state(repo, state, runner, &hosts) {
+            Ok(mut items) => prs.append(&mut items),
+            Err(reason) => {
+                return RepoPrs {
+                    name: repo.name.clone(),
+                    status: RepoStatus::Unavailable,
+                    reason: Some(reason.to_string()),
+                    prs: Vec::new(),
+                };
+            }
+        }
+    }
+
+    if filter == StateFilter::Closed {
+        prs.sort_by_key(|pr| std::cmp::Reverse(closed_key(pr)));
+        prs.truncate(gh::PR_LIMIT.parse().unwrap_or(50));
+    }
+    for pr in &mut prs {
+        pr.title = clean(&pr.title);
+        pr.author = clean(&pr.author);
+    }
+
+    RepoPrs {
+        name: repo.name.clone(),
+        status: RepoStatus::Ok,
+        reason: None,
+        prs,
+    }
+}
+
+fn closed_key(pr: &PrItem) -> String {
+    pr.merged_at
+        .clone()
+        .or_else(|| pr.closed_at.clone())
+        .unwrap_or_else(|| pr.created_at.clone())
+}
+
+pub fn list(
+    workspace: &std::path::Path,
+    state: StateFilter,
+    repo: Option<&str>,
+    runner: &GhRunner,
+) -> Result<PrListResult, PrsError> {
+    let mut repos = repos::discover(workspace);
+    if let Some(name) = repo {
+        repos.retain(|r| r.name == name);
+        if repos.is_empty() {
+            return Err(PrsError::UnknownRepo(name.to_string()));
+        }
+    }
+
+    let mut results: Vec<RepoPrs> = Vec::with_capacity(repos.len());
+    for chunk in repos.chunks(MAX_CONCURRENT_REPOS) {
+        let batch: Vec<RepoPrs> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|r| scope.spawn(move || fetch_repo(r, state, runner)))
+                .collect();
+            handles
+                .into_iter()
+                .zip(chunk)
+                .map(|(h, r)| {
+                    h.join().unwrap_or_else(|_| RepoPrs {
+                        name: r.name.clone(),
+                        status: RepoStatus::Unavailable,
+                        reason: Some("gh_failed".to_string()),
+                        prs: Vec::new(),
+                    })
+                })
+                .collect()
+        });
+        results.extend(batch);
+    }
+
+    Ok(PrListResult::new(state, results))
+}
+
+pub fn format_table(result: &PrListResult) -> String {
+    let mut out = String::new();
+    for repo in &result.repos {
+        out.push_str(&format!("{}\n", repo.name));
+        if repo.status == RepoStatus::Unavailable || repo.prs.is_empty() {
+            out.push_str(&format!("  {}\n", result.empty_message));
+            continue;
+        }
+        for pr in &repo.prs {
+            out.push_str(&format!(
+                "  #{} {} ({}, {}/{} checks)\n",
+                pr.number, pr.title, pr.author, pr.checks.passed, pr.checks.total
+            ));
+        }
+    }
+    out
+}
