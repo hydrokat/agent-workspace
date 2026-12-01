@@ -18,6 +18,7 @@ pub fn discover(workspace: &Path) -> Vec<RepoRef> {
             return;
         }
         seen.push(canonical.clone());
+        let name = unique_name(&repos, name);
         repos.push(RepoRef {
             name,
             path: canonical,
@@ -39,4 +40,14 @@ pub fn discover(workspace: &Path) -> Vec<RepoRef> {
     }
 
     repos
+}
+
+fn unique_name(existing: &[RepoRef], base: String) -> String {
+    if !existing.iter().any(|r| r.name == base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|candidate| !existing.iter().any(|r| &r.name == candidate))
+        .expect("unbounded range always yields a free name")
 }

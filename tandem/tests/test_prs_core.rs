@@ -172,6 +172,29 @@ fn discovery_deduplicates_symlinks_to_the_same_repo() {
 }
 
 #[test]
+fn colliding_display_names_get_unique_suffixes_and_route_to_the_right_repo() {
+    let (t, ws) = workspace_with(&[], &[]);
+    let same = t.path().join("elsewhere").join("ws");
+    git_repo(&same);
+    std::os::unix::fs::symlink(&same, ws.join("codebase-symlinks").join("ws")).unwrap();
+
+    let runner: GhRunner = Arc::new(|cwd, _args| {
+        let marker = if cwd.ends_with("elsewhere/ws") { 2 } else { 1 };
+        ok(&format!(
+            r#"[{{"number": {marker}, "title": "t", "author": {{"login": "a"}}, "state": "OPEN", "isDraft": false, "url": "https://github.com/o/r/pull/{marker}", "createdAt": "2026-11-01T00:00:00Z", "closedAt": null, "mergedAt": null, "statusCheckRollup": []}}]"#
+        ))
+    });
+    let all = prs::list(&ws, StateFilter::Open, None, &runner).unwrap();
+    assert_eq!(repo_names(&all), vec!["ws", "ws (2)"]);
+
+    let second = prs::list(&ws, StateFilter::Open, Some("ws (2)"), &runner).unwrap();
+    assert_eq!(second.repos.len(), 1);
+    assert_eq!(second.repos[0].prs[0].number, 2);
+    let first = prs::list(&ws, StateFilter::Open, Some("ws"), &runner).unwrap();
+    assert_eq!(first.repos[0].prs[0].number, 1);
+}
+
+#[test]
 fn repo_filter_selects_one_and_unknown_repo_errors() {
     let (_t, ws) = workspace_with(&["alpha"], &[]);
     let runner = fixed_runner("[]", "[]", "[]");

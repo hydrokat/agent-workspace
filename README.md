@@ -519,7 +519,7 @@ Binaries are verified against `SHA256SUMS` and cached under `${XDG_STATE_HOME:-~
 `run.sh` fingerprints the tandem sources (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `build.rs`, `src/**`) so it never runs a stale build:
 - A source build records its fingerprint (`.source-fingerprint`, owner-only) after it succeeds. When the sources change, `run.sh` rebuilds incrementally on its own, because you already agreed to building from source here. The very first source build still asks.
 - In `auto` mode a cached release binary records the fingerprint of the sources it shipped with. If you later edit those sources, `run.sh` switches to a source build (`runtime: source (local tandem sources changed)`). `TANDEM_RUNTIME=binary` always keeps the binary.
-- `--check` reports the reason and never writes the fingerprint. A missing, empty, or corrupt fingerprint counts as changed.
+- `--check` reports the reason and never writes the fingerprint. For a source build, a missing, empty, or corrupt fingerprint counts as changed. For a cached release binary, a missing file just means first use (it is recorded and the binary is kept), so edits already present at that moment become its baseline; a present but corrupt file counts as changed.
 
 **Flags and variables:**
 - `./run.sh --fetch-runtime`: pre-fetches and verifies the binary non-interactively without launching tandem (exit 0 on success, exit 4 on failure).

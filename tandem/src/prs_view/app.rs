@@ -212,6 +212,9 @@ impl PrsApp {
     }
 
     pub fn reload(&mut self) {
+        if self.is_loading() {
+            return;
+        }
         if let Some(key) = self.active_key() {
             self.fetch(key);
         }

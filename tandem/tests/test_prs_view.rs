@@ -405,6 +405,24 @@ fn reload_refetches_the_active_repo() {
 }
 
 #[test]
+fn reload_is_ignored_while_the_tab_is_still_loading() {
+    let (_t, ws) = workspace(&[]);
+    let count = Arc::new(Mutex::new(0usize));
+    let counter = count.clone();
+    let runner: GhRunner = Arc::new(move |_c, _a| {
+        *counter.lock().unwrap() += 1;
+        std::thread::sleep(Duration::from_millis(200));
+        ok(OPEN)
+    });
+    let mut app = PrsApp::new(ws, runner).with_now(now());
+    for _ in 0..5 {
+        app.handle_key(&key(KeyCode::Char('r')));
+    }
+    settle(&mut app);
+    assert_eq!(*count.lock().unwrap(), 1);
+}
+
+#[test]
 fn long_lists_scroll_to_keep_the_selection_visible() {
     let (_t, ws) = workspace(&[]);
     let items: Vec<String> = (1..=12)
