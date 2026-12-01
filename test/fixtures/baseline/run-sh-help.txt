@@ -20,6 +20,8 @@ Options:
 Environment:
   TANDEM_RUNTIME         auto (default), binary, or source (build with cargo).
                          In auto mode a build on this machine only happens after you say yes.
+                         Edited tandem sources are detected: an existing source build rebuilds itself,
+                         and a release binary is replaced by a source build (asks first if none exists).
   TANDEM_AUTO_UPDATE=0   Disable launch-time auto-update permanently.
   TANDEM_UPDATE_SPEC     npm package spec to update from (default: hydrokat/agent-workspace).
 
