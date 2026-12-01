@@ -15,6 +15,12 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { resolveStateDir } from "./state-dir";
 import {
+  PullRequestsError,
+  parsePullRequestList,
+  type PrStateFilter,
+  type PullRequestListResult,
+} from "@/domain/models/pull-requests";
+import {
   FactoryGatewayError,
   isPngSignature,
   type ArtifactKind,
@@ -64,6 +70,8 @@ const WATCH_INTERVAL_MS = (() => {
 const execFileAsync = promisify(execFile);
 
 const FACTORY_MAX_BUFFER = 5 * 1024 * 1024;
+const PULL_REQUESTS_TIMEOUT_MS = 30_000;
+const PULL_REQUESTS_MAX_BUFFER = 4 * 1024 * 1024;
 
 function buildFactoryEnv(workspacePath: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -191,6 +199,38 @@ export class CliTandemGateway implements ITandemGateway {
     );
 
     return JSON.parse(stdout) as WorkspaceSnapshotPayload;
+  }
+
+  async listPullRequests(
+    workspacePath: string,
+    state: PrStateFilter
+  ): Promise<PullRequestListResult> {
+    let stdout: string;
+    try {
+      const result = await this.execFn(
+        this.tandemBinaryPath,
+        ["prs", "list", "--state", state, "--json"],
+        {
+          cwd: workspacePath,
+          env: { ...process.env, TANDEM_WORKSPACE: workspacePath },
+          timeout: PULL_REQUESTS_TIMEOUT_MS,
+          maxBuffer: PULL_REQUESTS_MAX_BUFFER,
+        }
+      );
+      stdout = result.stdout.toString();
+    } catch (error) {
+      const failure = error as { killed?: boolean; code?: string };
+      if (failure.killed || failure.code === "ETIMEDOUT") {
+        throw new PullRequestsError("timeout", "Listing pull requests timed out");
+      }
+      throw new PullRequestsError("internal_error", "Could not list pull requests");
+    }
+    try {
+      return parsePullRequestList(JSON.parse(stdout));
+    } catch (error) {
+      if (error instanceof PullRequestsError) throw error;
+      throw new PullRequestsError("internal_error", "Unexpected pull request data");
+    }
   }
 
   async answerQuery(workspacePath: string, queryId: string, answer: string): Promise<void> {
