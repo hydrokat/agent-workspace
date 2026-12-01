@@ -552,3 +552,19 @@ fn test_cli_rename_workspace_accepts_spaced_label() {
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["name"], "Fleet Mgmt - Backend");
 }
+
+#[test]
+fn prs_list_parses_state_and_repo_and_rejects_unknown_state() {
+    use tandem::cli::{Command, parse_from};
+    let cli = parse_from([
+        "tandem", "prs", "list", "--state", "closed", "--repo", "x", "--json",
+    ])
+    .unwrap();
+    match cli.command {
+        Some(Command::Prs(_)) => {}
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(parse_from(["tandem", "prs", "list", "--state", "bogus"]).is_err());
+    let bare = parse_from(["tandem", "prs"]).unwrap();
+    assert!(matches!(bare.command, Some(Command::Prs(_))));
+}

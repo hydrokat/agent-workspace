@@ -33,6 +33,8 @@ RUNTIME=""
 RUNTIME_REASON=""
 SOURCE_EXPLICIT=0
 SOURCE_REUSE=0
+SOURCE_PRIOR_BUILD=0
+SOURCE_FP=""
 EXP_VER=""
 SLUG=""
 MODE=""
@@ -76,6 +78,8 @@ Options:
 Environment:
   TANDEM_RUNTIME         auto (default), binary, or source (build with cargo).
                          In auto mode a build on this machine only happens after you say yes.
+                         Edited tandem sources are detected: an existing source build rebuilds itself,
+                         and a release binary is replaced by a source build (asks first if none exists).
   TANDEM_AUTO_UPDATE=0   Disable launch-time auto-update permanently.
   TANDEM_UPDATE_SPEC     npm package spec to update from (default: hydrokat/agent-workspace).
 
@@ -590,15 +594,102 @@ source_build_dir() {
   printf '%s/build-%s' "$TANDEM_STATE_DIR" "$BUILD_SLUG"
 }
 
+hash_files() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$@"
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    return 1
+  fi
+}
+
+hash_stdin() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | cut -d' ' -f1
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -d' ' -f1
+  else
+    return 1
+  fi
+}
+
+list_source_tree() {
+  local entry
+  for entry in "$1"/*; do
+    if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+      list_source_tree "$entry"
+    elif [ -f "$entry" ]; then
+      printf '%s\n' "$entry"
+    fi
+  done
+}
+
+source_fingerprint() {
+  [ -d "$TANDEM_DIR/src" ] || return 0
+  (
+    cd "$TANDEM_DIR" 2>/dev/null || exit 0
+    export LC_ALL=C
+    files=()
+    for f in Cargo.toml Cargo.lock rust-toolchain.toml build.rs; do
+      [ -f "$f" ] && files+=("$f")
+    done
+    while IFS= read -r f; do
+      files+=("$f")
+    done < <(list_source_tree src)
+    sums="$(hash_files "${files[@]}")" || exit 0
+    printf '%s\n' "$sums" | hash_stdin
+  ) 2>/dev/null
+}
+
+read_fingerprint() {
+  local value=""
+  [ -f "$1" ] && value="$(head -n 1 "$1" 2>/dev/null)"
+  if [[ $value =~ ^[0-9a-f]{64}$ ]]; then
+    printf '%s' "$value"
+  fi
+  return 0
+}
+
+write_fingerprint() {
+  local file="$1" value="$2" tmp
+  [ -n "$value" ] || return 0
+  tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
+  if (umask 077; printf '%s\n' "$value" > "$tmp") && chmod 600 "$tmp" && mv "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 0
+}
+
+binary_sources_changed() {
+  local file="$1/.source-fingerprint" fp stored
+  fp="$(source_fingerprint)"
+  [ -n "$fp" ] || return 1
+  if [ ! -e "$file" ]; then
+    [ "$CHECK_ONLY" -eq 1 ] || write_fingerprint "$file" "$fp"
+    return 1
+  fi
+  stored="$(read_fingerprint "$file")"
+  [ "$stored" != "$fp" ]
+}
+
 use_source_runtime() {
   RUNTIME="source"
   TOOLS="git tmux cargo claude agy"
   if [ "$SOURCE_EXPLICIT" -eq 0 ] && [ -n "$EXP_VER" ]; then
-    local bin
+    local bin stored
     bin="$(source_build_dir)/release/$(source_exe_name)"
     if [ -x "$bin" ] && binary_healthy "$bin" "$EXP_VER"; then
-      SOURCE_REUSE=1
-      TOOLS="git tmux claude agy"
+      SOURCE_PRIOR_BUILD=1
+      SOURCE_FP="$(source_fingerprint)"
+      stored="$(read_fingerprint "$(source_build_dir)/.source-fingerprint")"
+      if [ -z "$SOURCE_FP" ] || [ "$stored" = "$SOURCE_FP" ]; then
+        SOURCE_REUSE=1
+        TOOLS="git tmux claude agy"
+      else
+        RUNTIME_REASON="local tandem sources changed"
+      fi
     fi
   fi
 }
@@ -649,6 +740,11 @@ select_runtime() {
   bin="$bdir/tandem/$exe_name"
 
   if [ -x "$bin" ] && binary_healthy "$bin" "$EXP_VER"; then
+    if [ "$target_runtime" != "binary" ] && binary_sources_changed "$bdir"; then
+      RUNTIME_REASON="local tandem sources changed"
+      use_source_runtime
+      return 0
+    fi
     use_binary_runtime
     return 0
   fi
@@ -661,6 +757,7 @@ select_runtime() {
 
   if fetch_binary "$EXP_VER" "$SLUG"; then
     if binary_healthy "$bin" "$EXP_VER"; then
+      write_fingerprint "$bdir/.source-fingerprint" "$(source_fingerprint)"
       use_binary_runtime
       prune_binaries
       return 0
@@ -723,6 +820,8 @@ report() {
     printf '  runtime: binary %s (%s)\n' "$EXP_VER" "$SLUG"
   elif [ "$CHECK_ONLY" -eq 1 ] && [ "$RUNTIME_REASON" = "binary not cached" ]; then
     printf '  runtime: source (binary not cached)\n'
+  elif [ "$RUNTIME_REASON" = "local tandem sources changed" ]; then
+    printf '  runtime: source (local tandem sources changed)\n'
   else
     printf '  runtime: source\n'
   fi
@@ -1122,6 +1221,7 @@ confirm_source_build() {
   [ "$RUNTIME" = "source" ] || return 0
   [ "$SOURCE_EXPLICIT" -eq 0 ] || return 0
   [ "$SOURCE_REUSE" -eq 0 ] || return 0
+  [ "$SOURCE_PRIOR_BUILD" -eq 0 ] || return 0
   local why="${RUNTIME_REASON:-no usable prebuilt binary}"
   ask "Build tandem from source? No usable prebuilt binary ($why). This compiles it on this machine with \`cargo build --release --locked\` into $(source_build_dir) and can take a few minutes." \
     || die 2 "Declined building tandem on this machine. Re-run ./run.sh and answer y (or pass --yes), or install a release binary for your platform."
@@ -1132,6 +1232,7 @@ run_source() {
   local target_dir bin
   target_dir="$(source_build_dir)"
   if [ "$SOURCE_REUSE" -eq 0 ]; then
+    [ -n "$SOURCE_FP" ] || SOURCE_FP="$(source_fingerprint)"
     printf 'Building tandem from source with cargo (first build takes a few minutes)…\n'
     cargo build --release --locked --manifest-path "$TANDEM_DIR/Cargo.toml" --target-dir "$target_dir" \
       || die 4 "cargo build failed. See the output above."
@@ -1143,6 +1244,7 @@ run_source() {
     "tandem ${EXP_VER:-}"*) ;;
     *) die 4 "Unexpected --version output from the built tandem: $CAP_OUT" ;;
   esac
+  [ "$SOURCE_REUSE" -eq 1 ] || write_fingerprint "$target_dir/.source-fingerprint" "$SOURCE_FP"
   export TANDEM_SELF="$bin"
   exec "$bin" ${PASSTHRU[@]+"${PASSTHRU[@]}"}
 }

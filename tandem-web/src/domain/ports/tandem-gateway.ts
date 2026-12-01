@@ -29,6 +29,7 @@ import type {
   WorkflowListItem,
 } from "../models/factory";
 import type { IpCandidate } from "../models/network";
+import type { PrStateFilter, PullRequestListResult } from "../models/pull-requests";
 import type { WorkspaceSnapshotPayload } from "../models/snapshot";
 import type { WorkspaceEntry } from "../models/workspace";
 
@@ -58,6 +59,7 @@ export interface SnapshotWatch {
 
 export interface ITandemGateway {
   getSnapshot(workspacePath: string): Promise<WorkspaceSnapshotPayload>;
+  listPullRequests(workspacePath: string, state: PrStateFilter): Promise<PullRequestListResult>;
   answerQuery(workspacePath: string, queryId: string, answer: string): Promise<void>;
   listIps(): Promise<ListIpsResult>;
   executeAction(workspacePath: string, action: AllowedTandemAction, args?: string[]): Promise<void>;

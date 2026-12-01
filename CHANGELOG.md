@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.30.0] — 2026-12-01
+
+### Added
+- **Pull Requests view in tandem TUI and tandem-web (`p-035`, Version impact: Minor)**: A "Pull Requests" item in the TUI sidebar opens a dedicated `prs` tmux window, and a "Pull Requests" item in the web sidebar (desktop) and workspace drawer (mobile) opens the same view in the browser. Both show the workspace repository and every linked codebase as tabs, an Open / Closed filter (Closed includes merged), and GitHub-style rows (`#N · author opened … · ✓/✗ checks`). Selecting a repository tab or a row (click, tap, Enter) opens the PR in the browser. A repository with no PRs, no GitHub remote, or an unavailable or unauthenticated `gh` shows "Your repository does not have PRs or your CLI is not yet configured."
+- **`tandem prs list [--state open|closed] [--repo <name>] [--json]`**: New core command shared by both views. It runs `gh pr list` per repository (10 s timeout, 2 MiB output cap, at most 4 repositories in flight, `--limit 50`), reduces check rollups to `passed/total`, drops any PR whose URL is not `https://<host>/<owner>/<repo>/pull/<n>`, and reports failures only as coarse reason codes, never raw `gh` output or absolute paths. Web route: `GET /api/workspaces/:id/pull-requests?state=open|closed` behind the existing auth gate.
+- **`ui::link::open_pr_url`**: Opens only `https://…/pull/<n>` URLs; the existing repo-link opener is unchanged.
+
+### Fixed
+- **`./run.sh` ran a stale tandem after local source edits (`p-035`)**: A cached source build or release binary was reused whenever its `--version` matched `Cargo.toml`, so edits under `tandem/src` without a version bump never ran. `run.sh` now fingerprints `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `build.rs` and `src/**`: a source build rebuilds incrementally (no prompt) when the fingerprint changes, and in `auto` mode a release binary is replaced by a source build when its sources were edited (`runtime: source (local tandem sources changed)`). The first source build still asks, `TANDEM_RUNTIME=binary` and `--check` are unchanged, and a missing, empty or corrupt fingerprint counts as changed for source builds (for a release binary, a missing file is first use and is recorded; a corrupt one counts as changed). Launch-time release updates were already in place (`--no-update`, `TANDEM_AUTO_UPDATE=0`) and are untouched.
+
 ## [1.29.0] — 2026-11-29
 
 ### Added

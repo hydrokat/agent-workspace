@@ -7,6 +7,7 @@ import {
   SheetTitle,
   SheetDescription,
 } from "@/components/ui/sheet";
+import { GitPullRequest } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { WorkspaceCard } from "./workspace-card";
 import type { WorkspaceEntry } from "@/domain/models/workspace";
@@ -17,6 +18,7 @@ interface WorkspaceSwitcherSheetProps {
   workspaces: WorkspaceEntry[];
   activeWorkspaceId: string | null;
   onSelectWorkspace: (workspace: WorkspaceEntry) => void;
+  onOpenPullRequests?: () => void;
 }
 
 export function WorkspaceSwitcherSheet({
@@ -25,6 +27,7 @@ export function WorkspaceSwitcherSheet({
   workspaces,
   activeWorkspaceId,
   onSelectWorkspace,
+  onOpenPullRequests,
 }: WorkspaceSwitcherSheetProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -57,6 +60,21 @@ export function WorkspaceSwitcherSheet({
             </div>
           )}
         </ScrollArea>
+        {onOpenPullRequests && (
+          <div className="border-t p-4">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenPullRequests();
+                onOpenChange(false);
+              }}
+              className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <GitPullRequest aria-hidden className="h-4 w-4" />
+              Pull Requests
+            </button>
+          </div>
+        )}
       </SheetContent>
     </Sheet>
   );

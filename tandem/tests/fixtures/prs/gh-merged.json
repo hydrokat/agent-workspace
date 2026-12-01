@@ -1,0 +1,4 @@
+[
+  {"number": 20, "title": "fix: stale sidebar", "author": {"login": "hydrokat"}, "state": "MERGED", "isDraft": false, "url": "https://github.com/hydrokat/agent-workspace/pull/20", "createdAt": "2026-10-02T09:12:00Z", "closedAt": "2026-11-02T10:00:00Z", "mergedAt": "2026-11-02T10:00:00Z",
+   "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+]

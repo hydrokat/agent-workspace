@@ -17,6 +17,7 @@ import { IdeasBoard } from "@/components/factory/ideas-board";
 import { IdeaDetailView } from "@/components/factory/idea-detail";
 import { NewIdeaDialog } from "@/components/factory/new-idea-dialog";
 import { TerminalAttachPanel } from "@/components/terminal/terminal-attach-panel";
+import { PullRequestsPanel } from "@/components/pull-requests/pull-requests-panel";
 import { WebSettingsPanel } from "@/components/settings/web-settings-panel";
 import { HostConnectionDialog } from "@/components/connection/host-connection-dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -560,6 +561,11 @@ export default function DashboardPage() {
               ongoingTasks={snapshot?.snapshot?.ongoing_tasks}
             />
           </div>
+        )}
+
+        {/* Pull Requests view */}
+        {((desktopTab === "pull-requests" && isDesktop) || activeTab === "pull-requests") && (
+          <PullRequestsPanel workspaceId={activeWorkspace?.id ?? null} />
         )}
 
         {/* Files tab */}

@@ -39,6 +39,7 @@ Commands:
   rename-workspace  rename the current workspace to a custom label
   rename-agent      rename an agent to a custom label
   factory           Factory Mode commands (ideas, events, status, rebuild)
+  prs               list pull requests for the workspace repositories
 
 Options:
       --resume   resume the saved session without asking

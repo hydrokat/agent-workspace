@@ -3,7 +3,7 @@
 import { Activity, Factory, FolderOpen, Layers, MessageSquare, Terminal, Settings } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 
-export type NavTabId = "status" | "work" | "files" | "queries" | "terminal" | "factory" | "settings";
+export type NavTabId = "status" | "work" | "files" | "queries" | "terminal" | "factory" | "settings" | "pull-requests";
 
 interface MobileBottomNavProps {
   activeTab: NavTabId;

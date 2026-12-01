@@ -1,7 +1,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, existsSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTmp, cleanup } from './helpers.js';
@@ -1360,5 +1360,190 @@ describe('run.sh --factory', () => {
     assert.equal(r.code, 0, r.out);
     assert.match(r.stdout, /TANDEM-BINARY-RAN args=.*--factory/);
     assert.match(r.stdout, /TANDEM-BINARY-RAN args=.*--fresh/);
+  });
+});
+
+describe('run.sh always launches the latest local tandem (source fingerprint)', () => {
+  const writeSources = (env, body = 'fn main() {}\n') => {
+    mkdirSync(join(env.pkg, 'tandem/src/sub'), { recursive: true });
+    writeFileSync(join(env.pkg, 'tandem/src/main.rs'), body);
+    writeFileSync(join(env.pkg, 'tandem/src/sub/mod.rs'), 'pub fn x() {}\n');
+    writeFileSync(join(env.pkg, 'tandem/Cargo.lock'), '# lock\n');
+  };
+  const stateDir = (env) => join(env.base, '.local/state/tandem');
+  const buildFingerprintFile = (env) => {
+    const dir = readdirSync(stateDir(env)).find((d) => d.startsWith('build-'));
+    return dir ? join(stateDir(env), dir, '.source-fingerprint') : null;
+  };
+  const binaryFingerprintFile = (env) => join(stateDir(env), 'bin', '1.4.0-darwin-arm64', '.source-fingerprint');
+  const resetCalls = (env) => rmSync(join(env.state, 'calls.log'), { force: true });
+  const builds = (r) => (r.calls.match(/cargo build/g) || []).length;
+
+  describe('source runtime', () => {
+    it('records a fingerprint after the first build and then reuses the build', async () => {
+      const env = setupSource();
+      writeSources(env);
+      const first = await run(env, ['--yes']);
+      assert.equal(first.code, 0, first.out);
+      assert.equal(builds(first), 1);
+      assert.match(readFileSync(buildFingerprintFile(env), 'utf8'), /^[0-9a-f]{64}\n$/);
+
+      resetCalls(env);
+      const second = await run(env, ['--yes']);
+      assert.equal(second.code, 0, second.out);
+      assert.equal(builds(second), 0, 'unchanged sources must not rebuild');
+      assert.match(second.stdout, /TANDEM-SOURCE-RAN/);
+    });
+
+    it('stores the fingerprint file with owner-only permissions', async () => {
+      const env = setupSource();
+      writeSources(env);
+      await run(env, ['--yes']);
+      const mode = statSync(buildFingerprintFile(env)).mode & 0o777;
+      assert.equal(mode, 0o600);
+    });
+
+    it('rebuilds without asking when a source file changes, even with no --yes', async () => {
+      const env = setupSource();
+      writeSources(env);
+      await run(env, ['--yes']);
+
+      writeFileSync(join(env.pkg, 'tandem/src/sub/mod.rs'), 'pub fn y() {}\n');
+      resetCalls(env);
+      const r = await run(env);
+      assert.equal(r.code, 0, r.out);
+      assert.equal(builds(r), 1);
+      assert.doesNotMatch(r.out, /\[y\/N\]/);
+    });
+
+    it('rebuilds when Cargo.lock changes or a source file is added', async () => {
+      const env = setupSource();
+      writeSources(env);
+      await run(env, ['--yes']);
+
+      writeFileSync(join(env.pkg, 'tandem/Cargo.lock'), '# lock v2\n');
+      resetCalls(env);
+      assert.equal(builds(await run(env)), 1, 'lockfile change');
+
+      writeFileSync(join(env.pkg, 'tandem/src/new.rs'), '\n');
+      resetCalls(env);
+      assert.equal(builds(await run(env)), 1, 'new file');
+    });
+
+    it('treats a corrupt, empty or missing fingerprint as stale and rebuilds', async () => {
+      const env = setupSource();
+      writeSources(env);
+      await run(env, ['--yes']);
+      const file = buildFingerprintFile(env);
+
+      for (const bad of ['not-a-hash\n', '', null]) {
+        if (bad === null) rmSync(file); else writeFileSync(file, bad);
+        resetCalls(env);
+        const r = await run(env);
+        assert.equal(r.code, 0, r.out);
+        assert.equal(builds(r), 1, `fingerprint ${JSON.stringify(bad)} must rebuild`);
+        assert.match(readFileSync(file, 'utf8'), /^[0-9a-f]{64}\n$/);
+      }
+    });
+
+    it('does not record a fingerprint when the build fails, so the next launch retries', async () => {
+      const env = setupSource();
+      writeSources(env);
+      env.mark('cargo.buildfail');
+      const failed = await run(env, ['--yes']);
+      assert.equal(failed.code, 4);
+      const dir = existsSync(stateDir(env)) ? readdirSync(stateDir(env)).find((d) => d.startsWith('build-')) : undefined;
+      assert.ok(!dir || !existsSync(join(stateDir(env), dir, '.source-fingerprint')));
+
+      rmSync(join(env.state, 'cargo.buildfail'));
+      resetCalls(env);
+      const retried = await run(env, ['--yes']);
+      assert.equal(retried.code, 0, retried.out);
+      assert.equal(builds(retried), 1);
+    });
+
+    it('still asks before the very first build (exit 6 without a terminal)', async () => {
+      const env = setupSource();
+      writeSources(env);
+      const r = await run(env);
+      assert.equal(r.code, 6);
+      assert.match(r.out, /Build tandem from source\?/);
+      assert.equal(builds(r), 0);
+    });
+
+    it('keeps the old version-only reuse when there are no sources to fingerprint', async () => {
+      const env = setupSource();
+      await run(env, ['--yes']);
+      resetCalls(env);
+      const r = await run(env, ['--yes']);
+      assert.equal(builds(r), 0);
+    });
+  });
+
+  describe('auto runtime with a release binary', () => {
+    it('keeps using the binary while the sources are unchanged and records them on first use', async () => {
+      const env = setup();
+      writeSources(env);
+      const first = await run(env);
+      assert.equal(first.code, 0, first.out);
+      assert.match(first.stdout, /runtime: binary 1\.4\.0/);
+      assert.match(readFileSync(binaryFingerprintFile(env), 'utf8'), /^[0-9a-f]{64}\n$/);
+
+      const second = await run(env);
+      assert.match(second.stdout, /runtime: binary 1\.4\.0/);
+      assert.equal(builds(second), 0);
+    });
+
+    it('switches to a source build when local sources differ from the recorded ones', async () => {
+      const env = setup();
+      writeSources(env);
+      await run(env);
+
+      writeFileSync(join(env.pkg, 'tandem/src/main.rs'), 'fn main() { /* edited */ }\n');
+      const r = await run(env, ['--yes']);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.stdout, /runtime: source/);
+      assert.equal(builds(r), 1);
+      assert.match(r.stdout, /TANDEM-SOURCE-RAN/);
+      assert.doesNotMatch(r.stdout, /TANDEM-BINARY-RAN/);
+    });
+
+    it('TANDEM_RUNTIME=binary keeps the binary even when sources changed', async () => {
+      const env = setup();
+      writeSources(env);
+      await run(env);
+      writeFileSync(join(env.pkg, 'tandem/src/main.rs'), 'fn main() { /* edited */ }\n');
+      const r = await run(env, ['--yes'], { extraEnv: { TANDEM_RUNTIME: 'binary' } });
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.stdout, /TANDEM-BINARY-RAN/);
+      assert.equal(builds(r), 0);
+    });
+
+    it('--check reports the reason and writes nothing', async () => {
+      const env = setup();
+      writeSources(env);
+      const untouched = await run(env, ['--check']);
+      assert.equal(untouched.code, 0, untouched.out);
+      assert.ok(!existsSync(binaryFingerprintFile(env)), '--check must not record a fingerprint');
+
+      await run(env);
+      const before = readFileSync(binaryFingerprintFile(env), 'utf8');
+      writeFileSync(join(env.pkg, 'tandem/src/main.rs'), 'fn main() { /* edited */ }\n');
+      const r = await run(env, ['--check']);
+      assert.match(r.stdout, /runtime: source \(local tandem sources changed\)/);
+      assert.equal(readFileSync(binaryFingerprintFile(env), 'utf8'), before);
+      assert.equal(builds(r), 0);
+    });
+
+    it('ignores a forged fingerprint value instead of trusting it', async () => {
+      const env = setup();
+      writeSources(env);
+      await run(env);
+      writeFileSync(binaryFingerprintFile(env), '$(touch /tmp/pwned-by-fingerprint)\n');
+      const r = await run(env, ['--yes']);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.stdout, /runtime: source/);
+      assert.ok(!existsSync('/tmp/pwned-by-fingerprint'));
+    });
   });
 });

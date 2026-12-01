@@ -1,5 +1,6 @@
 "use client";
 
+import { GitPullRequest } from "lucide-react";
 import { useState } from "react";
 import { TopHeaderBar } from "./top-header-bar";
 import { MobileBottomNav, type NavTabId } from "./mobile-bottom-nav";
@@ -103,6 +104,22 @@ export function ResponsiveAppShell({
             </div>
           </ScrollArea>
 
+          <div className="p-3 border-t">
+            <button
+              type="button"
+              onClick={() => onSelectTab("pull-requests")}
+              aria-current={activeTab === "pull-requests" ? "page" : undefined}
+              className={`flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                activeTab === "pull-requests"
+                  ? "bg-primary/10 font-medium text-primary"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <GitPullRequest aria-hidden className="h-4 w-4" />
+              Pull Requests
+            </button>
+          </div>
+
           {settings && (
             <div className="p-3 border-t bg-background/50 flex flex-col gap-1 text-xs">
               <span className="text-muted-foreground font-medium">Bound IP</span>
@@ -131,6 +148,7 @@ export function ResponsiveAppShell({
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspace?.id ?? null}
         onSelectWorkspace={onSelectWorkspace}
+        onOpenPullRequests={() => onSelectTab("pull-requests")}
       />
 
       {/* Mobile Bottom Navigation */}

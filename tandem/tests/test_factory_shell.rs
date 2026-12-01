@@ -205,6 +205,7 @@ fn titles(rows: &[SidebarRow]) -> Vec<String> {
             SidebarRow::NewIdea => "NEW".to_string(),
             SidebarRow::Run { run_id, label, .. } => format!("R:{run_id}:{label}"),
             SidebarRow::AddAgent => "ADD".to_string(),
+            SidebarRow::PullRequests => "PRS".to_string(),
             SidebarRow::Empty => "EMPTY".to_string(),
         })
         .collect()
