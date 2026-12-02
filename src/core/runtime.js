@@ -8,6 +8,7 @@ const PACKAGE_ROOT = join(templatesDir(), '..');
 const TANDEM_DEST = '.agent-workspace/tandem';
 const TANDEM_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'min-versions.env', 'README.md'];
 const WALK_SKIP = new Set(['target', 'tests']);
+const SOURCE_EXTENSIONS = ['.rs', '.yaml'];
 const MODIFIED_GRACE_MS = 2000;
 const GITIGNORE_ENTRIES = ['update-notice.env', 'update-check.env', 'test-runs/'];
 
@@ -17,7 +18,7 @@ function walk(dir, base = '') {
     if (WALK_SKIP.has(name)) continue;
     const rel = base ? `${base}/${name}` : name;
     if (statSync(join(dir, rel)).isDirectory()) out.push(...walk(dir, rel));
-    else if (name.endsWith('.rs')) out.push(rel);
+    else if (SOURCE_EXTENSIONS.some((ext) => name.endsWith(ext))) out.push(rel);
   }
   return out;
 }

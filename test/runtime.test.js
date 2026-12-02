@@ -14,6 +14,7 @@ const INSTALLED = [
   '.agent-workspace/tandem/README.md',
   '.agent-workspace/tandem/src/main.rs',
   '.agent-workspace/tandem/src/lib.rs',
+  '.agent-workspace/tandem/src/factory/workflow/default-delivery.yaml',
 ];
 
 function listFiles(dir) {
@@ -42,10 +43,10 @@ describe('run.sh and tandem installation', () => {
     assert.ok(!fileExists(dir, '.agent-workspace/tandem/packaging'), 'no packaging scripts');
   });
 
-  it('installs only Rust sources under tandem/src and no retired runtime files', () => {
+  it('installs only Rust sources and embedded yaml under tandem/src and no retired runtime files', () => {
     const files = listFiles(join(dir, '.agent-workspace/tandem'));
     assert.deepEqual(files.filter((f) => /\.py$|pyproject\.toml$|uv\.lock$|__pycache__/.test(f)), []);
-    assert.ok(files.filter((f) => f.startsWith('src/')).every((f) => f.endsWith('.rs')), 'only .rs under src');
+    assert.ok(files.filter((f) => f.startsWith('src/')).every((f) => /\.(rs|yaml)$/.test(f)), 'only .rs and .yaml under src');
   });
 
   it('installs a Cargo.toml version that run.sh --check can read', () => {

@@ -77,6 +77,7 @@
   ".agent-workspace/tandem/src/factory/worker/env.rs",
   ".agent-workspace/tandem/src/factory/worker/mod.rs",
   ".agent-workspace/tandem/src/factory/worker/watch.rs",
+  ".agent-workspace/tandem/src/factory/workflow/default-delivery.yaml",
   ".agent-workspace/tandem/src/factory/workflow/mod.rs",
   ".agent-workspace/tandem/src/factory/workflow/parse.rs",
   ".agent-workspace/tandem/src/factory/workflow/scheduler.rs",
