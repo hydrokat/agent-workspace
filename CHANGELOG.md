@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.30.1] — 2026-12-02
+
+### Fixed
+- **`update`/`init` did not install `default-delivery.yaml`, breaking the tandem source build**: The runtime installer copied only `.rs` files from `tandem/src`, but `factory/workflow/mod.rs` embeds `default-delivery.yaml` with `include_str!`, so a freshly installed or updated workspace failed with `couldn't read src/factory/workflow/default-delivery.yaml` and `could not compile tandem (lib)`. The installer now also copies `.yaml` files under `tandem/src`. Workspaces already hit by this recover by re-running `agent-workspace update`.
+
 ## [1.30.0] — 2026-12-01
 
 ### Added
