@@ -4,7 +4,12 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { FACTORY_CLIS, type StageAssignment } from "@/domain/models/factory";
+import {
+  FACTORY_CLIS,
+  factoryCliOptionLabel,
+  isFactoryCliEnabled,
+  type StageAssignment,
+} from "@/domain/models/factory";
 import { AuthRiskNotice } from "./auth-risk-dialog";
 import { describeSelection } from "./format";
 
@@ -146,8 +151,8 @@ export function AssignmentEditor({
             className="h-9 rounded-md border bg-background px-2 text-xs text-foreground"
           >
             {FACTORY_CLIS.map((c) => (
-              <option key={c} value={c}>
-                {c}
+              <option key={c} value={c} disabled={!isFactoryCliEnabled(c)}>
+                {factoryCliOptionLabel(c)}
               </option>
             ))}
           </select>

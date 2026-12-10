@@ -1,5 +1,8 @@
 import {
+  FACTORY_ENABLED_CLIS,
   FactoryGatewayError,
+  factoryCliDisabledReason,
+  isFactoryCliEnabled,
   isValidModelId,
   isValidWorkflowName,
   type FactoryBudget,
@@ -178,10 +181,17 @@ function validatePlainUpdate(payload: unknown): PlainFactorySettingsUpdate {
   }
   if (obj.default_worker_cli !== undefined) {
     const v = obj.default_worker_cli;
-    if (v !== "auto" && v !== "claude" && v !== "agy" && v !== "opencode") {
+    const disabled = typeof v === "string" ? factoryCliDisabledReason(v) : null;
+    if (disabled) {
       throw new FactoryGatewayError(
         "invalid_input",
-        "default_worker_cli must be auto, claude, agy, or opencode"
+        `${disabled}; choose auto, ${FACTORY_ENABLED_CLIS.join(", ")}`
+      );
+    }
+    if (v !== "auto" && !isFactoryCliEnabled(String(v))) {
+      throw new FactoryGatewayError(
+        "invalid_input",
+        `default_worker_cli must be auto, ${FACTORY_ENABLED_CLIS.join(", ")}`
       );
     }
   }

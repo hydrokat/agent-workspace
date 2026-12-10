@@ -1,5 +1,7 @@
 import {
   FACTORY_CLIS,
+  FACTORY_ENABLED_CLIS,
+  factoryCliDisabledReason,
   FactoryGatewayError,
   isValidAgentJobId,
   isValidAgentMessage,
@@ -87,8 +89,12 @@ export class AssignStageUseCase {
     if (!isValidCli(params.cli)) {
       throw new FactoryGatewayError(
         "invalid_input",
-        `Unsupported CLI "${params.cli}" (expected ${FACTORY_CLIS.join(", ")})`
+        `Unsupported CLI "${params.cli}" (expected ${FACTORY_ENABLED_CLIS.join(", ")})`
       );
+    }
+    const disabled = factoryCliDisabledReason(params.cli);
+    if (disabled) {
+      throw new FactoryGatewayError("invalid_input", disabled);
     }
     if (!isValidModelName(params.model)) {
       throw new FactoryGatewayError("invalid_input", "Invalid model name");

@@ -19,6 +19,25 @@ export const FACTORY_CLIS = ["claude", "agy", "opencode"] as const;
 
 export type FactoryCli = (typeof FACTORY_CLIS)[number];
 
+/** Mirrors tandem/src/factory/providers.rs; agy (Gemini) is disabled in Factory Mode for now. */
+export const FACTORY_ENABLED_CLIS = ["claude", "opencode"] as const satisfies readonly FactoryCli[];
+
+export function isFactoryCliEnabled(cli: string): boolean {
+  return (FACTORY_ENABLED_CLIS as readonly string[]).includes(cli);
+}
+
+export function factoryCliDisabledReason(cli: string): string | null {
+  if (cli === "agy") return "Gemini (agy) is disabled in Factory Mode for now";
+  if ((FACTORY_CLIS as readonly string[]).includes(cli) && !isFactoryCliEnabled(cli)) {
+    return `${cli} is disabled in Factory Mode for now`;
+  }
+  return null;
+}
+
+export function factoryCliOptionLabel(cli: FactoryCli): string {
+  return cli === "agy" && !isFactoryCliEnabled(cli) ? "Gemini (agy) — disabled for now" : cli;
+}
+
 export interface ModelOption {
   id: string;
   label: string;

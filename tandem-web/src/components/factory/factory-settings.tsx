@@ -396,7 +396,9 @@ export function FactorySettingsCard({
           >
             <option value="auto">auto</option>
             <option value="claude">claude</option>
-            <option value="agy">agy</option>
+            <option value="agy" disabled>
+              Gemini (agy) — disabled for now
+            </option>
             <option value="opencode">opencode</option>
           </select>
         </div>
