@@ -27,15 +27,26 @@ use super::TempDir;
 
 pub const FIXED_TODAY: &str = "2026-11-19";
 
-pub const TEST_TERMS: &[ProviderTermsRow] = &[ProviderTermsRow {
-    provider: "claude",
-    auth_type: AuthType::ApiKey,
-    verdict: TermsVerdict::AllowedWithConditions,
-    conditions: "Test terms table for hermetic factory E2E suite.",
-    verified_on: "2026-11-16",
-    reverify_by: "2027-02-14",
-    record_ref: TERMS_RECORD_PATH,
-}];
+pub const TEST_TERMS: &[ProviderTermsRow] = &[
+    ProviderTermsRow {
+        provider: "claude",
+        auth_type: AuthType::ApiKey,
+        verdict: TermsVerdict::AllowedWithConditions,
+        conditions: "Test terms table for hermetic factory E2E suite.",
+        verified_on: "2026-11-16",
+        reverify_by: "2027-02-14",
+        record_ref: TERMS_RECORD_PATH,
+    },
+    ProviderTermsRow {
+        provider: "claude",
+        auth_type: AuthType::Subscription,
+        verdict: TermsVerdict::AllowedWithConditions,
+        conditions: "Test terms for Factory SDK workers on the default subscription mode.",
+        verified_on: "2026-11-16",
+        reverify_by: "2027-02-14",
+        record_ref: TERMS_RECORD_PATH,
+    },
+];
 
 pub fn user_caller<'a>() -> Caller<'a> {
     Caller::cli(true, &|_| None, &|_| None)
@@ -431,8 +442,26 @@ pub struct FactoryFixture {
     pub store: FactoryStore,
 }
 
+#[allow(dead_code)]
+pub fn acknowledge_claude_subscription(store: &FactoryStore) {
+    use tandem::factory::auth_risk::acknowledge_with_terms;
+    use tandem::factory::broker::terms::PROVIDER_TERMS;
+    acknowledge_with_terms(
+        store,
+        "claude",
+        Some(AuthType::Subscription),
+        "subscription",
+        "claude",
+        "user",
+        &user_caller(),
+        PROVIDER_TERMS,
+    )
+    .unwrap();
+}
+
 impl FactoryFixture {
     pub fn new(scenario: &str) -> Self {
+        tandem::selfexec::set_self_binary(env!("CARGO_BIN_EXE_tandem"));
         let root = TempDir::new();
         let workspace = root.path().join("workspace");
         let bare_remote = root.path().join("origin.git");
@@ -513,21 +542,30 @@ impl FactoryFixture {
                 continue;
             }
             let detected = detected_method(&item);
-            if matches!(
-                assess(cli, detected, FIXED_TODAY, TEST_TERMS, &[]),
-                AuthRisk::Risky { .. }
-            ) {
-                acknowledge_with_terms(
-                    &self.store,
-                    cli,
-                    detected,
-                    method_name(detected),
-                    cli,
-                    "user",
-                    &caller,
-                    TEST_TERMS,
-                )
-                .unwrap();
+            let settings = self.store.settings().unwrap_or_default();
+            let worker =
+                tandem::factory::auth_risk::factory_worker_method(cli, detected, &settings);
+            let mut methods = vec![detected];
+            if worker != detected {
+                methods.push(worker);
+            }
+            for method in methods {
+                if matches!(
+                    assess(cli, method, FIXED_TODAY, TEST_TERMS, &[]),
+                    AuthRisk::Risky { .. }
+                ) {
+                    acknowledge_with_terms(
+                        &self.store,
+                        cli,
+                        method,
+                        method_name(method),
+                        cli,
+                        "user",
+                        &caller,
+                        TEST_TERMS,
+                    )
+                    .unwrap();
+                }
             }
         }
     }

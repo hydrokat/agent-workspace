@@ -83,6 +83,7 @@ fn setup_queued_run(ws: &Path) -> (FactoryStore, String, String) {
     init_git_repo(ws);
     let store = FactoryStore::new(ws);
     store.ensure().unwrap();
+    common::factory_fixture::acknowledge_claude_subscription(&store);
     let mut settings = store.settings().unwrap();
     settings.approval_grace_secs = 0;
     tandem::factory::settings::save(&store, &settings).unwrap();
@@ -445,6 +446,7 @@ EOF
         env_map.insert("HOME".to_string(), home);
     }
 
+    tandem::selfexec::set_self_binary(env!("CARGO_BIN_EXE_tandem"));
     let broker = BrokerExecutor::new(&ws)
         .with_tmux(TmuxClient::with_runner(
             SESSION,

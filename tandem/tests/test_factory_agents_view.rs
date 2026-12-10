@@ -66,6 +66,8 @@ fn agent(
             activity: None,
             has_result: false,
             result_status: None,
+            runtime: "interactive".to_string(),
+            sdk: None,
         },
     }
 }

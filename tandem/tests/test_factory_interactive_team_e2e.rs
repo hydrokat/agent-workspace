@@ -66,6 +66,7 @@ fn real_tmux_interactive_team_end_to_end() {
     if !common::require_tool("tmux") {
         return;
     }
+    tandem::selfexec::set_self_binary(env!("CARGO_BIN_EXE_tandem"));
 
     let fixture = FactoryFixture::new("happy");
     let env = setup_env(&fixture);
@@ -129,8 +130,8 @@ fn real_tmux_interactive_team_end_to_end() {
         AssignStageInput {
             run_id: &run.id,
             stage: "plan",
-            cli: "agy",
-            model: "gemini-2.5-pro",
+            cli: "claude",
+            model: "sonnet",
             role: Some("planner"),
             by: AssignmentSource::Orchestrator,
             actor_id: "orch-1",
@@ -181,8 +182,8 @@ fn real_tmux_interactive_team_end_to_end() {
         AssignStageInput {
             run_id: &run.id,
             stage: "develop",
-            cli: "agy",
-            model: "gemini-2.5-pro",
+            cli: "opencode",
+            model: "anthropic/claude-sonnet-4-6",
             role: None,
             by: AssignmentSource::Orchestrator,
             actor_id: "orch-1",
@@ -196,7 +197,7 @@ fn real_tmux_interactive_team_end_to_end() {
         saved_assignments.stages["develop"].source,
         AssignmentSource::User
     );
-    assert_eq!(saved_assignments.stages["plan"].cli, "agy");
+    assert_eq!(saved_assignments.stages["plan"].cli, "claude");
 
     // 4. Drive workflow end to end using real tmux worker panes and interactive stubs.
     fixture.acknowledge_risky_clis(&probe);
@@ -257,7 +258,17 @@ fn real_tmux_interactive_team_end_to_end() {
 
     let ev_log = read_all(&fixture.store.root.join("events.jsonl")).unwrap();
     let cost_report = telemetry::run_usage_from_events(&settled, &ev_log.events);
-    assert_eq!(cost_report.total_cost.basis, CostBasis::Unknown);
+    assert_eq!(
+        cost_report.total_cost.basis,
+        CostBasis::Unknown,
+        "interactive opencode stages keep the run total unknown"
+    );
+    assert!(
+        ev_log.events.iter().any(|e| e.r#type == "job.usage"
+            && e.data["provider"] == "claude"
+            && e.data["cost_usd"].as_f64().is_some()),
+        "SDK claude jobs record measured cost"
+    );
     assert!(ev_log.events.iter().any(|e| e.r#type == "job.started"));
 
     let plan_input: JobInput = serde_json::from_str(
@@ -265,7 +276,7 @@ fn real_tmux_interactive_team_end_to_end() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(plan_input.provider, "agy");
+    assert_eq!(plan_input.provider, "claude");
     let dev_input: JobInput = serde_json::from_str(
         &fs::read_to_string(job_dir(&fixture.store, &run.id, "develop", 1).join("input.json"))
             .unwrap(),
@@ -348,7 +359,15 @@ fn real_tmux_interactive_team_end_to_end() {
 
     let msg_file = live_jdir.join("nudge.txt");
     fs::write(&msg_file, "PING_FROM_ORCHESTRATOR").unwrap();
-    send_agent_message(&fixture.store, &tmux, &run.id, &live_cid, &msg_file).unwrap();
+    send_agent_message(
+        &fixture.store,
+        &tmux,
+        &run.id,
+        &live_cid,
+        &msg_file,
+        &common::factory_fixture::user_actor(),
+    )
+    .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut saw_ping = false;
@@ -366,7 +385,15 @@ fn real_tmux_interactive_team_end_to_end() {
         relaunch_agent_with_env(&fixture.store, &tmux, &run.id, &live_cid, live_env_relaunch)
             .unwrap();
     assert_ne!(relaunched.pane_id, launched.pane_id);
-    terminate_agent(&fixture.store, &tmux, &run.id, &live_cid, &live_cid).unwrap();
+    terminate_agent(
+        &fixture.store,
+        &tmux,
+        &run.id,
+        &live_cid,
+        &live_cid,
+        &common::factory_fixture::user_actor(),
+    )
+    .unwrap();
 
     let diag = diagnose_with_tmux(&fixture.store, &fixture.workspace, &tmux).unwrap();
     assert!(

@@ -343,6 +343,24 @@ pub enum EventData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost_usd: Option<f64>,
     },
+    #[serde(rename = "agent.control")]
+    AgentControl {
+        run: String,
+        job: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chars: Option<usize>,
+    },
+    #[serde(rename = "agent.sdk_session")]
+    AgentSdkSession {
+        run: String,
+        job: String,
+        phase: String,
+        state: String,
+        auth_mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
     #[serde(rename = "approval.granted")]
     ApprovalGranted {
         gate: u8,

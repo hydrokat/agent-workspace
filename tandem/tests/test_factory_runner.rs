@@ -104,6 +104,7 @@ fn setup_queued_run(ws: &Path) -> (FactoryStore, String, String) {
     init_git_repo(ws);
     let store = FactoryStore::new(ws);
     store.ensure().unwrap();
+    common::factory_fixture::acknowledge_claude_subscription(&store);
     let user = Actor {
         kind: ActorKind::User,
         id: "alice".into(),
@@ -554,7 +555,7 @@ if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
   exit 0
 fi
 if [ ! -t 0 ]; then
-  cat >/dev/null
+  IFS= read -r _prompt || true
 fi
 RUN_DIR="$(dirname "$(dirname "$TANDEM_JOB_DIR")")"
 printf 'stage=%s attempt=%s\n' "$TANDEM_STAGE" "$TANDEM_ATTEMPT" > "$TANDEM_JOB_DIR/worker-ran.txt"

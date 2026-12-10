@@ -415,19 +415,19 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
 
     assert_eq!(
         pair(&plan),
-        pair_of("agy", "gemini-2.0-flash"),
-        "price_table makes flash the cheapest Standard model"
+        pair_of("claude", "claude-sonnet-4-6"),
+        "agy is disabled in Factory Mode, so sonnet is the cheapest enabled Standard model"
     );
     assert_eq!(
         pair(&tests),
         pair_of("opencode", "opencode/glm-4.6-free"),
         "a *-free model is zero cost"
     );
-    assert_eq!(pair(&develop), pair_of("agy", "gemini-2.0-flash"));
+    assert_eq!(pair(&develop), pair_of("claude", "claude-sonnet-4-6"));
     assert_eq!(
         pair(&review),
-        pair_of("claude", "claude-sonnet-4-6"),
-        "review avoids develop's CLI and model"
+        pair_of("claude", "sonnet"),
+        "review avoids develop's model; agy is disabled so no other priced CLI exists"
     );
     assert_ne!(pair(&review), pair(&develop));
 
@@ -459,15 +459,15 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
             "{stage} provenance missing in assignments.json"
         );
     }
-    assert_eq!(saved.stages["develop"].model, "gemini-2.0-flash");
+    assert_eq!(saved.stages["develop"].model, "claude-sonnet-4-6");
 
     let tmux = team.tmux();
-    let job = team.fabricate_job(&settled, "develop", 98, "agy", "gemini-2.0-flash", "failed");
+    let job = team.fabricate_job(&settled, "develop", 98, "claude", "sonnet", "failed");
     let suggestion = suggest_escalation(&team.fixture.store, &run.id, &job, &*team.runner)
         .unwrap()
         .expect("a failed default job has an escalation");
     assert!(suggestion.applies_automatically);
-    assert_eq!(suggestion.model, "gemini-2.5-pro");
+    assert_eq!(suggestion.model, "opus");
     relaunch_agent_with_runner(
         &team.fixture.store,
         &tmux,
@@ -479,7 +479,7 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
     .unwrap();
     assert_eq!(
         team.job_model(&settled, &job, "develop", 98),
-        pair_of("agy", "gemini-2.5-pro")
+        pair_of("claude", "opus")
     );
     let escalated = team
         .started()
@@ -504,13 +504,21 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
     .unwrap();
     assert_eq!(
         team.job_model(&settled, &job, "develop", 98),
-        pair_of("agy", "gemini-2.5-pro"),
+        pair_of("claude", "opus"),
         "a second relaunch must not escalate again"
     );
     let after = load_assignments(&team.fixture.store, &run.id).unwrap();
-    assert_eq!(after.stages["develop"].model, "gemini-2.5-pro");
+    assert_eq!(after.stages["develop"].model, "opus");
     assert_eq!(after.stages["develop"].source, AssignmentSource::Default);
-    terminate_agent(&team.fixture.store, &tmux, &run.id, &job, &job).unwrap();
+    terminate_agent(
+        &team.fixture.store,
+        &tmux,
+        &run.id,
+        &job,
+        &job,
+        &common::factory_fixture::user_actor(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -529,13 +537,13 @@ fn high_complexity_slices_raise_the_required_tier() {
     let develop = team.first("develop");
     assert_eq!(
         pair(&develop),
-        pair_of("agy", "gemini-2.5-pro"),
+        pair_of("claude", "claude-opus-4-7"),
         "cheapest Premium model by price_table"
     );
     assert_eq!(develop["selection"]["required_tier"], "premium");
     assert_eq!(develop["selection"]["selected_tier"], "premium");
     let review = team.first("review");
-    assert_eq!(pair(&review), pair_of("claude", "claude-opus-4-7"));
+    assert_eq!(pair(&review), pair_of("claude", "opus"));
     assert_eq!(review["selection"]["required_tier"], "premium");
 }
 
@@ -619,7 +627,15 @@ fn user_and_orchestrator_assignments_are_never_overridden_or_escalated() {
         kept.stages["create-tests"].source,
         AssignmentSource::Orchestrator
     );
-    terminate_agent(&team.fixture.store, &tmux, &run.id, &job, &job).unwrap();
+    terminate_agent(
+        &team.fixture.store,
+        &tmux,
+        &run.id,
+        &job,
+        &job,
+        &common::factory_fixture::user_actor(),
+    )
+    .unwrap();
 }
 
 #[test]

@@ -78,6 +78,9 @@ pub enum FactoryRow {
     AgentLogin(usize),
     DefaultWorkerCli,
     OrchestratorMayChoose,
+    ClaudeAuthMode,
+    ClaudeApiKeyEnv,
+    ClaudeApiKeyKeychain,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +128,7 @@ pub struct SettingsTab {
     pub model_report: Option<ModelVerificationReport>,
     pub scroll_offset: usize,
     pub render_scroll: Cell<usize>,
+    pub claude_auth: Option<crate::factory::sdk::auth::ClaudeAuthStatus>,
 }
 
 impl Default for SettingsTab {
@@ -153,6 +157,7 @@ impl Default for SettingsTab {
             model_report: None,
             scroll_offset: 0,
             render_scroll: Cell::new(0),
+            claude_auth: None,
         }
     }
 }
@@ -176,6 +181,54 @@ impl SettingsTab {
     pub fn refresh_logins_with(&mut self, probe: &dyn LoginProbe) {
         self.factory_logins = all_statuses(probe);
         self.logins_probed = true;
+        if let Some(ws) = self.workspace.clone() {
+            self.refresh_claude_auth_with(
+                &crate::factory::sdk::auth::HostSecretLookup::for_workspace(&ws),
+            );
+        }
+    }
+
+    /// Checks whether the configured API key source has a key. Never keeps the key itself.
+    pub fn refresh_claude_auth_with(
+        &mut self,
+        lookup: &dyn crate::factory::sdk::auth::SecretLookup,
+    ) {
+        self.claude_auth = Some(crate::factory::sdk::auth::claude_auth_status(
+            &self.factory_settings,
+            lookup,
+        ));
+    }
+
+    fn toggle_claude_auth_mode(&mut self) {
+        use crate::factory::sdk::auth::ClaudeAuthMode;
+        let next = match self.factory_settings.claude_auth_mode {
+            ClaudeAuthMode::Subscription => ClaudeAuthMode::ApiKey,
+            ClaudeAuthMode::ApiKey => ClaudeAuthMode::Subscription,
+        };
+        if let Err(err) = self.save_factory_setting("claude_auth_mode", next.as_str()) {
+            self.flash(&err);
+            return;
+        }
+        if let Some(ws) = self.workspace.clone() {
+            self.refresh_claude_auth_with(
+                &crate::factory::sdk::auth::HostSecretLookup::for_workspace(&ws),
+            );
+        }
+    }
+
+    fn claude_key_found_in(&self, keychain: bool) -> &'static str {
+        let Some(status) = &self.claude_auth else {
+            return "not checked";
+        };
+        let from_keychain = status
+            .key_source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("keychain"));
+        match status.key_present {
+            Some(true) if from_keychain == keychain => "✓ found",
+            Some(true) => "not used",
+            _ => "✕ not found",
+        }
     }
 
     pub fn refresh_logins(&mut self) {
@@ -254,6 +307,13 @@ impl SettingsTab {
         }
         rows.push(FactoryRow::DefaultWorkerCli);
         rows.push(FactoryRow::OrchestratorMayChoose);
+        rows.push(FactoryRow::ClaudeAuthMode);
+        if self.factory_settings.claude_auth_mode
+            == crate::factory::sdk::auth::ClaudeAuthMode::ApiKey
+        {
+            rows.push(FactoryRow::ClaudeApiKeyEnv);
+            rows.push(FactoryRow::ClaudeApiKeyKeychain);
+        }
         rows
     }
 
@@ -498,6 +558,9 @@ impl SettingsTab {
                 FactoryRow::OrchestratorMayChoose => {
                     self.toggle_orchestrator_may_choose();
                 }
+                FactoryRow::ClaudeAuthMode => {
+                    self.toggle_claude_auth_mode();
+                }
                 _ => {}
             }
         }
@@ -534,7 +597,7 @@ impl SettingsTab {
     }
 
     fn cycle_worker_cli(&mut self, next: bool) {
-        const OPTIONS: [&str; 4] = ["auto", "claude", "agy", "opencode"];
+        const OPTIONS: [&str; 3] = ["auto", "claude", "opencode"];
         let cur = OPTIONS
             .iter()
             .position(|&c| c == self.factory_settings.default_worker_cli)
@@ -781,6 +844,29 @@ impl SettingsTab {
             }
             FactoryRow::OrchestratorMayChoose => {
                 self.toggle_orchestrator_may_choose();
+            }
+            FactoryRow::ClaudeAuthMode => {
+                self.toggle_claude_auth_mode();
+            }
+            FactoryRow::ClaudeApiKeyEnv => {
+                self.factory_edit = Some(FactoryEditState {
+                    key: "claude_api_key_env".to_string(),
+                    label: "Claude API key env var name (the key itself is never stored)"
+                        .to_string(),
+                    buffer: self.factory_settings.claude_api_key_env.clone(),
+                    error: None,
+                });
+            }
+            FactoryRow::ClaudeApiKeyKeychain => {
+                self.factory_edit = Some(FactoryEditState {
+                    key: "claude_api_key_keychain_service".to_string(),
+                    label: "Claude API key keychain service name".to_string(),
+                    buffer: self
+                        .factory_settings
+                        .claude_api_key_keychain_service
+                        .clone(),
+                    error: None,
+                });
             }
         }
     }
@@ -1471,7 +1557,13 @@ impl SettingsTab {
                 }
                 FactoryRow::DefaultWorkerCli => (
                     "Default worker CLI".to_string(),
-                    format!("[{} ▾]", s.default_worker_cli),
+                    if crate::factory::providers::is_factory_cli_enabled(&s.default_worker_cli)
+                        || s.default_worker_cli == "auto"
+                    {
+                        format!("[{} ▾]", s.default_worker_cli)
+                    } else {
+                        format!("[{} ▾] ✕ disabled — choose another", s.default_worker_cli)
+                    },
                 ),
                 FactoryRow::OrchestratorMayChoose => (
                     "Orchestrator may choose".to_string(),
@@ -1480,6 +1572,46 @@ impl SettingsTab {
                     } else {
                         "[ ]".to_string()
                     },
+                ),
+                FactoryRow::ClaudeAuthMode => {
+                    use crate::factory::sdk::auth::ClaudeAuthMode;
+                    let api = s.claude_auth_mode == ClaudeAuthMode::ApiKey;
+                    let radio = if api {
+                        "( ) Subscription  (•) API key"
+                    } else {
+                        "(•) Subscription  ( ) API key"
+                    };
+                    let note = if api
+                        && self
+                            .claude_auth
+                            .as_ref()
+                            .is_some_and(|a| a.key_present == Some(false))
+                    {
+                        "  ⚠ Claude workers will fail to start until a key is available"
+                    } else if !api
+                        && self.risk_for("claude").and_then(|r| r.risk.as_deref()) == Some("risky")
+                    {
+                        "  ⚠ subscription use needs risk review (see CLI claude row)"
+                    } else {
+                        ""
+                    };
+                    ("Claude auth mode".to_string(), format!("{radio}{note}"))
+                }
+                FactoryRow::ClaudeApiKeyEnv => (
+                    "  key env var".to_string(),
+                    format!(
+                        "{}  {}  [Edit]",
+                        s.claude_api_key_env,
+                        self.claude_key_found_in(false)
+                    ),
+                ),
+                FactoryRow::ClaudeApiKeyKeychain => (
+                    "  key keychain".to_string(),
+                    format!(
+                        "{}  {}  [Edit]",
+                        s.claude_api_key_keychain_service,
+                        self.claude_key_found_in(true)
+                    ),
                 ),
             };
 

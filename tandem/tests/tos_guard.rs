@@ -494,6 +494,7 @@ pub fn check_factory_spawn_sites(src_dir: &Path) -> Vec<String> {
             Some(&["chromium", "chromium-browser", "google-chrome"]),
         ),
         ("checks.rs", None),
+        ("keychain.rs", Some(&["/usr/bin/security"])),
     ];
     let gate_env_keywords = ["GATE", "BYPASS", "SKIP_TERMS", "OVERRIDE", "ALLOW_PROVIDER"];
 
@@ -1273,4 +1274,64 @@ fn test_interactive_only_guards_detect_violations() {
     assert!(!v.iter().any(|m| m.contains("legacy.rs")), "{v:?}");
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+pub fn check_sdk_crate_confined(src_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    for file in collect_rs_files(src_dir) {
+        let rel = file.strip_prefix(src_dir).unwrap_or(&file).to_path_buf();
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str == "factory/sdk/claude_sdk.rs" {
+            continue;
+        }
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            if line.contains("claude_agent_sdk") {
+                violations.push(format!(
+                    "{rel_str}:{}: claude_agent_sdk used outside the adapter",
+                    line_no + 1
+                ));
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn claude_agent_sdk_imported_only_in_sdk_adapter() {
+    let src = manifest_dir().join("src");
+    assert_eq!(check_sdk_crate_confined(&src), Vec::<String>::new());
+
+    let tmp = std::env::temp_dir().join(format!("tos-guard-sdk-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(tmp.join("factory/sdk")).unwrap();
+    fs::write(
+        tmp.join("factory/sdk/claude_sdk.rs"),
+        "use claude_agent_sdk::ClaudeSDKClient;\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("factory/team.rs"),
+        "use claude_agent_sdk::types::Message;\n",
+    )
+    .unwrap();
+    let violations = check_sdk_crate_confined(&tmp);
+    let _ = fs::remove_dir_all(&tmp);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].starts_with("factory/team.rs:1"));
+}
+
+#[test]
+fn claude_factory_workers_only_via_agent_host() {
+    use tandem::factory::worker::{RUNTIME_INTERACTIVE, RUNTIME_SDK, runtime_for_cli};
+    assert_eq!(runtime_for_cli("claude"), RUNTIME_SDK);
+    assert_eq!(runtime_for_cli("opencode"), RUNTIME_INTERACTIVE);
+
+    let worker = fs::read_to_string(manifest_dir().join("src/factory/worker/mod.rs")).unwrap();
+    let launch_fn = &worker[worker.find("pub fn launch(").unwrap()..];
+    let sdk_branch = launch_fn.find("agent_host_command(spec)").unwrap();
+    let interactive_branch = launch_fn.find("build_worker_command(").unwrap();
+    assert!(
+        sdk_branch < interactive_branch,
+        "claude must be routed to agent-host before the interactive adapter"
+    );
 }

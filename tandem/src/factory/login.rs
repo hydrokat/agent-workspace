@@ -101,6 +101,7 @@ pub fn spec_for(cli: &str) -> Option<&'static LoginSpec> {
 pub fn default_login_items() -> Vec<LoginStatusItem> {
     LOGIN_SPECS
         .iter()
+        .filter(|spec| super::providers::is_factory_cli_enabled(spec.cli))
         .map(|spec| LoginStatusItem {
             cli: spec.cli.to_string(),
             installed: false,
@@ -270,6 +271,7 @@ fn check_status_opts(cli: &str, probe: &dyn LoginProbe, include_version: bool) -
 pub fn all_statuses(probe: &dyn LoginProbe) -> Vec<LoginStatusItem> {
     LOGIN_SPECS
         .iter()
+        .filter(|spec| super::providers::is_factory_cli_enabled(spec.cli))
         .map(|spec| check_status(spec.cli, probe))
         .collect()
 }

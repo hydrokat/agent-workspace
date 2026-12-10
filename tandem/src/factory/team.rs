@@ -31,6 +31,7 @@ use crate::tmux::client::{PaneKind, TmuxClient, TmuxError};
 use crate::tmux::tabs::parse_panes;
 
 pub const MAX_SEND_MESSAGE_BYTES: usize = 64 * 1024;
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 pub const MAX_RUNS_SCANNED: usize = 200;
 pub const MAX_FINISHED_RUNS: usize = 25;
 
@@ -102,6 +103,102 @@ pub struct WorkerActivity {
     pub stage: Option<String>,
 }
 
+fn default_runtime() -> String {
+    crate::factory::worker::RUNTIME_INTERACTIVE.to_string()
+}
+
+/// What an agent host last reported in `status.json`. Read when the agent list refreshes,
+/// never while rendering.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SdkAgentInfo {
+    pub state: String,
+    pub stale: bool,
+    pub auth_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id_short: Option<String>,
+    #[serde(default)]
+    pub turns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl SdkAgentInfo {
+    pub fn from_status(status: &crate::factory::sdk::status::AgentStatus, now: f64) -> Self {
+        let stale = status.is_stale(now);
+        Self {
+            state: if stale {
+                "stale".to_string()
+            } else {
+                status.state.label().to_string()
+            },
+            stale,
+            auth_mode: status.auth_mode.label().to_string(),
+            session_id_short: status
+                .session_id
+                .as_ref()
+                .map(|s| s.chars().take(8).collect()),
+            turns: status.turns,
+            cost_usd: status.cost_usd,
+            input_tokens: status.input_tokens,
+            output_tokens: status.output_tokens,
+            last_tool: status.last_tool.clone(),
+            error: status.error.clone(),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.stale
+            && matches!(
+                self.state.as_str(),
+                "starting" | "running" | "awaiting input" | "interrupted"
+            )
+    }
+
+    pub fn cost_text(&self) -> String {
+        self.cost_usd
+            .map_or_else(|| "-".to_string(), |c| format!("${c:.2}"))
+    }
+
+    pub fn detail(&self) -> String {
+        let tokens = |n: Option<u64>| {
+            n.map_or_else(
+                || "-".to_string(),
+                |n| {
+                    if n >= 1000 {
+                        format!("{}k", n / 1000)
+                    } else {
+                        n.to_string()
+                    }
+                },
+            )
+        };
+        let mut out = format!(
+            "auth {} · session {} · {} turns · {} in / {} out · {}",
+            self.auth_mode,
+            self.session_id_short.as_deref().unwrap_or("-"),
+            self.turns,
+            tokens(self.input_tokens),
+            tokens(self.output_tokens),
+            self.cost_text()
+        );
+        if let Some(tool) = &self.last_tool {
+            out.push_str(&format!(" · last {tool}"));
+        }
+        if let Some(err) = &self.error {
+            out.push_str(&format!(" · {err}"));
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSummary {
     pub job_id: String,
@@ -123,6 +220,10 @@ pub struct AgentSummary {
     pub has_result: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_status: Option<JobResultStatus>,
+    #[serde(default = "default_runtime")]
+    pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdk: Option<SdkAgentInfo>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -195,11 +296,15 @@ pub fn save_assignments(
 }
 
 fn validate_cli(cli: &str) -> Result<(), TeamError> {
-    if KNOWN_PROVIDERS.contains(&cli) || cli == "opencode" {
+    if let Some(reason) = super::providers::disabled_reason(cli) {
+        return Err(TeamError::InvalidInput(reason));
+    }
+    if KNOWN_PROVIDERS.contains(&cli) {
         return Ok(());
     }
     Err(TeamError::InvalidInput(format!(
-        "unsupported CLI '{cli}' (expected claude, agy, or opencode)"
+        "unsupported CLI '{cli}' (expected {})",
+        super::providers::FACTORY_ENABLED_CLIS.join(" or ")
     )))
 }
 
@@ -295,6 +400,13 @@ pub fn resolve_stage_assignment(
             || (assigned.source == AssignmentSource::Orchestrator
                 && settings.orchestrator_may_choose);
         if allowed_by_settings && assigned.source != AssignmentSource::Default {
+            if let Some(reason) = super::providers::disabled_reason(&assigned.cli) {
+                return Err(TeamError::InvalidInput(format!(
+                    "{reason}; reassign stage '{}' to {}",
+                    stage.name,
+                    super::providers::FACTORY_ENABLED_CLIS.join(" or ")
+                )));
+            }
             if !ready_clis.contains(&assigned.cli.as_str()) {
                 return Err(TeamError::InvalidInput(format!(
                     "assigned CLI '{}' for stage '{}' is not installed and signed in",
@@ -332,6 +444,19 @@ pub fn resolve_stage_assignment(
         }
     }
 
+    let disabled_ready: Vec<String> = ready_clis
+        .iter()
+        .filter_map(|c| super::providers::disabled_reason(c))
+        .collect();
+    let ready_clis = super::providers::enabled_only(ready_clis);
+    if !settings.orchestrator_may_choose
+        && let Some(reason) = super::providers::disabled_reason(&settings.default_worker_cli)
+    {
+        return Err(TeamError::InvalidInput(format!(
+            "{reason}; set default_worker_cli to auto, {}",
+            super::providers::FACTORY_ENABLED_CLIS.join(", ")
+        )));
+    }
     let fallback_clis: Vec<&str> =
         if !settings.orchestrator_may_choose && settings.default_worker_cli != "auto" {
             ready_clis
@@ -340,8 +465,19 @@ pub fn resolve_stage_assignment(
                 .filter(|&c| c == settings.default_worker_cli)
                 .collect()
         } else {
-            ready_clis.to_vec()
+            ready_clis.clone()
         };
+    if fallback_clis.is_empty() && ready_clis.is_empty() {
+        let mut msg = format!(
+            "no Factory-enabled CLI ({}) is installed and signed in",
+            super::providers::FACTORY_ENABLED_CLIS.join(", ")
+        );
+        for reason in disabled_ready {
+            msg.push_str("; ");
+            msg.push_str(&reason);
+        }
+        return Err(TeamError::InvalidInput(msg));
+    }
     if fallback_clis.is_empty() {
         return Err(TeamError::InvalidInput(format!(
             "configured default_worker_cli '{}' is not installed and signed in",
@@ -841,6 +977,11 @@ fn agents_for_run(
                 None
             };
 
+            let runtime = crate::factory::worker::job_runtime(&dir);
+            let sdk = (runtime == crate::factory::worker::RUNTIME_SDK)
+                .then(|| crate::factory::sdk::status::read_status(&dir))
+                .flatten()
+                .map(|s| SdkAgentInfo::from_status(&s, crate::factory::store::current_time()));
             out.push(AgentSummary {
                 job_id: name,
                 run_id: run_id.to_string(),
@@ -857,6 +998,8 @@ fn agents_for_run(
                 activity,
                 has_result,
                 result_status,
+                runtime: runtime.to_string(),
+                sdk,
             });
         }
     }
@@ -939,6 +1082,7 @@ pub fn send_agent_message(
     run_id: &str,
     job_id: &str,
     file_path: &Path,
+    actor: &Actor,
 ) -> Result<(), TeamError> {
     if !is_valid_run_id(run_id) {
         return Err(TeamError::InvalidInput(format!("invalid run id: {run_id}")));
@@ -956,8 +1100,80 @@ pub fn send_agent_message(
         )));
     }
     let pane_id = resolve_job_pane_id(store, tmux, run_id, job_id, &stage, attempt)?;
+    let jdir = job_dir(store, run_id, &stage, attempt);
+    if crate::factory::worker::job_runtime(&jdir) == crate::factory::worker::RUNTIME_SDK {
+        let chars = msg.chars().count();
+        crate::factory::sdk::control::enqueue(
+            &jdir,
+            &crate::factory::sdk::control::ControlCommand::Message { text: msg },
+        )
+        .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
+        record_control(store, run_id, job_id, "message", Some(chars), actor);
+        return Ok(());
+    }
     tmux.paste_worker(run_id, &pane_id, &msg)?;
     Ok(())
+}
+
+/// Asks an agent host to interrupt its current turn. Interactive panes have no equivalent.
+pub fn interrupt_agent(
+    store: &FactoryStore,
+    run_id: &str,
+    job_id: &str,
+    actor: &Actor,
+) -> Result<(), TeamError> {
+    if !is_valid_run_id(run_id) {
+        return Err(TeamError::InvalidInput(format!("invalid run id: {run_id}")));
+    }
+    let (stage, attempt) = parse_job_id(run_id, job_id)?;
+    let jdir = job_dir(store, run_id, &stage, attempt);
+    if crate::factory::worker::job_runtime(&jdir) != crate::factory::worker::RUNTIME_SDK {
+        return Err(TeamError::InvalidInput(format!(
+            "{job_id} is an interactive pane; focus it to interrupt"
+        )));
+    }
+    crate::factory::sdk::control::enqueue(
+        &jdir,
+        &crate::factory::sdk::control::ControlCommand::Interrupt,
+    )
+    .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
+    record_control(store, run_id, job_id, "interrupt", None, actor);
+    Ok(())
+}
+
+fn record_control(
+    store: &FactoryStore,
+    run_id: &str,
+    job_id: &str,
+    action: &str,
+    chars: Option<usize>,
+    actor: &Actor,
+) {
+    let data = EventData::AgentControl {
+        run: run_id.to_string(),
+        job: job_id.to_string(),
+        action: action.to_string(),
+        chars,
+    };
+    let _ = crate::factory::sdk::audit::record_agent_event(store, run_id, actor, &data);
+}
+
+fn stop_agent_host(store: &FactoryStore, run_id: &str, job_id: &str, jdir: &Path, actor: &Actor) {
+    use crate::factory::sdk::control::{ControlCommand, enqueue};
+    use crate::factory::sdk::status::read_status;
+    if crate::factory::worker::job_runtime(jdir) != crate::factory::worker::RUNTIME_SDK
+        || enqueue(jdir, &ControlCommand::Stop).is_err()
+    {
+        return;
+    }
+    record_control(store, run_id, job_id, "stop", None, actor);
+    let deadline = std::time::Instant::now() + STOP_GRACE;
+    while std::time::Instant::now() < deadline {
+        if read_status(jdir).is_none_or(|s| s.state.is_terminal()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 pub fn capture_agent_output(
@@ -981,6 +1197,7 @@ pub fn terminate_agent(
     run_id: &str,
     job_id: &str,
     confirm: &str,
+    actor: &Actor,
 ) -> Result<(), TeamError> {
     if !is_valid_run_id(run_id) {
         return Err(TeamError::InvalidInput(format!("invalid run id: {run_id}")));
@@ -993,6 +1210,13 @@ pub fn terminate_agent(
     let (stage, attempt) = parse_job_id(run_id, job_id)?;
     let pane_id = resolve_job_pane_id(store, tmux, run_id, job_id, &stage, attempt)?;
     tmux.capture_worker(run_id, &pane_id, 1)?;
+    stop_agent_host(
+        store,
+        run_id,
+        job_id,
+        &job_dir(store, run_id, &stage, attempt),
+        actor,
+    );
     let layout = crate::tmux::Layout::new(tmux);
     let placeholder = crate::commands::placeholder_launch("orchestrator", None, None);
     if !layout
@@ -1134,6 +1358,9 @@ pub fn relaunch_agent_with_runner(
     } else {
         (cli, model)
     };
+    if let Some(reason) = super::providers::disabled_reason(&cli) {
+        return Err(TeamError::InvalidInput(reason));
+    }
 
     let wf_path = store.run_dir(run_id).join("workflow.yaml");
     reject_if_symlink(&wf_path)?;

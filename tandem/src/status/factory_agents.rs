@@ -8,7 +8,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 use crate::factory::store::{FactoryStore, write_atomic};
 use crate::factory::team::{
-    GlobalAgentSummary, list_all_agents, relaunch_agent, send_agent_message, terminate_agent,
+    GlobalAgentSummary, interrupt_agent, list_all_agents, relaunch_agent, send_agent_message,
+    terminate_agent,
 };
 use crate::sanitize::clean;
 use crate::status::factory_run::{agent_age_text, agent_state_text};
@@ -107,6 +108,10 @@ enum AgentsSub {
         job_id: String,
         input: TextInput,
         error: Option<String>,
+    },
+    ConfirmInterrupt {
+        run_id: String,
+        job_id: String,
     },
 }
 
@@ -245,7 +250,8 @@ impl FactoryAgents {
                             return AgentsKeyOutcome::Consumed;
                         }
                         let tmux = TmuxClient::new(socket_for(&self.workspace), None);
-                        let res = send_agent_message(&store, &tmux, run_id, job_id, &path);
+                        let res =
+                            send_agent_message(&store, &tmux, run_id, job_id, &path, &tui_actor());
                         let _ = fs::remove_file(&path);
                         match res {
                             Ok(()) => {
@@ -280,7 +286,7 @@ impl FactoryAgents {
                         }
                         let store = FactoryStore::new(&self.workspace);
                         let tmux = TmuxClient::new(socket_for(&self.workspace), None);
-                        match terminate_agent(&store, &tmux, run_id, job_id, &typed) {
+                        match terminate_agent(&store, &tmux, run_id, job_id, &typed, &tui_actor()) {
                             Ok(()) => {
                                 let job = job_id.clone();
                                 self.sub = AgentsSub::Main;
@@ -296,6 +302,26 @@ impl FactoryAgents {
                     }
                 }
                 AgentsKeyOutcome::Consumed
+            }
+            AgentsSub::ConfirmInterrupt { run_id, job_id } => {
+                let (run_id, job_id) = (run_id.clone(), job_id.clone());
+                self.sub = AgentsSub::Main;
+                if event.code != KeyCode::Char('y') {
+                    self.notice = format!("Interrupt of {job_id} cancelled.");
+                    return AgentsKeyOutcome::Consumed;
+                }
+                let store = FactoryStore::new(&self.workspace);
+                match interrupt_agent(&store, &run_id, &job_id, &tui_actor()) {
+                    Ok(()) => {
+                        self.notice = format!("Asked {job_id} to interrupt its current turn.");
+                        self.reload();
+                        AgentsKeyOutcome::Refresh
+                    }
+                    Err(err) => {
+                        self.notice = clean(&err.to_string());
+                        AgentsKeyOutcome::Consumed
+                    }
+                }
             }
             AgentsSub::Main => self.handle_main_key(event),
         }
@@ -359,6 +385,30 @@ impl FactoryAgents {
                     input,
                     error: None,
                 };
+                AgentsKeyOutcome::Consumed
+            }
+            KeyCode::Char('i') => {
+                let Some(a) = self.selected_agent() else {
+                    return AgentsKeyOutcome::Ignored;
+                };
+                match &a.agent.sdk {
+                    Some(sdk) if sdk.is_active() => {
+                        self.sub = AgentsSub::ConfirmInterrupt {
+                            run_id: a.agent.run_id,
+                            job_id: a.agent.job_id,
+                        };
+                    }
+                    Some(sdk) => {
+                        self.notice =
+                            format!("{} is {}; nothing to interrupt.", a.agent.job_id, sdk.state);
+                    }
+                    None => {
+                        self.notice = format!(
+                            "{} is an interactive pane; press v and interrupt it there.",
+                            a.agent.job_id
+                        );
+                    }
+                }
                 AgentsKeyOutcome::Consumed
             }
             KeyCode::Char('s') => {
@@ -440,7 +490,7 @@ impl FactoryAgents {
         let filter_tag = format!("f filter: {} ▾", self.filter.label());
         let role_tag = format!("c role: {} ▾", self.role_filter.label());
         let header = format!(
-            "Agents  {running} running   {filter_tag}   {role_tag}   Enter idea   v view  m msg  s stop  r relaunch   Esc back",
+            "Agents  {running} running   {filter_tag}   {role_tag}   Enter idea   v view  m msg  i interrupt  s stop  r relaunch   Esc back",
         );
         write_clipped(buf, area.x, area.y, max_w, &header, header_style);
         self.hits.tags(
@@ -452,6 +502,7 @@ impl FactoryAgents {
                 ("Enter idea", Hit::key(KeyCode::Enter)),
                 ("v view", Hit::ch('v')),
                 ("m msg", Hit::ch('m')),
+                ("i interrupt", Hit::ch('i')),
                 ("s stop", Hit::ch('s')),
                 ("r relaunch", Hit::ch('r')),
                 ("Esc back", Hit::key(KeyCode::Esc)),
@@ -476,9 +527,19 @@ impl FactoryAgents {
         let mut y = area.y + 1;
         let bottom = area.y + area.height;
         let footer_rows = u16::from(area.height >= 4);
-        let body_bottom = bottom - footer_rows;
-
         let rows: Vec<GlobalAgentSummary> = self.visible().into_iter().cloned().collect();
+        let detail = rows
+            .get(self.selected)
+            .and_then(|a| {
+                a.agent
+                    .sdk
+                    .as_ref()
+                    .map(|s| (a.agent.model.clone(), s.detail()))
+            })
+            .filter(|_| area.height >= 6);
+        let detail_rows = u16::from(detail.is_some());
+        let body_bottom = bottom - footer_rows - detail_rows;
+
         if rows.is_empty() {
             let msg = if self.role_filter != RoleFilter::All {
                 "No matching agents for this filter."
@@ -494,6 +555,7 @@ impl FactoryAgents {
         } else {
             let show_tier = area.width >= 80;
             let show_age = area.width >= 100;
+            let show_cost = area.width >= 110;
             let mut head = format!(
                 "  {:<18} {:<18} {:<22}",
                 "IDEA", "STAGE / ROLE", "CLI/MODEL"
@@ -501,9 +563,12 @@ impl FactoryAgents {
             if show_tier {
                 head.push_str(&format!(" {:<9}", "TIER"));
             }
-            head.push_str(&format!(" {:<10}", "STATE"));
+            head.push_str(&format!(" {:<14}", "STATE"));
             if show_age {
                 head.push_str(&format!(" {:<8}", "AGE"));
+            }
+            if show_cost {
+                head.push_str(&format!(" {:<7}", "COST"));
             }
             write_clipped(buf, area.x, y, max_w, &head, dim);
             y += 1;
@@ -580,12 +645,20 @@ impl FactoryAgents {
                         if show_tier {
                             line.push_str(&format!(" {:<9}", truncate_to_width(&tier, 9)));
                         }
-                        line.push_str(&format!(" {:<10}", truncate_to_width(&clean(&state), 10)));
+                        line.push_str(&format!(" {:<14}", truncate_to_width(&clean(&state), 14)));
                         if show_age {
                             line.push_str(&format!(
                                 " {:<8}",
                                 truncate_to_width(&agent_age_text(&a.agent, now), 8)
                             ));
+                        }
+                        if show_cost {
+                            let cost = a
+                                .agent
+                                .sdk
+                                .as_ref()
+                                .map_or_else(|| "-".to_string(), |s| s.cost_text());
+                            line.push_str(&format!(" {:<7}", truncate_to_width(&cost, 7)));
                         }
                         let style = if is_sel {
                             Style::default()
@@ -601,6 +674,18 @@ impl FactoryAgents {
                 }
                 y += 1;
             }
+        }
+
+        if let Some((model, text)) = &detail {
+            let dy = bottom - footer_rows - 1;
+            write_clipped(
+                buf,
+                area.x,
+                dy,
+                max_w,
+                &format!("  {} · {}", clean(model), clean(text)),
+                dim,
+            );
         }
 
         if footer_rows == 1 {
@@ -633,6 +718,12 @@ impl FactoryAgents {
                     );
                     write_clipped(buf, area.x, fy, max_w, &text, warn);
                 }
+                AgentsSub::ConfirmInterrupt { job_id, .. } => {
+                    let text = format!(
+                        " Interrupt {job_id}? It stops the current turn and waits for a message.   y interrupt   any key cancel"
+                    );
+                    write_clipped(buf, area.x, fy, max_w, &text, warn);
+                }
                 AgentsSub::Main => {
                     if !self.notice.is_empty() {
                         write_clipped(
@@ -653,4 +744,11 @@ impl FactoryAgents {
 fn write_clipped(buf: &mut Buffer, x: u16, y: u16, max_w: usize, text: &str, style: Style) {
     let clipped = truncate_to_width(text, max_w);
     buf.set_stringn(x, y, clipped, max_w, style);
+}
+
+fn tui_actor() -> crate::factory::model::Actor {
+    crate::factory::model::Actor {
+        kind: crate::factory::model::ActorKind::User,
+        id: "tui".to_string(),
+    }
 }

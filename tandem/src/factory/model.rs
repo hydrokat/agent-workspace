@@ -373,8 +373,22 @@ pub struct FactorySettings {
     pub allowed_models: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub denied_path_patterns: Vec<String>,
+    #[serde(default)]
+    pub claude_auth_mode: super::sdk::auth::ClaudeAuthMode,
+    #[serde(default = "default_claude_api_key_env")]
+    pub claude_api_key_env: String,
+    #[serde(default = "default_claude_api_key_keychain_service")]
+    pub claude_api_key_keychain_service: String,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_claude_api_key_env() -> String {
+    super::sdk::auth::DEFAULT_KEY_ENV.to_string()
+}
+
+fn default_claude_api_key_keychain_service() -> String {
+    super::sdk::auth::DEFAULT_KEYCHAIN_SERVICE.to_string()
 }
 
 impl Default for FactorySettings {
@@ -399,6 +413,9 @@ impl Default for FactorySettings {
             allowed_data_classes: BTreeMap::new(),
             allowed_models: BTreeMap::new(),
             denied_path_patterns: Vec::new(),
+            claude_auth_mode: super::sdk::auth::ClaudeAuthMode::default(),
+            claude_api_key_env: default_claude_api_key_env(),
+            claude_api_key_keychain_service: default_claude_api_key_keychain_service(),
             extra: BTreeMap::new(),
         }
     }

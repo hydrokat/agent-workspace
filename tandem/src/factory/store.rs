@@ -462,6 +462,8 @@ pub(super) fn event_run_id(ev: &EventData) -> Option<String> {
         | EventData::PrStatusRefreshed { run, .. }
         | EventData::BudgetChanged { run, .. }
         | EventData::JobUsage { run, .. }
+        | EventData::AgentControl { run, .. }
+        | EventData::AgentSdkSession { run, .. }
         | EventData::ApprovalGranted { run, .. }
         | EventData::ApprovalConsumed { run, .. } => Some(run.clone()),
         _ => None,

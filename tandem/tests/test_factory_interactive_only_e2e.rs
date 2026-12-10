@@ -42,7 +42,7 @@ impl Recorded {
         let real = stub_clis_dir();
         for cli in ["claude", "agy", "opencode"] {
             let script = format!(
-                "#!/bin/sh\nprintf '%s\\n' \"{cli} $*\" >> '{}'\nexec '{}/{cli}' \"$@\"\n",
+                "#!/bin/sh\nprintf '%s\\n' \"{cli}[${{TANDEM_RUNTIME:-none}}] $*\" >> '{}'\nexec '{}/{cli}' \"$@\"\n",
                 log.display(),
                 real.display()
             );
@@ -105,7 +105,7 @@ fn env_with(fixture: &FactoryFixture, recorded: &Recorded) -> BTreeMap<String, S
 
 fn assign_all(fixture: &FactoryFixture, run_id: &str) {
     for (stage, cli, model) in [
-        ("plan", "agy", "gemini-2.5-pro"),
+        ("plan", "claude", "sonnet"),
         ("create-tests", "opencode", "anthropic/claude-sonnet-4-6"),
         ("develop", "claude", "sonnet"),
         ("review", "claude", "sonnet"),
@@ -168,6 +168,7 @@ fn every_agent_stage_runs_in_its_own_interactive_tmux_pane_and_nothing_runs_head
     if !common::require_tool("tmux") {
         return;
     }
+    tandem::selfexec::set_self_binary(env!("CARGO_BIN_EXE_tandem"));
     let fixture = FactoryFixture::new("interactive-only");
     let recorded = Recorded::new(&fixture.workspace.join(".agent-workspace"));
     let env = env_with(&fixture, &recorded);
@@ -246,7 +247,31 @@ fn every_agent_stage_runs_in_its_own_interactive_tmux_pane_and_nothing_runs_head
         started.len(),
         "every CLI launch is a recorded worker pane, nothing else: {launches:?}"
     );
+    let sdk: Vec<_> = launches
+        .iter()
+        .filter(|l| l.starts_with("claude[sdk] "))
+        .collect();
+    let interactive: Vec<_> = launches
+        .iter()
+        .filter(|l| l.starts_with("opencode[interactive] "))
+        .collect();
+    assert_eq!(
+        sdk.len(),
+        3,
+        "plan, develop, review run through agent-host: {launches:?}"
+    );
+    assert_eq!(
+        interactive.len(),
+        1,
+        "create-tests stays an interactive opencode pane: {launches:?}"
+    );
+    for line in &sdk {
+        assert!(line.contains("--input-format stream-json"), "{line}");
+    }
     for line in recorded.lines() {
+        if line.starts_with("claude[sdk] ") {
+            continue;
+        }
         for forbidden in FORBIDDEN_ARGS {
             assert!(
                 !line.split_whitespace().any(|a| a == forbidden),

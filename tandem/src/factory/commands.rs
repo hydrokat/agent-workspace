@@ -86,6 +86,19 @@ pub enum FactoryCommand {
 
     #[command(about = "manage interactive worker stage assignments and panes")]
     Agent(FactoryAgentArgs),
+
+    #[command(
+        name = "agent-host",
+        hide = true,
+        about = "host one Claude Agent SDK session for a Factory job (launched by tandem)"
+    )]
+    AgentHost(FactoryAgentHostArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryAgentHostArgs {
+    #[arg(long)]
+    pub job: std::path::PathBuf,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -1303,7 +1316,7 @@ fn json_flag(args: &FactoryArgs) -> bool {
             FactoryPermissionsCommand::Allow(a) | FactoryPermissionsCommand::Deny(a) => a.json,
             FactoryPermissionsCommand::Show(a) => a.json,
         },
-        FactoryCommand::Runner => false,
+        FactoryCommand::Runner | FactoryCommand::AgentHost(_) => false,
         FactoryCommand::Events(a) => a.json,
         FactoryCommand::Rebuild(a) => a.json,
         FactoryCommand::Redact(r_args) => match &r_args.command {
@@ -1714,6 +1727,33 @@ pub fn run_with_caller_io(
     )
 }
 
+fn run_agent_host(
+    args: &FactoryAgentHostArgs,
+    workspace: &Path,
+    config: &Config,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    use super::sdk::host::{HostDeps, HostExit, SystemClock, run};
+    if !(config.factory || registry::factory_enabled(&config.state_dir, workspace)) {
+        let _ = writeln!(stderr, "{}", CmdError::factory_disabled().message);
+        return HostExit::ConfigInvalid.code();
+    }
+    let store = FactoryStore::new(workspace);
+    let mut session = super::sdk::claude_sdk::ClaudeSdkSession::new();
+    let lookup = super::sdk::auth::HostSecretLookup::for_workspace(workspace);
+    let clock = SystemClock::default();
+    let mut deps = HostDeps {
+        session: &mut session,
+        lookup: &lookup,
+        host_env: std::env::vars().collect(),
+        out: stdout,
+        clock: &clock,
+        poll: std::time::Duration::from_millis(500),
+    };
+    run(&store, workspace, &args.job, &mut deps).code()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_caller_io_and_probe(
     args: &FactoryArgs,
@@ -1730,6 +1770,9 @@ pub fn run_with_caller_io_and_probe(
         && let FactoryRunCommand::Simulate(sim_args) = &r_args.command
     {
         return run_simulate(sim_args, workspace, stdout, stderr);
+    }
+    if let FactoryCommand::AgentHost(h) = &args.command {
+        return run_agent_host(h, workspace, config, stdout, stderr);
     }
     if let FactoryCommand::Doctor(doc_args) = &args.command {
         return run_doctor_command(doc_args, workspace, caller, stdin, stdout, stderr);
@@ -1926,7 +1969,7 @@ fn execute_with_probe(
                     Some(source) => read_text_input(None, Some(source), stdin)?,
                     None => String::new(),
                 };
-                ensure_cli_risk_acknowledged(&store, &a.cli, probe)?;
+                ensure_cli_risk_acknowledged(&store, &a.cli, probe, false)?;
                 let bound = start_idea_cmd(
                     workspace,
                     config,
@@ -1946,7 +1989,7 @@ fn execute_with_probe(
                     .map_err(map_factory_error)?
                     .and_then(|i| i.orchestrator)
                 {
-                    ensure_cli_risk_acknowledged(&store, &orch.cli, probe)?;
+                    ensure_cli_risk_acknowledged(&store, &orch.cli, probe, false)?;
                 }
                 let idea = resume_idea_cmd(workspace, config, &a.id)?;
                 serialize_compact(&idea)
@@ -2796,6 +2839,9 @@ fn execute_with_probe(
             }
             handle_permissions_command(&p_args.command, &store, caller)
         }
+        FactoryCommand::AgentHost(_) => Err(CmdError::invalid_input(
+            "agent-host runs only as its own process".to_string(),
+        )),
         FactoryCommand::Runner => {
             if !enabled {
                 return Err(CmdError::factory_disabled());
@@ -2923,6 +2969,10 @@ fn execute_with_probe(
         FactoryCommand::Login(l_args) => match &l_args.command {
             FactoryLoginCommand::Status(a) => {
                 let items = super::login::all_statuses(probe);
+                let claude_auth = super::sdk::auth::claude_auth_status(
+                    &store.settings().unwrap_or_default(),
+                    &super::sdk::auth::HostSecretLookup::for_workspace(workspace),
+                );
                 let today = super::dates::today_iso_date();
                 let risks = super::auth_risk::risk_report(
                     &store,
@@ -2943,6 +2993,7 @@ fn execute_with_probe(
                     #[derive(Serialize)]
                     struct LoginStatusEnvelope {
                         clis: Vec<LoginStatusRow>,
+                        claude_auth: super::sdk::auth::ClaudeAuthStatus,
                     }
                     let clis = items
                         .into_iter()
@@ -2953,7 +3004,7 @@ fn execute_with_probe(
                             verdict: r.verdict,
                         })
                         .collect();
-                    serialize_compact(&LoginStatusEnvelope { clis })
+                    serialize_compact(&LoginStatusEnvelope { clis, claude_auth })
                 } else {
                     Ok(items
                         .iter()
@@ -2979,6 +3030,7 @@ fn execute_with_probe(
                                 .unwrap_or_default();
                             format!("{}\t{}\t{}{}", item.cli, ver, state, suffix)
                         })
+                        .chain(std::iter::once(claude_auth.summary()))
                         .collect::<Vec<_>>()
                         .join("\n"))
                 }
@@ -3027,7 +3079,14 @@ fn execute_with_probe(
                 })?;
                 let detected = if super::auth_risk::KNOWN_CLIS.contains(&a.cli.as_str()) {
                     let item = super::login::check_status(&a.cli, probe);
-                    if item.installed && item.signed_in {
+                    let settings = store.settings().unwrap_or_default();
+                    let worker_method = (a.cli == "claude")
+                        .then(|| super::sdk::auth::auth_type_for_mode(settings.claude_auth_mode));
+                    let worker_requested = worker_method
+                        .is_some_and(|m| super::auth_risk::method_name(Some(m)) == a.method);
+                    if item.installed && worker_requested {
+                        worker_method
+                    } else if item.installed && item.signed_in {
                         super::auth_risk::detected_method(&item)
                     } else {
                         return Err(CmdError::invalid_input(format!(
@@ -3098,7 +3157,14 @@ fn execute_with_probe(
             if !enabled {
                 return Err(CmdError::factory_disabled());
             }
-            handle_agent_command(&a_args.command, &store, workspace, caller, probe)
+            handle_agent_command(
+                &a_args.command,
+                &store,
+                workspace,
+                caller,
+                probe,
+                &resolve_actor_for_caller(config, caller),
+            )
         }
     }
 }
@@ -3107,12 +3173,22 @@ fn ensure_cli_risk_acknowledged(
     store: &FactoryStore,
     cli: &str,
     probe: &dyn super::login::LoginProbe,
+    for_worker: bool,
 ) -> Result<(), CmdError> {
     let item = super::login::check_status(cli, probe);
-    if !(item.installed && item.signed_in) {
+    let settings = store.settings().unwrap_or_default();
+    let api_key_worker = for_worker
+        && cli == "claude"
+        && settings.claude_auth_mode == super::sdk::auth::ClaudeAuthMode::ApiKey;
+    if !(item.installed && (item.signed_in || api_key_worker)) {
         return Ok(());
     }
-    let method = super::auth_risk::detected_method(&item);
+    let detected = super::auth_risk::detected_method(&item);
+    let method = if for_worker {
+        super::auth_risk::factory_worker_method(cli, detected, &settings)
+    } else {
+        detected
+    };
     let method_label = super::auth_risk::method_name(method);
     match super::auth_risk::assess(
         cli,
@@ -3152,6 +3228,7 @@ fn handle_agent_command(
     workspace: &Path,
     caller: &super::approval::Caller<'_>,
     probe: &dyn super::login::LoginProbe,
+    actor: &Actor,
 ) -> Result<String, CmdError> {
     let socket = crate::tmux::socket_for(workspace);
     let tmux = crate::tmux::TmuxClient::new(socket, None);
@@ -3280,8 +3357,15 @@ fn handle_agent_command(
             }
         }
         FactoryAgentCommand::Send(a) => {
-            super::team::send_agent_message(store, &tmux, &a.run, &a.job, Path::new(&a.file))
-                .map_err(map_team_error)?;
+            super::team::send_agent_message(
+                store,
+                &tmux,
+                &a.run,
+                &a.job,
+                Path::new(&a.file),
+                actor,
+            )
+            .map_err(map_team_error)?;
             if a.json {
                 serialize_compact(&serde_json::json!({
                     "ok": true,
@@ -3306,7 +3390,7 @@ fn handle_agent_command(
             }
         }
         FactoryAgentCommand::Terminate(a) => {
-            super::team::terminate_agent(store, &tmux, &a.run, &a.job, &a.confirm)
+            super::team::terminate_agent(store, &tmux, &a.run, &a.job, &a.confirm, actor)
                 .map_err(map_team_error)?;
             if a.json {
                 serialize_compact(&serde_json::json!({
@@ -3322,7 +3406,7 @@ fn handle_agent_command(
         FactoryAgentCommand::Relaunch(a) => {
             let target_cli =
                 super::team::relaunch_target_cli(store, &a.run, &a.job).map_err(map_team_error)?;
-            ensure_cli_risk_acknowledged(store, &target_cli, probe)?;
+            ensure_cli_risk_acknowledged(store, &target_cli, probe, true)?;
             let launched = super::team::relaunch_agent(store, &tmux, &a.run, &a.job)
                 .map_err(map_team_error)?;
             if a.json {
@@ -4151,6 +4235,7 @@ fn start_idea_cmd(
             "unsupported orchestrator cli: {cli} (expected claude, agy, or opencode)"
         )));
     }
+    super::providers::ensure_factory_cli_enabled(cli).map_err(CmdError::invalid_input)?;
     let validated_model = crate::adapters::base::validate_model_for_cli(cli, model)
         .map_err(|e| CmdError::invalid_input(e.to_string()))?;
     let raw_title = title.unwrap_or("New idea");
@@ -4251,6 +4336,12 @@ fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<I
         .orchestrator
         .clone()
         .ok_or_else(|| CmdError::invalid_input(format!("idea {} has no orchestrator", idea.id)))?;
+    if let Some(reason) = super::providers::disabled_reason(&orch.cli) {
+        return Err(CmdError::invalid_input(format!(
+            "{reason}; idea {} cannot resume its {} Orchestrator",
+            idea.id, orch.cli
+        )));
+    }
     let mut layout = crate::commands::make_layout(workspace, config);
     if let Ok(panes) = layout.panes()
         && let Some(existing) = panes.iter().find(|p| p.idea == idea.id)

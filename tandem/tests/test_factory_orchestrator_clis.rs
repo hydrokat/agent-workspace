@@ -48,19 +48,19 @@ fn test_start_idea_rejects_unknown_cli_listing_all_three() {
 }
 
 #[test]
-fn test_start_idea_keeps_strict_model_ids_for_claude_and_agy() {
+fn test_start_idea_keeps_strict_model_ids_for_claude_and_refuses_agy() {
     let ws = TempDir::new();
-    for cli in ["claude", "agy"] {
-        let err = start_idea(
-            ws.path(),
-            &Config::default(),
-            cli,
-            "opencode/big-pickle",
-            None,
-        )
-        .unwrap_err();
-        assert!(err.to_lowercase().contains("model"), "{cli}: {err}");
-    }
+    let err = start_idea(
+        ws.path(),
+        &Config::default(),
+        "claude",
+        "opencode/big-pickle",
+        None,
+    )
+    .unwrap_err();
+    assert!(err.to_lowercase().contains("model"), "{err}");
+    let err = start_idea(ws.path(), &Config::default(), "agy", "gemini-2.5-pro", None).unwrap_err();
+    assert!(err.contains("disabled in Factory Mode"), "{err}");
     let err = start_idea(
         ws.path(),
         &Config::default(),

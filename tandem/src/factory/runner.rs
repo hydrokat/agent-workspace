@@ -1017,11 +1017,16 @@ pub fn drive_run_step_with_gh(
     });
 
     if !matches!(outcome, StageOutcome::Blocked { .. }) && !usage_already_recorded {
-        let result_path = job_dir(store, run_id, &stage_name, next_attempt).join("result.json");
-        let parsed_usage = fs::read_to_string(&result_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<JobResult>(&raw).ok())
-            .and_then(|r| r.usage);
+        let this_job = job_dir(store, run_id, &stage_name, next_attempt);
+        let sdk_usage = crate::factory::sdk::status::read_status(&this_job)
+            .and_then(|s| s.usage())
+            .filter(|_| routed.provider == "claude");
+        let parsed_usage = sdk_usage.clone().or_else(|| {
+            fs::read_to_string(this_job.join("result.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<JobResult>(&raw).ok())
+                .and_then(|r| r.usage)
+        });
         let usage_input = RecordJobUsageInput {
             store,
             idea_id: &run.idea,
@@ -1036,7 +1041,11 @@ pub fn drive_run_step_with_gh(
             price_table: &settings.price_table,
             actor: &sys,
         };
-        record_interactive_job_usage(usage_input)?;
+        if sdk_usage.is_some() {
+            crate::factory::telemetry::record_job_usage(usage_input)?;
+        } else {
+            record_interactive_job_usage(usage_input)?;
+        }
     }
 
     let mut current_run = match get_run(store, run_id)? {

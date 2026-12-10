@@ -82,6 +82,17 @@ pub fn watch_with_interval(
         match is_pane_alive(tmux, &active_pane_id) {
             Ok(true) => {
                 poll_errors = 0;
+                if let Some(status) = crate::factory::sdk::status::read_status(&worker.job_dir)
+                    && status.is_stale(crate::factory::store::current_time())
+                {
+                    let _ = tmux.kill_pane(&active_pane_id);
+                    return Ok(WorkerWatchOutcome::ExitedWithoutResult {
+                        detail: format!(
+                            "agent host stopped responding (last heartbeat {:.0}s ago)",
+                            crate::factory::store::current_time() - status.updated_at
+                        ),
+                    });
+                }
             }
             Ok(false) => {
                 if let Some(next_pane) = read_relaunched_pane_id(worker, &active_pane_id) {
@@ -92,7 +103,15 @@ pub fn watch_with_interval(
                 if let Some(result) = check_valid_result(worker) {
                     return Ok(WorkerWatchOutcome::Completed(result));
                 }
-                let detail = if !worker.result_path.exists() {
+                let host_error = crate::factory::sdk::status::read_status(&worker.job_dir)
+                    .and_then(|s| {
+                        s.error
+                            .map(|e| format!("agent host {}: {e}", s.state.label()))
+                    });
+                let detail = if let Some(err) = host_error.filter(|_| !worker.result_path.exists())
+                {
+                    err
+                } else if !worker.result_path.exists() {
                     format!(
                         "worker pane {} exited without writing result.json",
                         active_pane_id

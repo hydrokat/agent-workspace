@@ -548,14 +548,10 @@ mod cli {
             claude["acknowledge_command"],
             "tandem factory login acknowledge-risk claude --method subscription --confirm claude"
         );
-        let agy = v
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["cli"] == "agy")
-            .unwrap();
-        assert_eq!(agy["method"], "unknown");
-        assert_eq!(agy["risk"], "risky");
+        assert!(
+            v.as_array().unwrap().iter().all(|i| i["cli"] != "agy"),
+            "agy is hidden while disabled in Factory Mode"
+        );
         let opencode = v
             .as_array()
             .unwrap()
@@ -745,5 +741,32 @@ mod cli {
         let (code, _, err) = run(&start, &ws, &user);
         assert_ne!(code, 3, "{err}");
         assert!(!err.contains("auth risk"), "{err}");
+    }
+
+    #[test]
+    fn api_key_mode_claude_can_acknowledge_its_worker_method() {
+        let ws = temp_ws("cli-api-key-ack");
+        let user = Caller::cli(true, &no_env, &no_env);
+        let (code, _, err) = run(
+            &["factory", "settings", "set", "claude_auth_mode", "api_key"],
+            &ws,
+            &user,
+        );
+        assert_eq!(code, 0, "{err}");
+        let (code, out, err) = run(
+            &[
+                "factory",
+                "login",
+                "acknowledge-risk",
+                "claude",
+                "--method",
+                "api-key",
+                "--confirm",
+                "claude",
+            ],
+            &ws,
+            &user,
+        );
+        assert_eq!(code, 0, "{out}{err}");
     }
 }

@@ -5,7 +5,7 @@ use super::broker::terms::{AuthType, PROVIDER_TERMS, ProviderTermsRow, TermsVerd
 use super::events::{Event, append_locked, read_all, redact_event};
 use super::login::{LoginProbe, LoginStatusItem};
 use super::machine::EventData;
-use super::model::{Actor, ActorKind};
+use super::model::{Actor, ActorKind, FactorySettings};
 use super::redact::RedactContext;
 use super::store::{FactoryStore, current_time};
 
@@ -341,6 +341,34 @@ pub fn read_acks(store: &FactoryStore) -> Vec<Acknowledgement> {
         .unwrap_or_default()
 }
 
+/// Factory Claude workers run through the SDK with the configured auth mode, so their
+/// risk is judged on that mode rather than on the CLI's interactive login.
+pub fn factory_worker_method(
+    cli: &str,
+    reported: Option<AuthType>,
+    settings: &FactorySettings,
+) -> Option<AuthType> {
+    if cli == "claude" {
+        Some(super::sdk::auth::auth_type_for_mode(
+            settings.claude_auth_mode,
+        ))
+    } else {
+        reported
+    }
+}
+
+fn with_factory_method(item: &LoginStatusItem, settings: &FactorySettings) -> LoginStatusItem {
+    let mut out = item.clone();
+    if item.cli == "claude" {
+        let mode = settings.claude_auth_mode;
+        out.method = Some(mode.as_str().to_string());
+        if mode == super::sdk::auth::ClaudeAuthMode::ApiKey {
+            out.signed_in = item.installed;
+        }
+    }
+    out
+}
+
 pub fn risk_report(
     store: &FactoryStore,
     items: &[LoginStatusItem],
@@ -348,9 +376,10 @@ pub fn risk_report(
     terms: &[ProviderTermsRow],
 ) -> Vec<RiskItem> {
     let acks = read_acks(store);
+    let settings = store.settings().unwrap_or_default();
     items
         .iter()
-        .map(|item| risk_item(item, &acks, today, terms))
+        .map(|item| risk_item(&with_factory_method(item, &settings), &acks, today, terms))
         .collect()
 }
 
