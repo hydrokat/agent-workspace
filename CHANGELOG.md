@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- **Factory Mode Claude workers through the Claude Agent SDK (`p-036`, Version impact: Minor)**: Claude Factory workers now run inside a hidden `tandem factory agent-host --job <dir>` that drives the official `claude` CLI through the pinned `claude-agent-sdk =0.1.1` crate, in the same detached tmux pane (`@tandem_runtime=sdk`). The host re-validates `host.json` and writes `status.json` (0o600, 5 s heartbeat, stale after 20 s) and a sanitized, redacted `transcript.jsonl` (8 MiB, rotated once). It takes `message`/`interrupt`/`stop` commands from a bounded `control/` inbox, enforces the stage time limit, and exits `0` completed / `2` failed / `3` stopped / `4` invalid config. Runs now record measured Claude cost and tokens (`job.usage`), and relaunch resumes the previous SDK session. opencode workers and every Orchestrator stay interactive panes.
+- **Claude auth mode for Factory workers**: Settings ▸ Factory ▸ *Claude auth mode* chooses Subscription (default) or API key. In API-key mode the key is read at start from an env var (`claude_api_key_env`, default `ANTHROPIC_API_KEY`), the tandem tmux session env, or the macOS keychain (`claude_api_key_keychain_service`, default `tandem-anthropic-api-key`). It is never stored, shown, or passed on argv. Subscription sessions refuse to start when the host env carries key variables, and both modes fail closed if the CLI reports a different `apiKeySource`. Risk confirmation for Claude workers follows the chosen mode (`acknowledge-risk claude --method api-key` works without an interactive sign-in). `tandem factory login status` reports `claude_auth`.
+- **SDK agent status and control in the TUI**: The Agents view shows SDK state (including `stale`), a COST column (≥ 110 columns), and a detail strip (auth mode, session, turns, tokens, last tool), and adds `i` to interrupt (with `y` to confirm). The Run Monitor shows cost and an SDK detail line. Message, stop, and relaunch go through the control inbox for SDK agents. New `agent.control` (actor, action, message length only) and `agent.sdk_session` (started/finished) audit events.
+
+### Changed
+- **Gemini (`agy`) disabled in Factory Mode for now**: `FACTORY_ENABLED_CLIS = ["claude", "opencode"]` (`tandem/src/factory/providers.rs`, mirrored in tandem-web). `agy` is shown as disabled in the pickers and refused, fail closed and with a reason, as Orchestrator, worker, `default_worker_cli`, routing candidate, relaunch, or resume. Saved values are reported, not rewritten. Tandem mode keeps `agy`.
+
 ## [1.30.1] — 2026-12-02
 
 ### Fixed
