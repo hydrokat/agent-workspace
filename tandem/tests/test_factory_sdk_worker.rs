@@ -345,3 +345,84 @@ fn sdk_message_goes_to_inbox_and_stop_is_sent_before_kill() {
     assert!(!actions[0].contains("rerun"), "message text is not logged");
     assert!(actions[1].contains("\"action\":\"stop\""), "{}", actions[1]);
 }
+
+struct LivePane;
+
+impl TmuxRunner for LivePane {
+    fn run(&self, argv: &[String]) -> TmuxCmdResult {
+        let out = if argv.iter().any(|a| a == "list-panes") {
+            "%41\tmain\tfactory-worker\tworker\t1\tdevelop·1\t0\t\t\n".to_string()
+        } else {
+            String::new()
+        };
+        TmuxCmdResult {
+            code: 0,
+            out,
+            err: String::new(),
+        }
+    }
+}
+
+#[test]
+fn sdk_watch_waits_for_the_host_to_record_usage_after_result() {
+    use tandem::factory::sdk::status::read_status;
+    let current_time = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    use tandem::factory::worker::{LaunchedWorker, WorkerWatchOutcome, watch_with_interval};
+
+    let s = setup();
+    std::fs::write(s.job.join("runtime"), "sdk\n").unwrap();
+    let mut status = AgentStatus::new("sonnet", Default::default(), current_time());
+    status.state = AgentState::Running;
+    write_status(&s.job, &status).unwrap();
+    std::fs::write(
+        s.job.join("result.json"),
+        r#"{"status":"succeeded","summary":"done","files_changed":[],"artifacts":[]}"#,
+    )
+    .unwrap();
+
+    let job = s.job.clone();
+    let host = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        status.state = AgentState::Completed;
+        status.cost_usd = Some(0.12);
+        status.updated_at = current_time();
+        write_status(&job, &status).unwrap();
+    });
+    let worker = LaunchedWorker {
+        pane_id: "%41".to_string(),
+        run_id: "r-abcd1234".to_string(),
+        stage: "develop".to_string(),
+        attempt: 1,
+        cli: "claude".to_string(),
+        model: "sonnet".to_string(),
+        job_dir: s.job.clone(),
+        result_path: s.job.join("result.json"),
+        time_limit_secs: 60,
+    };
+    let tmux = TmuxClient::with_runner("sock", None, Arc::new(LivePane));
+    let outcome = watch_with_interval(
+        &tmux,
+        &worker,
+        &|| false,
+        std::time::Duration::from_millis(5),
+    )
+    .unwrap();
+    let seen = read_status(&s.job).unwrap();
+    host.join().unwrap();
+
+    assert!(
+        matches!(outcome, WorkerWatchOutcome::Completed(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        seen.state,
+        AgentState::Completed,
+        "watch returned before the host finished"
+    );
+    assert_eq!(seen.cost_usd, Some(0.12));
+}
