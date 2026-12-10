@@ -239,6 +239,7 @@ fn ensure_claude_stop_hook(worktree: &Path) -> Result<(), std::io::Error> {
 }
 
 pub const RUNTIME_SDK: &str = "sdk";
+const LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
 pub const RUNTIME_INTERACTIVE: &str = "interactive";
 pub const RUNTIME_FILE: &str = "runtime";
 
@@ -369,7 +370,14 @@ pub fn launch(tmux: &TmuxClient, spec: &WorkerLaunchSpec) -> Result<LaunchedWork
     for (k, v) in &cmd_spec.env {
         parent_env.insert(k.clone(), v.clone());
     }
-    let child_env = build_env(&spec.assignment.cli, &parent_env, &factory_env);
+    let mut child_env = build_env(&spec.assignment.cli, &parent_env, &factory_env);
+    // The agent host is tandem itself: an instrumented build must not drop
+    // `default_*.profraw` files into the worktree.
+    if runtime == RUNTIME_SDK
+        && let Some(profile) = parent_env.get(LLVM_PROFILE_FILE)
+    {
+        child_env.insert(LLVM_PROFILE_FILE.to_string(), profile.clone());
+    }
 
     let window_name = format!("fw-{}-{}", spec.run_id, spec.stage);
     let cwd = spec.worktree_path.to_string_lossy().into_owned();

@@ -426,3 +426,36 @@ fn sdk_watch_waits_for_the_host_to_record_usage_after_result() {
     );
     assert_eq!(seen.cost_usd, Some(0.12));
 }
+
+#[test]
+fn agent_host_keeps_the_coverage_profile_path_but_cli_workers_do_not() {
+    let s = setup();
+    tandem::selfexec::set_self_binary("/opt/tandem/bin/tandem");
+    let profile = "LLVM_PROFILE_FILE=/ci/target/tandem-%p-%m.profraw";
+
+    let rec = Recorder::default();
+    let tmux = TmuxClient::with_runner("sock", None, Arc::new(rec.clone()));
+    let mut claude = spec(&s, "claude", "claude-sonnet-4-6");
+    claude.env.insert(
+        "LLVM_PROFILE_FILE".to_string(),
+        "/ci/target/tandem-%p-%m.profraw".to_string(),
+    );
+    launch(&tmux, &claude).unwrap();
+    let argv = new_window(&rec);
+    assert!(argv.iter().any(|a| a == profile), "{argv:?}");
+    assert!(!argv.iter().any(|a| a.contains("sk-ant-")), "{argv:?}");
+
+    let rec = Recorder::default();
+    let tmux = TmuxClient::with_runner("sock", None, Arc::new(rec.clone()));
+    let mut opencode = spec(&s, "opencode", "anthropic/claude-sonnet-4-6");
+    opencode.env.insert(
+        "LLVM_PROFILE_FILE".to_string(),
+        "/ci/target/tandem-%p-%m.profraw".to_string(),
+    );
+    launch(&tmux, &opencode).unwrap();
+    let argv = new_window(&rec);
+    assert!(
+        !argv.iter().any(|a| a.starts_with("LLVM_PROFILE_FILE=")),
+        "{argv:?}"
+    );
+}
