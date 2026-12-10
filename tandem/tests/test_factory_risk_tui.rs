@@ -291,9 +291,11 @@ fn the_new_idea_cli_step_blocks_a_risky_cli_and_offers_review() {
     tab.sync_snapshot(&snap, false);
     tab.installed.insert("claude".to_string(), true);
     tab.installed.insert("agy".to_string(), true);
+    tab.installed.insert("opencode".to_string(), true);
     tab.set_risks(vec![
         risky("claude", "subscription", "not-allowed"),
         ok("agy", "api-key"),
+        ok("opencode", "api-key"),
     ]);
     walk_to_cli_step(&mut tab, &snap);
 
@@ -320,7 +322,7 @@ fn the_new_idea_cli_step_blocks_a_risky_cli_and_offers_review() {
     assert_eq!(
         tab.handle_key(&ch('r'), &snap),
         None,
-        "agy is ok: nothing to review"
+        "opencode is ok (agy is disabled and skipped): nothing to review"
     );
     tab.handle_key(&key(KeyCode::Enter), &snap);
     assert_eq!(tab.new_idea.as_ref().unwrap().step, NewIdeaStep::Model);
