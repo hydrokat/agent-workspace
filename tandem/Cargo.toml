@@ -27,6 +27,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 ratatui = "0.29"
 crossterm = "0.28"
 qrcodegen = "1.8"
+claude-agent-sdk = "=0.1.1"
+tokio = { version = "1", default-features = false, features = ["rt", "time", "macros"] }
 
 [lints.rust]
 unsafe_code = "forbid"
