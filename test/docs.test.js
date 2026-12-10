@@ -227,7 +227,9 @@ describe('repo-level runtime reference guard', () => {
               line.includes('specs.py') ||
               line.includes('uv.lock') ||
               line.includes('"python3"'));
-          if (!isFactoryTargetSkillOrLockfile) {
+          const isSdkEnvDenylist =
+            rel === 'tandem/src/factory/sdk/session.rs' && line.trim() === '"PYTHONPATH",';
+          if (!isFactoryTargetSkillOrLockfile && !isSdkEnvDenylist) {
             violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
           }
         }
