@@ -214,7 +214,7 @@ describe("Factory Settings (t-010)", () => {
           actor: "web",
           settings: {
             ...sampleSettings,
-            default_worker_cli: "agy" as const,
+            default_worker_cli: "opencode" as const,
             orchestrator_may_choose: false,
           },
         };
@@ -223,11 +223,11 @@ describe("Factory Settings (t-010)", () => {
 
     const uc = new UpdateFactorySettingsUseCase(fakeRegistry, fakeGateway);
     await uc.execute("tandem-1111111111", {
-      default_worker_cli: "agy",
+      default_worker_cli: "opencode",
       orchestrator_may_choose: false,
     });
     expect(calls).toEqual([
-      { key: "default_worker_cli", value: "agy" },
+      { key: "default_worker_cli", value: "opencode" },
       { key: "orchestrator_may_choose", value: "false" },
     ]);
 

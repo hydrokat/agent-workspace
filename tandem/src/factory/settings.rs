@@ -135,6 +135,18 @@ pub fn validate(settings: &FactorySettings) -> Result<(), FactoryError> {
             settings.default_worker_cli
         )));
     }
+    if !super::sdk::auth::is_valid_key_env_name(&settings.claude_api_key_env) {
+        return Err(FactoryError::InvalidInput(format!(
+            "claude_api_key_env must match ^[A-Z_][A-Z0-9_]{{0,63}}$ and not be a reserved name (got \"{}\")",
+            settings.claude_api_key_env
+        )));
+    }
+    if !super::sdk::auth::is_valid_keychain_service(&settings.claude_api_key_keychain_service) {
+        return Err(FactoryError::InvalidInput(format!(
+            "claude_api_key_keychain_service must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ (got \"{}\")",
+            settings.claude_api_key_keychain_service
+        )));
+    }
     for agent in settings.allowed_tools.keys() {
         if super::workflow::schema::WorkflowAgent::parse(agent).is_none() {
             return Err(FactoryError::InvalidInput(format!(
@@ -361,8 +373,39 @@ fn apply_setting_change(
         }
         "default_worker_cli" => {
             let old = serde_json::to_value(&settings.default_worker_cli)?;
-            settings.default_worker_cli = parse_string_value(raw_value.trim());
+            let value = parse_string_value(raw_value.trim());
+            if let Some(reason) = super::providers::disabled_reason(&value) {
+                return Err(FactoryError::InvalidInput(format!(
+                    "{reason}; choose auto, {}",
+                    super::providers::FACTORY_ENABLED_CLIS.join(", ")
+                )));
+            }
+            settings.default_worker_cli = value;
             let new = serde_json::to_value(&settings.default_worker_cli)?;
+            Ok((old, new))
+        }
+        "claude_auth_mode" => {
+            let old = serde_json::to_value(settings.claude_auth_mode)?;
+            let raw = parse_string_value(raw_value.trim());
+            settings.claude_auth_mode =
+                super::sdk::auth::ClaudeAuthMode::parse(&raw).ok_or_else(|| {
+                    FactoryError::InvalidInput(
+                        "claude_auth_mode must be subscription or api_key".to_string(),
+                    )
+                })?;
+            let new = serde_json::to_value(settings.claude_auth_mode)?;
+            Ok((old, new))
+        }
+        "claude_api_key_env" => {
+            let old = serde_json::to_value(&settings.claude_api_key_env)?;
+            settings.claude_api_key_env = parse_string_value(raw_value.trim());
+            let new = serde_json::to_value(&settings.claude_api_key_env)?;
+            Ok((old, new))
+        }
+        "claude_api_key_keychain_service" => {
+            let old = serde_json::to_value(&settings.claude_api_key_keychain_service)?;
+            settings.claude_api_key_keychain_service = parse_string_value(raw_value.trim());
+            let new = serde_json::to_value(&settings.claude_api_key_keychain_service)?;
             Ok((old, new))
         }
         "orchestrator_may_choose" => {

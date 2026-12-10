@@ -42,6 +42,7 @@ pub const ALLOWED: &[&str] = &[
     "switch-client",
     "source-file",
     "show-options",
+    "show-environment",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

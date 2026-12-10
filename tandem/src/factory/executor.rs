@@ -139,6 +139,7 @@ impl BrokerExecutor {
         }
         let ready: Vec<ReadyCli> = LOGIN_SPECS
             .iter()
+            .filter(|spec| super::providers::is_factory_cli_enabled(spec.cli))
             .filter_map(|spec| {
                 let status = interactive_ready(spec.cli, self.login_probe.as_ref());
                 status.ready.then(|| {
@@ -574,10 +575,14 @@ impl BrokerExecutor {
                 sel,
             );
         }
-        let detected = ready
-            .iter()
-            .find(|r| r.cli == routed.provider)
-            .and_then(|r| r.method);
+        let detected = super::auth_risk::factory_worker_method(
+            &routed.provider,
+            ready
+                .iter()
+                .find(|r| r.cli == routed.provider)
+                .and_then(|r| r.method),
+            &settings,
+        );
         if let AuthRisk::Risky { reason, .. } =
             assess(&routed.provider, detected, today, terms, &read_acks(&store))
         {

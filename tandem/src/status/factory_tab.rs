@@ -36,7 +36,7 @@ use crate::ui::text::truncate_to_width;
 use crate::wizard::app::ModelLoader;
 use crate::wizard::runner::{installed_clis, load_models};
 
-pub const ORCHESTRATOR_CLIS: [&str; 3] = ["claude", "agy", "opencode"];
+pub const ORCHESTRATOR_CLIS: [&str; 3] = crate::factory::providers::FACTORY_KNOWN_CLIS;
 pub const BOARD_PAGE_SIZE: usize = 200;
 pub const ARCHIVE_AFTER_SECS: f64 = 30.0 * 86_400.0;
 
@@ -185,7 +185,14 @@ impl NewIdeaModal {
         let mut cli_items = Vec::new();
         for cli in ORCHESTRATOR_CLIS {
             let ok = installed.get(cli).copied().unwrap_or(false);
-            if ok {
+            if let Some(reason) = crate::factory::providers::disabled_reason(cli) {
+                let short = if cli == "agy" {
+                    "Gemini (agy) — disabled for now".to_string()
+                } else {
+                    reason
+                };
+                cli_items.push(OptionItem::disabled(cli, short));
+            } else if ok {
                 cli_items.push(OptionItem::new(cli, cli));
             } else {
                 cli_items.push(OptionItem::disabled(cli, format!("{cli}  (not installed)")));

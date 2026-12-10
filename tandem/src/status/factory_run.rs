@@ -46,7 +46,7 @@ use unicode_width::UnicodeWidthStr;
 
 pub const LOG_TAIL_BYTES: usize = 65_536;
 
-const TEAM_CLIS: [&str; 3] = ["claude", "agy", "opencode"];
+const TEAM_CLIS: [&str; 2] = crate::factory::providers::FACTORY_ENABLED_CLIS;
 const CMD_TEAM_ROW_BASE: u8 = 100;
 const CMD_ASSIGN_CLI_BASE: u8 = 200;
 
@@ -738,7 +738,17 @@ impl FactoryRun {
                         return RunKeyOutcome::Consumed;
                     }
                     let tmux = TmuxClient::new(socket_for(&self.workspace), None);
-                    let res = send_agent_message(&store, &tmux, &self.run_id, &job, &msg_path);
+                    let res = send_agent_message(
+                        &store,
+                        &tmux,
+                        &self.run_id,
+                        &job,
+                        &msg_path,
+                        &Actor {
+                            kind: ActorKind::User,
+                            id: self.owner.clone(),
+                        },
+                    );
                     let _ = fs::remove_file(&msg_path);
                     match res {
                         Ok(()) => {
@@ -776,7 +786,17 @@ impl FactoryRun {
                     let store = FactoryStore::new(&self.workspace);
                     let tmux = TmuxClient::new(socket_for(&self.workspace), None);
                     let job = job_id.clone();
-                    match terminate_agent(&store, &tmux, &self.run_id, &job, &typed) {
+                    match terminate_agent(
+                        &store,
+                        &tmux,
+                        &self.run_id,
+                        &job,
+                        &typed,
+                        &Actor {
+                            kind: ActorKind::User,
+                            id: self.owner.clone(),
+                        },
+                    ) {
                         Ok(()) => {
                             self.sub_view = RunSubView::Main;
                             self.notice = format!("Stopped worker {job}.");
@@ -2398,6 +2418,9 @@ fn selection_detail(selection: Option<&crate::factory::routing::Selection>) -> O
 }
 
 pub fn agent_state_text(agent: &AgentSummary) -> String {
+    if let Some(sdk) = &agent.sdk {
+        return sdk.state.clone();
+    }
     agent
         .activity
         .as_ref()
@@ -2486,8 +2509,13 @@ impl FactoryRun {
             } else {
                 let time_col = agent_age_text(agent, now);
                 let by = assignment_source_badge(agent.source);
+                let cost = agent
+                    .sdk
+                    .as_ref()
+                    .map(|s| format!("  {}", s.cost_text()))
+                    .unwrap_or_default();
                 format!(
-                    "{marker}{:<22} {:<12} {:<10} {:<8} {}",
+                    "{marker}{:<22} {:<12} {:<10} {:<8} {}{cost}",
                     truncate_to_width(&cli_model, 22),
                     truncate_to_width(&clean(&agent.stage), 12),
                     truncate_to_width(&clean(&state), 10),
@@ -2509,6 +2537,22 @@ impl FactoryRun {
             && let Some(detail) = selection_detail(agent.selection.as_ref())
         {
             write_clipped(buf, area.x, *y, max_w, &format!("    {detail}"), dim_style);
+            *y += 1;
+        }
+        if *y < bottom
+            && let Some(sdk) = self
+                .team
+                .get(self.selected_agent)
+                .and_then(|a| a.sdk.as_ref())
+        {
+            write_clipped(
+                buf,
+                area.x,
+                *y,
+                max_w,
+                &format!("    {}", clean(&sdk.detail())),
+                dim_style,
+            );
             *y += 1;
         }
 

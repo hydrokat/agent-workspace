@@ -11,6 +11,7 @@ use super::{LaunchedWorker, WorkerError, WorkerWatchOutcome};
 
 pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(200);
 const MAX_CONSECUTIVE_POLL_ERRORS: u8 = 3;
+const SDK_SETTLE: Duration = Duration::from_secs(10);
 
 pub(crate) fn read_pane_id_file(job_dir: &Path) -> Option<String> {
     let pane_path = job_dir.join("pane_id");
@@ -43,6 +44,23 @@ fn is_pane_alive(tmux: &TmuxClient, pane_id: &str) -> Result<bool, WorkerError> 
     Ok(panes.iter().any(|p| p.id == pane_id && !p.dead))
 }
 
+/// Lets an SDK agent host record its final usage after the worker wrote `result.json`.
+fn settle_sdk_host(tmux: &TmuxClient, worker: &LaunchedWorker, pane_id: &str, interval: Duration) {
+    if super::job_runtime(&worker.job_dir) != super::RUNTIME_SDK {
+        return;
+    }
+    let until = Instant::now() + SDK_SETTLE;
+    while Instant::now() < until {
+        if crate::factory::sdk::status::read_status(&worker.job_dir)
+            .is_some_and(|s| s.state.is_terminal())
+            || matches!(is_pane_alive(tmux, pane_id), Ok(false) | Err(_))
+        {
+            return;
+        }
+        std::thread::sleep(interval.min(Duration::from_millis(100)));
+    }
+}
+
 fn read_relaunched_pane_id(worker: &LaunchedWorker, current: &str) -> Option<String> {
     read_pane_id_file(&worker.job_dir).filter(|id| id != current)
 }
@@ -71,6 +89,7 @@ pub fn watch_with_interval(
         }
 
         if let Some(result) = check_valid_result(worker) {
+            settle_sdk_host(tmux, worker, &active_pane_id, interval);
             return Ok(WorkerWatchOutcome::Completed(result));
         }
 
@@ -82,6 +101,17 @@ pub fn watch_with_interval(
         match is_pane_alive(tmux, &active_pane_id) {
             Ok(true) => {
                 poll_errors = 0;
+                if let Some(status) = crate::factory::sdk::status::read_status(&worker.job_dir)
+                    && status.is_stale(crate::factory::store::current_time())
+                {
+                    let _ = tmux.kill_pane(&active_pane_id);
+                    return Ok(WorkerWatchOutcome::ExitedWithoutResult {
+                        detail: format!(
+                            "agent host stopped responding (last heartbeat {:.0}s ago)",
+                            crate::factory::store::current_time() - status.updated_at
+                        ),
+                    });
+                }
             }
             Ok(false) => {
                 if let Some(next_pane) = read_relaunched_pane_id(worker, &active_pane_id) {
@@ -92,7 +122,15 @@ pub fn watch_with_interval(
                 if let Some(result) = check_valid_result(worker) {
                     return Ok(WorkerWatchOutcome::Completed(result));
                 }
-                let detail = if !worker.result_path.exists() {
+                let host_error = crate::factory::sdk::status::read_status(&worker.job_dir)
+                    .and_then(|s| {
+                        s.error
+                            .map(|e| format!("agent host {}: {e}", s.state.label()))
+                    });
+                let detail = if let Some(err) = host_error.filter(|_| !worker.result_path.exists())
+                {
+                    err
+                } else if !worker.result_path.exists() {
                     format!(
                         "worker pane {} exited without writing result.json",
                         active_pane_id

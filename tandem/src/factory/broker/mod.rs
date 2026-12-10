@@ -4,6 +4,7 @@ pub mod context;
 pub mod gh;
 pub mod git;
 pub mod job;
+pub mod keychain;
 pub mod result;
 pub mod terms;
 

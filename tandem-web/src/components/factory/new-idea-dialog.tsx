@@ -17,6 +17,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { AuthRiskNotice } from "./auth-risk-dialog";
 import {
   FACTORY_CLIS,
+  factoryCliDisabledReason,
+  factoryCliOptionLabel,
+  isFactoryCliEnabled,
   isValidCli,
   IDEA_TEXT_MAX_LEN,
   isValidIdeaText,
@@ -95,8 +98,8 @@ export function NewIdeaDialog({
     e.preventDefault();
     setError(null);
 
-    if (!isValidCli(cli)) {
-      setError("CLI must be claude, agy, or opencode.");
+    if (!isValidCli(cli) || !isFactoryCliEnabled(cli)) {
+      setError(factoryCliDisabledReason(cli) ?? "CLI must be claude or opencode.");
       return;
     }
     const trimmedModel = model.trim();
@@ -164,8 +167,8 @@ export function NewIdeaDialog({
               className="h-11"
             >
               {FACTORY_CLIS.map((c) => (
-                <option key={c} value={c}>
-                  {c}
+                <option key={c} value={c} disabled={!isFactoryCliEnabled(c)}>
+                  {factoryCliOptionLabel(c)}
                 </option>
               ))}
             </Select>

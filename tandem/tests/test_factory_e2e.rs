@@ -629,7 +629,7 @@ fn stub_scenario_crash_mid_stage_pauses_run() {
 const RISKY_TERMS: &[tandem::factory::broker::terms::ProviderTermsRow] =
     &[tandem::factory::broker::terms::ProviderTermsRow {
         verdict: tandem::factory::broker::terms::TermsVerdict::NotAllowed,
-        ..common::factory_fixture::TEST_TERMS[0]
+        ..common::factory_fixture::TEST_TERMS[1]
     }];
 
 #[test]
@@ -664,14 +664,14 @@ fn risky_auth_pauses_the_run_until_the_user_acknowledges_then_the_worker_launche
     assert_eq!(paused.state, RunState::Paused);
     let reason = paused.pause_reason.clone().unwrap_or_default();
     assert!(
-        reason.contains("auth risk not acknowledged for claude (api-key)"),
+        reason.contains("auth risk not acknowledged for claude (subscription)"),
         "{reason}"
     );
     let log = read_all(&fixture.store.root.join("events.jsonl")).unwrap();
     assert!(
         log.events.iter().any(|e| e.r#type == "run.paused"
             && e.data.to_string().contains(
-                "tandem factory login acknowledge-risk claude --method api-key --confirm claude"
+                "tandem factory login acknowledge-risk claude --method subscription --confirm claude"
             )),
         "pause must carry the acknowledge command"
     );
@@ -683,8 +683,8 @@ fn risky_auth_pauses_the_run_until_the_user_acknowledges_then_the_worker_launche
     acknowledge_with_terms(
         &fixture.store,
         "claude",
-        Some(AuthType::ApiKey),
-        "api-key",
+        Some(AuthType::Subscription),
+        "subscription",
         "claude",
         "user",
         &user_caller(),

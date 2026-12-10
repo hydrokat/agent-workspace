@@ -802,7 +802,7 @@ fn test_paused_consent_dialog_and_unclear_gate_and_ambiguous_target() {
     let assigned = tandem::factory::team::load_assignments(&store, &run_id).unwrap();
     assert!(!assigned.stages.is_empty());
 
-    // 2. Paused: CLI without login command (agy)
+    // 2. Paused: disabled CLI (agy) falls back to the generic sign-in hint
     append_run_event(
         &store,
         &idea_id,
@@ -822,7 +822,7 @@ fn test_paused_consent_dialog_and_unclear_gate_and_ambiguous_target() {
     monitor.render(200.0, area, &mut buf);
     let out_unclear = buffer_text(&buf, area);
     assert!(out_unclear.contains("agy is not signed in"));
-    assert!(out_unclear.contains("Sign in to agy on this machine"));
+    assert!(out_unclear.contains("Sign in to an AI CLI in Settings"));
 
     // 3. Paused: ambiguous target -> target picker
     let repo_a = ws.join("codebase-symlinks/repo-a");

@@ -238,17 +238,111 @@ fn ensure_claude_stop_hook(worktree: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+pub const RUNTIME_SDK: &str = "sdk";
+const LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
+pub const RUNTIME_INTERACTIVE: &str = "interactive";
+pub const RUNTIME_FILE: &str = "runtime";
+
+/// The runtime the job's current pane was launched with.
+pub fn job_runtime(job_dir: &Path) -> &'static str {
+    let path = job_dir.join(RUNTIME_FILE);
+    if reject_if_symlink(&path).is_err() {
+        return RUNTIME_INTERACTIVE;
+    }
+    match fs::read_to_string(&path).as_deref().map(str::trim) {
+        Ok(RUNTIME_SDK) => RUNTIME_SDK,
+        _ => RUNTIME_INTERACTIVE,
+    }
+}
+
+/// Claude Factory workers run inside `tandem factory agent-host`; every other CLI keeps
+/// its interactive pane.
+pub fn runtime_for_cli(cli: &str) -> &'static str {
+    if cli == "claude" {
+        RUNTIME_SDK
+    } else {
+        RUNTIME_INTERACTIVE
+    }
+}
+
+fn workspace_of_worktree(worktree: &Path) -> Option<PathBuf> {
+    worktree
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "worktrees"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
+fn agent_host_command(spec: &WorkerLaunchSpec) -> Result<Vec<String>, WorkerError> {
+    use crate::factory::sdk::host::{
+        HOST_CONFIG_VERSION, HostConfig, MAX_TIME_LIMIT_SECS, write_host_config,
+    };
+    use crate::factory::sdk::session::DEFAULT_MAX_TURNS;
+
+    crate::adapters::base::validate_model_for_cli("claude", &spec.assignment.model)?;
+    let mut allowed = Vec::new();
+    let mut disallowed = Vec::new();
+    for tool in &spec.assignment.tools {
+        match tool {
+            ToolFlag::Allow(n) => {
+                allowed.push(crate::adapters::base::validate_tool_name(n)?.to_string())
+            }
+            ToolFlag::Disallow(n) => {
+                disallowed.push(crate::adapters::base::validate_tool_name(n)?.to_string())
+            }
+        }
+    }
+    reject_symlink_io(&spec.job_dir)?;
+    fs::create_dir_all(&spec.job_dir)?;
+    let resume_session_id = crate::factory::sdk::status::read_status(&spec.job_dir)
+        .and_then(|s| s.session_id)
+        .filter(|id| crate::factory::sdk::session::is_session_id(id));
+    let config = HostConfig {
+        version: HOST_CONFIG_VERSION,
+        run_id: spec.run_id.clone(),
+        stage: spec.stage.clone(),
+        attempt: spec.attempt,
+        role: spec.assignment.role.clone(),
+        model: spec.assignment.model.clone(),
+        read_only: spec.assignment.read_only,
+        allowed_tools: allowed,
+        disallowed_tools: disallowed,
+        cwd: spec.worktree_path.clone(),
+        prompt_file: spec.prompt_file.clone(),
+        resume_session_id,
+        time_limit_secs: spec.time_limit_secs.clamp(1, MAX_TIME_LIMIT_SECS),
+        max_turns: DEFAULT_MAX_TURNS,
+    };
+    write_host_config(&spec.job_dir, &config)?;
+    let mut argv = crate::selfexec::self_argv();
+    argv.extend(
+        ["factory", "agent-host", "--job"]
+            .iter()
+            .map(|s| s.to_string()),
+    );
+    argv.push(spec.job_dir.to_string_lossy().into_owned());
+    Ok(argv)
+}
+
 pub fn launch(tmux: &TmuxClient, spec: &WorkerLaunchSpec) -> Result<LaunchedWorker, WorkerError> {
     if spec.assignment.cli == "claude" && spec.worktree_path.is_dir() {
         ensure_claude_stop_hook(&spec.worktree_path)?;
     }
-    let req = WorkerLaunchRequest {
-        model: spec.assignment.model.clone(),
-        tools: spec.assignment.tools.clone(),
-        read_only: spec.assignment.read_only,
-        prompt_file: spec.prompt_file.clone(),
+    let runtime = runtime_for_cli(&spec.assignment.cli);
+    let cmd_spec = if runtime == RUNTIME_SDK {
+        crate::adapters::base::WorkerCommandSpec {
+            argv: agent_host_command(spec)?,
+            env: BTreeMap::new(),
+        }
+    } else {
+        let req = WorkerLaunchRequest {
+            model: spec.assignment.model.clone(),
+            tools: spec.assignment.tools.clone(),
+            read_only: spec.assignment.read_only,
+            prompt_file: spec.prompt_file.clone(),
+        };
+        build_worker_command(&spec.assignment.cli, &req)?
     };
-    let cmd_spec = build_worker_command(&spec.assignment.cli, &req)?;
 
     let job_id = correlation_id(&spec.run_id, &spec.stage, spec.attempt);
     let mut factory_env = BTreeMap::new();
@@ -262,12 +356,28 @@ pub fn launch(tmux: &TmuxClient, spec: &WorkerLaunchSpec) -> Result<LaunchedWork
     );
     factory_env.insert("TANDEM_ROLE".to_string(), spec.assignment.role.clone());
     factory_env.insert("TANDEM_CLI".to_string(), spec.assignment.cli.clone());
+    factory_env.insert("TANDEM_RUNTIME".to_string(), runtime.to_string());
+    if runtime == RUNTIME_SDK
+        && let Some(ws) = workspace_of_worktree(&spec.worktree_path)
+    {
+        factory_env.insert(
+            "TANDEM_WORKSPACE".to_string(),
+            ws.to_string_lossy().into_owned(),
+        );
+    }
 
     let mut parent_env = spec.env.clone();
     for (k, v) in &cmd_spec.env {
         parent_env.insert(k.clone(), v.clone());
     }
-    let child_env = build_env(&spec.assignment.cli, &parent_env, &factory_env);
+    let mut child_env = build_env(&spec.assignment.cli, &parent_env, &factory_env);
+    // The agent host is tandem itself: an instrumented build must not drop
+    // `default_*.profraw` files into the worktree.
+    if runtime == RUNTIME_SDK
+        && let Some(profile) = parent_env.get(LLVM_PROFILE_FILE)
+    {
+        child_env.insert(LLVM_PROFILE_FILE.to_string(), profile.clone());
+    }
 
     let window_name = format!("fw-{}-{}", spec.run_id, spec.stage);
     let cwd = spec.worktree_path.to_string_lossy().into_owned();
@@ -317,6 +427,7 @@ pub fn launch(tmux: &TmuxClient, spec: &WorkerLaunchSpec) -> Result<LaunchedWork
         ("@tandem_stage", spec.stage.as_str()),
         ("@tandem_cli", spec.assignment.cli.as_str()),
         ("@tandem_model", spec.assignment.model.as_str()),
+        ("@tandem_runtime", runtime),
     ] {
         if let Err(err) = tmux.run_checked(&["set-option", "-p", "-t", &pane_id, opt, val]) {
             let msg = err.to_string();
@@ -328,6 +439,10 @@ pub fn launch(tmux: &TmuxClient, spec: &WorkerLaunchSpec) -> Result<LaunchedWork
     }
 
     fs::create_dir_all(&spec.job_dir)?;
+    let runtime_file = spec.job_dir.join(RUNTIME_FILE);
+    write_atomic(&runtime_file, format!("{runtime}\n").as_bytes())
+        .map_err(|e| WorkerError::Io(std::io::Error::other(e.to_string())))?;
+    let _ = set_private_file_mode(&runtime_file);
     let pane_file = spec.job_dir.join("pane_id");
     write_atomic(&pane_file, format!("{pane_id}\n").as_bytes())
         .map_err(|e| WorkerError::Io(std::io::Error::other(e.to_string())))?;

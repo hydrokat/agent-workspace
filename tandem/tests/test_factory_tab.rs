@@ -417,7 +417,7 @@ fn test_factory_tab_new_idea_picker_cli_then_model_returns_start_action() {
     let out = buffer_text(&buf, area);
     assert!(out.contains("New idea"));
     assert!(out.contains("claude"));
-    assert!(out.contains("agy  (not installed)"));
+    assert!(out.contains("Gemini (agy) — disabled for now"), "{out}");
 
     // Select claude -> moves to Model step
     tab.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()), &snap);

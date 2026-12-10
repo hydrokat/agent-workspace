@@ -6,6 +6,10 @@ pub fn set_self_binary(path: &str) {
     }
 }
 
+pub fn current_pid() -> u32 {
+    std::process::id()
+}
+
 pub fn is_frozen() -> bool {
     false
 }

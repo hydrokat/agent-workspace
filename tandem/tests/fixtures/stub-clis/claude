@@ -21,6 +21,22 @@ if [ -n "${TANDEM_TEST_SECRET:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   exit 99
 fi
 
+SDK_MODE=0
+for arg in "$@"; do
+  if [ "$arg" = "--input-format" ]; then SDK_MODE=1; fi
+done
+SDK_SESSION="11111111-1111-4111-8111-111111111111"
+sdk_result() {
+  if [ "$SDK_MODE" = 1 ]; then
+    printf '{"type":"result","subtype":"%s","is_error":%s,"num_turns":3,"session_id":"%s","duration_ms":10,"duration_api_ms":8,"total_cost_usd":0.12,"usage":{"input_tokens":1200,"output_tokens":300}}\n' "$1" "$2" "$SDK_SESSION"
+  fi
+}
+if [ "$SDK_MODE" = 1 ]; then
+  IFS= read -r _first_message || true
+  printf '{"type":"system","subtype":"init","session_id":"%s","model":"stub","apiKeySource":"none","cwd":"%s","tools":[]}\n' "$SDK_SESSION" "$PWD"
+  printf '{"type":"assistant","message":{"model":"stub","content":[{"type":"text","text":"stub-claude working"}]}}\n'
+fi
+
 STAGE="${TANDEM_STAGE:-}"
 JOB_DIR="${TANDEM_JOB_DIR:-.}"
 ARTIFACT_DIR="$JOB_DIR/../../artifacts"
@@ -39,11 +55,53 @@ fi
 echo "stub-claude executed stage=$STAGE" > "$JOB_DIR/log.txt"
 
 if grep -q "STUB_STAY_ALIVE" "$JOB_DIR/prompt.md" 2>/dev/null; then
+  if [ "$SDK_MODE" = 1 ]; then
+    printf '{"type":"assistant","message":{"model":"stub","content":[{"type":"text","text":"READY_FOR_MESSAGE"}]}}\n'
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >> "$JOB_DIR/sdk-messages.log"
+      printf '{"type":"assistant","message":{"model":"stub","content":[{"type":"text","text":"got message"}]}}\n'
+    done
+    exit 0
+  fi
   echo "READY_FOR_MESSAGE"
   exec cat
 fi
 
 case "$STAGE" in
+  plan)
+    mkdir -p "$ARTIFACT_DIR/specs"
+    cat <<'EOF' > "$ARTIFACT_DIR/specs/t-001.md"
+# t-001: Team activity CSV export
+
+## Scope
+Export team activity as CSV.
+EOF
+    cat <<'EOF' > "$ARTIFACT_DIR/slices.json"
+{
+  "phase": "p-001-activity-export",
+  "slices": [
+    {
+      "id": "s-001",
+      "title": "Team activity CSV export",
+      "type": "New Feature",
+      "paths": ["src/export.sh", "test/export_test.sh"],
+      "dependencies": [],
+      "acceptance_criteria": ["Export team activity to CSV"],
+      "ui": false
+    }
+  ]
+}
+EOF
+    cat <<'EOF' > "$JOB_DIR/result.json"
+{
+  "status": "succeeded",
+  "summary": "Planned team activity CSV export via claude stub",
+  "files_changed": [],
+  "artifacts": ["specs/t-001.md"],
+  "no_behaviour_change": false
+}
+EOF
+    ;;
   develop)
     mkdir -p src
     cat <<'EOF' > src/export.sh
@@ -93,6 +151,8 @@ EOF
   "no_behaviour_change": false
 }
 EOF
+    sdk_result error_during_execution true
     exit 1
     ;;
 esac
+sdk_result success false

@@ -159,7 +159,12 @@ fn check_status_parses_subscription_api_key_and_signed_out_states() {
         "",
     );
     let statuses = all_statuses(&missing_probe);
-    assert_eq!(statuses.len(), 3);
+    assert_eq!(
+        statuses.len(),
+        2,
+        "agy is hidden while disabled in Factory Mode"
+    );
+    assert!(statuses.iter().all(|s| s.cli != "agy"));
     assert_eq!(statuses[0].method.as_deref(), Some("apiKey"));
     assert!(!statuses[1].installed);
     assert!(!statuses[1].ready);
@@ -259,7 +264,8 @@ fn settings_tab_renders_agents_and_signin_and_supports_keyboard_and_mouse() {
                 r#"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}"#,
                 "",
             )
-            .with_cli("agy", "1.4.0", 1, "", "sign in required"),
+            .with_cli("agy", "1.4.0", 1, "", "sign in required")
+            .with_cli("opencode", "0.5.0", 0, "No credentials stored\n", ""),
     );
 
     let area = Rect::new(0, 0, 100, 45);
@@ -276,7 +282,12 @@ fn settings_tab_renders_agents_and_signin_and_supports_keyboard_and_mouse() {
     assert!(screen_text.contains("Agents & sign-in"));
     assert!(screen_text.contains("Signed in (subscription)"));
     assert!(screen_text.contains("Not signed in"));
-    assert!(screen_text.contains("Not installed"));
+    assert!(
+        !screen_text
+            .lines()
+            .any(|l| l.contains("agy") && l.contains("1.4.0")),
+        "agy sign-in row is hidden while disabled:\n{screen_text}"
+    );
     assert!(screen_text.contains("Default worker CLI"));
     assert!(screen_text.contains("Orchestrator may choose"));
 
@@ -308,4 +319,20 @@ fn settings_tab_renders_agents_and_signin_and_supports_keyboard_and_mouse() {
     tab.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     tab.handle_key(&KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
     assert_ne!(tab.factory_settings.default_worker_cli, "auto");
+}
+
+#[test]
+fn settings_tab_shows_not_installed_cli() {
+    let ws = TempDir::new();
+    let mut tab = SettingsTab::default();
+    tab.configure_factory(true, Some(ws.path().to_path_buf()));
+    tab.factory_logins = all_statuses(&FakeLoginProbe::new());
+    let area = Rect::new(0, 0, 100, 45);
+    let mut buf = Buffer::empty(area);
+    tab.render(area, &mut buf);
+    let screen: String = (0..area.height)
+        .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol().to_string())
+        .collect();
+    assert!(screen.contains("Not installed"), "{screen}");
 }

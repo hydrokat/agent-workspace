@@ -471,8 +471,8 @@ fn assignments_precedence_user_beats_orchestrator_beats_default_and_job_started_
         AssignStageInput {
             run_id: &run_id,
             stage: "develop",
-            cli: "agy",
-            model: "gemini-2.5-pro",
+            cli: "opencode",
+            model: "anthropic/claude-sonnet-4-6",
             role: None,
             by: AssignmentSource::Orchestrator,
             actor_id: "orch-1",
@@ -490,8 +490,8 @@ fn assignments_precedence_user_beats_orchestrator_beats_default_and_job_started_
         AssignStageInput {
             run_id: &run_id,
             stage: "review",
-            cli: "agy",
-            model: "gemini-2.5-pro",
+            cli: "opencode",
+            model: "anthropic/claude-sonnet-4-6",
             role: None,
             by: AssignmentSource::Orchestrator,
             actor_id: "orch-1",
@@ -651,7 +651,7 @@ fn agent_send_capture_terminate_and_relaunch_use_worker_guards() {
 
     let msg_file = tmp.path.join("msg.txt");
     fs::write(&msg_file, "Please check failing test\n").unwrap();
-    send_agent_message(&store, &tmux, &run_id, &job_id, &msg_file).unwrap();
+    send_agent_message(&store, &tmux, &run_id, &job_id, &msg_file, &test_actor()).unwrap();
     assert!(
         runner
             .calls()
@@ -664,19 +664,19 @@ fn agent_send_capture_terminate_and_relaunch_use_worker_guards() {
     assert!(captured.contains("captured line 1"));
 
     // Wrong confirm fails terminate
-    assert!(terminate_agent(&store, &tmux, &run_id, &job_id, "wrong").is_err());
+    assert!(terminate_agent(&store, &tmux, &run_id, &job_id, "wrong", &test_actor()).is_err());
 
     // Guards refuse login or wrong-run panes if job points at them
     fs::write(j1.join("pane_id"), "%99\n").unwrap();
-    assert!(send_agent_message(&store, &tmux, &run_id, &job_id, &msg_file).is_err());
-    assert!(terminate_agent(&store, &tmux, &run_id, &job_id, &job_id).is_err());
+    assert!(send_agent_message(&store, &tmux, &run_id, &job_id, &msg_file, &test_actor()).is_err());
+    assert!(terminate_agent(&store, &tmux, &run_id, &job_id, &job_id, &test_actor()).is_err());
 
     fs::write(j1.join("pane_id"), "%98\n").unwrap();
     assert!(capture_agent_output(&store, &tmux, &run_id, &job_id, 20).is_err());
 
     // Restore real pane -> terminate -> relaunch with updated assignment
     fs::write(j1.join("pane_id"), "%21\n").unwrap();
-    terminate_agent(&store, &tmux, &run_id, &job_id, &job_id).unwrap();
+    terminate_agent(&store, &tmux, &run_id, &job_id, &job_id, &test_actor()).unwrap();
     assert_eq!(read_job_state(&j1).unwrap(), JobState::Interrupted);
 
     assign_stage(
@@ -1545,4 +1545,11 @@ fn remediation_regression_checks_cover_socket_env_i_hooks_auth_watch_layout_and_
         kills.contains(&"%56".to_string()),
         "expected finish to kill relaunched pane %56: {kills:?}"
     );
+}
+
+fn test_actor() -> tandem::factory::model::Actor {
+    tandem::factory::model::Actor {
+        kind: tandem::factory::model::ActorKind::User,
+        id: "user".to_string(),
+    }
 }

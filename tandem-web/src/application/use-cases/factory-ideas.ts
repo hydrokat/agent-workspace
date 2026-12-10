@@ -2,6 +2,7 @@ import {
   FactoryGatewayError,
   isValidArtifactKind,
   isValidArtifactVersion,
+  factoryCliDisabledReason,
   isValidCli,
   isValidIdeaId,
   isValidIdeaText,
@@ -104,6 +105,10 @@ export class StartFactoryIdeaUseCase {
   async execute(workspaceId: string, input: StartFactoryIdeaInput): Promise<Idea> {
     if (!isValidCli(input.cli)) {
       throw new FactoryGatewayError("invalid_input", `Invalid CLI provider: '${input.cli}'`);
+    }
+    const disabled = factoryCliDisabledReason(input.cli);
+    if (disabled) {
+      throw new FactoryGatewayError("invalid_input", disabled);
     }
     if (!isValidModelIdForCli(input.cli, input.model)) {
       throw new FactoryGatewayError("invalid_input", `Invalid model ID: '${input.model}'`);
