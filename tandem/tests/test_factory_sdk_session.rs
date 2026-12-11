@@ -245,7 +245,12 @@ fn claude_sdk_session_against_stub_cli() {
     assert!(argv.contains("--model claude-sonnet-4-6"), "{argv}");
     assert!(argv.contains("--max-turns 200"), "{argv}");
     assert!(argv.contains("--setting-sources project,user"), "{argv}");
+    assert!(argv.contains("--input-format stream-json"), "{argv}");
+    assert!(argv.contains("--output-format stream-json"), "{argv}");
+    assert!(argv.contains("--permission-mode default"), "{argv}");
     assert!(!argv.contains("bypassPermissions"), "{argv}");
+    assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
+    assert!(!argv.contains("--system-prompt"), "{argv}");
 }
 
 fn write_stub(dir: &Path) -> PathBuf {
@@ -283,4 +288,166 @@ fn tempdir() -> Dir {
     let t = common::TempDir::new();
     let p = t.path().canonicalize().unwrap();
     Dir { _tmp: t, path: p }
+}
+
+const RESULT_LINE: &str = r#"{"type":"result","subtype":"success","duration_ms":5,"duration_api_ms":4,"is_error":false,"num_turns":1,"session_id":"11111111-2222-4333-8444-555555555555","total_cost_usd":0.01}"#;
+
+fn stub_session(dir: &Path, body: &str) -> ClaudeSdkSession {
+    let path = dir.join("claude-script");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = config(dir);
+    cfg.cli_path = Some(path);
+    let mut session = ClaudeSdkSession::new();
+    session.start(&cfg, "hello").unwrap();
+    session
+}
+
+fn next(session: &mut ClaudeSdkSession) -> AgentEvent {
+    session
+        .next_event(Duration::from_secs(10))
+        .unwrap()
+        .expect("an event")
+}
+
+fn wait_for_lines(path: &Path, count: usize) -> Vec<serde_json::Value> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let raw = fs::read_to_string(path).unwrap_or_default();
+        if raw.lines().count() >= count {
+            return raw
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+        }
+        assert!(std::time::Instant::now() < deadline, "got only: {raw}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn interrupt_is_sent_as_a_control_request_the_cli_understands() {
+    let dir = tempdir();
+    let log = dir.join("stdin.log");
+    let mut session = stub_session(
+        &dir,
+        &format!(
+            "while IFS= read -r l; do printf '%s\\n' \"$l\" >> '{}'; done",
+            log.display()
+        ),
+    );
+    session.interrupt().unwrap();
+
+    let lines = wait_for_lines(&log, 2);
+    assert_eq!(lines[0]["type"], "user");
+    assert_eq!(lines[0]["message"]["content"], "hello");
+    assert_eq!(lines[1]["type"], "control_request");
+    assert_eq!(lines[1]["request"]["subtype"], "interrupt");
+    assert!(
+        lines[1]["request_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "{}",
+        lines[1]
+    );
+}
+
+#[test]
+fn a_cli_that_is_quiet_for_over_thirty_seconds_stays_connected() {
+    let dir = tempdir();
+    let mut session = stub_session(
+        &dir,
+        &format!("read -r _l; sleep 32; printf '%s\\n' '{RESULT_LINE}'; read -r _end"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        match session.next_event(Duration::from_secs(1)).unwrap() {
+            Some(AgentEvent::Result { .. }) => break,
+            Some(other) => panic!("unexpected {other:?}"),
+            None => assert!(std::time::Instant::now() < deadline, "no result"),
+        }
+    }
+}
+
+#[test]
+fn close_kills_a_cli_that_ignores_end_of_input_within_the_stop_grace() {
+    let dir = tempdir();
+    let mut session = stub_session(&dir, "exec sleep 30");
+    let started = std::time::Instant::now();
+    session.close().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(2_500),
+        "close took {:?}; stop only waits 3s",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_failing_cli_reports_its_stderr_then_closes() {
+    let dir = tempdir();
+    let mut session = stub_session(&dir, "read -r _l; echo 'boom: bad flag' >&2; exit 7");
+    match next(&mut session) {
+        AgentEvent::Error(e) => assert!(e.contains("boom: bad flag"), "{e}"),
+        other => panic!("expected an error, got {other:?}"),
+    }
+    assert!(matches!(
+        session.next_event(Duration::from_secs(5)),
+        Err(tandem::factory::sdk::SdkError::Closed)
+    ));
+}
+
+#[test]
+fn an_oversized_line_is_skipped_and_the_stream_continues() {
+    let dir = tempdir();
+    let path = dir.join("claude-big");
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nread -r _l\nhead -c 4096 /dev/zero | tr '\\0' a; echo\nprintf '%s\\n' '{RESULT_LINE}'\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = config(&dir);
+    cfg.cli_path = Some(path);
+    cfg.max_buffer_bytes = 1024;
+    let mut session = ClaudeSdkSession::new();
+    session.start(&cfg, "hello").unwrap();
+
+    assert!(matches!(next(&mut session), AgentEvent::Error(e) if e.contains("size limit")));
+    assert!(matches!(next(&mut session), AgentEvent::Result { .. }));
+}
+
+#[test]
+fn an_unsupported_control_request_is_refused_so_the_cli_never_waits() {
+    let dir = tempdir();
+    let log = dir.join("reply.log");
+    let mut session = stub_session(
+        &dir,
+        &format!(
+            "read -r _l; printf '%s\\n' '{{\"type\":\"control_request\",\"request_id\":\"q1\",\"request\":{{\"subtype\":\"hook_callback\"}}}}'; IFS= read -r reply; printf '%s\\n' \"$reply\" > '{}'",
+            log.display()
+        ),
+    );
+    assert!(matches!(next(&mut session), AgentEvent::Other { .. }));
+    let reply = wait_for_lines(&log, 1);
+    assert_eq!(reply[0]["type"], "control_response");
+    assert_eq!(reply[0]["response"]["subtype"], "error");
+    assert_eq!(reply[0]["response"]["request_id"], "q1");
+}
+
+#[test]
+fn cli_lookup_skips_relative_path_entries() {
+    use tandem::factory::sdk::claude_sdk::find_cli;
+    let relative = "tests/fixtures/stub-clis";
+    assert!(Path::new(relative).join("claude").is_file());
+    assert_ne!(
+        find_cli(Some(relative.as_ref()), None),
+        Some(Path::new(relative).join("claude"))
+    );
+    let absolute = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    assert_eq!(
+        find_cli(Some(absolute.as_os_str()), None),
+        Some(absolute.join("claude"))
+    );
 }

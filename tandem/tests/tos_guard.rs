@@ -511,7 +511,10 @@ pub fn check_factory_spawn_sites(src_dir: &Path) -> Vec<String> {
             for marker in &spawn_markers {
                 if line.contains(marker) {
                     spawns_in_file = true;
-                    if !in_broker {
+                    // The stream-json adapter starts exactly one program: the claude CLI.
+                    let claude_adapter = rel_str == "factory/sdk/claude_sdk.rs"
+                        && content.matches("Command::new(").count() == 1;
+                    if !in_broker && !claude_adapter {
                         violations.push(format!(
                             "{}:{}: process spawning outside factory/broker/ ('{}')",
                             rel_path.display(),
@@ -1117,6 +1120,9 @@ pub fn check_no_noninteractive_ai_argv(src_dir: &Path) -> Vec<String> {
     let ai_clis = ["\"claude\"", "\"agy\"", "\"opencode\""];
     for file in collect_rs_files(src_dir) {
         let rel = file.strip_prefix(src_dir).unwrap_or(&file).to_path_buf();
+        if rel.to_string_lossy().replace('\\', "/") == "factory/sdk/claude_sdk.rs" {
+            continue;
+        }
         let content = fs::read_to_string(&file).unwrap_or_default();
         for (line_no, line) in content.lines().enumerate() {
             for token in flag_tokens {
@@ -1276,48 +1282,32 @@ fn test_interactive_only_guards_detect_violations() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
-pub fn check_sdk_crate_confined(src_dir: &Path) -> Vec<String> {
+pub fn check_stream_json_adapter(manifest: &str, adapter: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    for file in collect_rs_files(src_dir) {
-        let rel = file.strip_prefix(src_dir).unwrap_or(&file).to_path_buf();
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if rel_str == "factory/sdk/claude_sdk.rs" {
-            continue;
-        }
-        let content = fs::read_to_string(&file).unwrap_or_default();
-        for (line_no, line) in content.lines().enumerate() {
-            if line.contains("claude_agent_sdk") {
-                violations.push(format!(
-                    "{rel_str}:{}: claude_agent_sdk used outside the adapter",
-                    line_no + 1
-                ));
-            }
+    if manifest.contains("claude-agent-sdk") {
+        violations.push("Cargo.toml: claude-agent-sdk is back".to_string());
+    }
+    for banned in ["bypassPermissions", "skip-permissions"] {
+        if adapter.contains(banned) {
+            violations.push(format!("claude_sdk.rs: {banned}"));
         }
     }
     violations
 }
 
 #[test]
-fn claude_agent_sdk_imported_only_in_sdk_adapter() {
-    let src = manifest_dir().join("src");
-    assert_eq!(check_sdk_crate_confined(&src), Vec::<String>::new());
-
-    let tmp = std::env::temp_dir().join(format!("tos-guard-sdk-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(tmp.join("factory/sdk")).unwrap();
-    fs::write(
-        tmp.join("factory/sdk/claude_sdk.rs"),
-        "use claude_agent_sdk::ClaudeSDKClient;\n",
-    )
-    .unwrap();
-    fs::write(
-        tmp.join("factory/team.rs"),
-        "use claude_agent_sdk::types::Message;\n",
-    )
-    .unwrap();
-    let violations = check_sdk_crate_confined(&tmp);
-    let _ = fs::remove_dir_all(&tmp);
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(violations[0].starts_with("factory/team.rs:1"));
+fn claude_stream_json_adapter_never_skips_permissions() {
+    let manifest = fs::read_to_string(manifest_dir().join("Cargo.toml")).unwrap();
+    let adapter = fs::read_to_string(manifest_dir().join("src/factory/sdk/claude_sdk.rs")).unwrap();
+    assert_eq!(
+        check_stream_json_adapter(&manifest, &adapter),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        check_stream_json_adapter("claude-agent-sdk = \"1\"", "--dangerously-skip-permissions")
+            .len(),
+        2
+    );
 }
 
 #[test]

@@ -1,28 +1,42 @@
-//! The only module that touches the `claude-agent-sdk` crate. Everything else talks to
-//! [`AgentSession`], so the crate can be patched or replaced here alone.
+//! Drives the official `claude` CLI over its stream-json protocol. This is the only module
+//! that starts it non-interactively; everything else talks to [`AgentSession`].
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use claude_agent_sdk::types::{
-    ClaudeAgentOptions, PermissionMode, SessionId, SettingSource as SdkSettingSource, SystemPrompt,
-    ToolName,
-};
-use claude_agent_sdk::{ClaudeError, ClaudeSDKClient};
-use tokio::runtime::{Builder, Runtime};
+use serde_json::{Value, json};
 
 use super::session::{
-    AgentEvent, AgentSession, PermissionPolicy, SdkError, SessionConfig, SettingSource,
-    normalize_json,
+    AgentEvent, AgentSession, SdkError, SessionConfig, SettingSource, normalize_json,
 };
 
 const MAX_EVENTS_PER_MESSAGE: usize = 1024;
+const QUEUED_LINES: usize = 1024;
+const STDERR_TAIL_BYTES: usize = 4 * 1024;
+/// Shorter than the time `team::terminate_agent` waits before it kills the pane.
+const CLOSE_GRACE: Duration = Duration::from_millis(1500);
+
+enum Line {
+    Text(Vec<u8>),
+    TooLong,
+}
 
 pub struct ClaudeSdkSession {
-    runtime: Option<Runtime>,
-    client: Option<ClaudeSDKClient>,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    lines: Option<Receiver<Line>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: Option<JoinHandle<()>>,
     pending: VecDeque<AgentEvent>,
-    closed: bool,
+    turn_active: bool,
+    interrupts: u64,
 }
 
 impl Default for ClaudeSdkSession {
@@ -34,129 +48,261 @@ impl Default for ClaudeSdkSession {
 impl ClaudeSdkSession {
     pub fn new() -> Self {
         Self {
-            runtime: None,
-            client: None,
+            child: None,
+            stdin: None,
+            lines: None,
+            stderr: Arc::new(Mutex::new(Vec::new())),
+            stderr_reader: None,
             pending: VecDeque::new(),
-            closed: false,
+            turn_active: false,
+            interrupts: 0,
         }
     }
 
-    fn parts(&mut self) -> Result<(&Runtime, &mut ClaudeSDKClient), SdkError> {
-        if self.closed {
-            return Err(SdkError::Closed);
+    fn write(&mut self, message: &Value) -> Result<(), SdkError> {
+        if self.lines.is_none() {
+            return Err(SdkError::NotStarted);
         }
-        match (self.runtime.as_ref(), self.client.as_mut()) {
-            (Some(rt), Some(client)) => Ok((rt, client)),
-            _ => Err(SdkError::NotStarted),
+        let stdin = self.stdin.as_mut().ok_or(SdkError::Closed)?;
+        let mut line = message.to_string();
+        line.push('\n');
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|e| SdkError::Transport(e.to_string()))
+    }
+
+    /// Describes a failed exit once, after the CLI has closed its output.
+    fn exit_error(&mut self) -> Option<String> {
+        let status = wait_for(self.child.as_mut()?, CLOSE_GRACE)?;
+        self.child = None;
+        if status.success() {
+            return None;
+        }
+        // A grandchild can keep stderr open, so the wait for its reader is bounded.
+        if let Some(reader) = self.stderr_reader.take() {
+            let deadline = Instant::now() + CLOSE_GRACE;
+            while !reader.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let tail = self
+            .stderr
+            .lock()
+            .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+            .unwrap_or_default();
+        Some(format!("claude exited with {status}: {tail}"))
+    }
+}
+
+fn wait_for(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => return None,
         }
     }
 }
 
-fn options_from(config: &SessionConfig) -> ClaudeAgentOptions {
-    let mut options = ClaudeAgentOptions::builder().build();
-    options.cwd = Some(config.cwd.clone());
-    options.model = Some(config.model.clone());
-    options.allowed_tools = config
-        .allowed_tools
-        .iter()
-        .map(|t| ToolName::new(t.as_str()))
-        .collect();
-    options.disallowed_tools = config
-        .disallowed_tools
-        .iter()
-        .map(|t| ToolName::new(t.as_str()))
-        .collect();
-    options.permission_mode = Some(match config.permission {
-        PermissionPolicy::Default => PermissionMode::Default,
-        PermissionPolicy::AcceptEdits => PermissionMode::AcceptEdits,
-        PermissionPolicy::Plan => PermissionMode::Plan,
+/// Relative entries are skipped: a worker starts inside a repository, which must not be able
+/// to supply the `claude` that runs.
+pub fn find_cli(path: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    let on_path = path
+        .map(|p| std::env::split_paths(p).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let in_home = home.into_iter().flat_map(|h| {
+        [
+            ".npm-global/bin",
+            ".local/bin",
+            "node_modules/.bin",
+            ".yarn/bin",
+            ".claude/local",
+        ]
+        .map(|dir| h.join(dir))
     });
-    options.resume = config.resume_session_id.as_deref().map(SessionId::new);
-    options.max_turns = Some(config.max_turns);
-    options.max_buffer_size = Some(config.max_buffer_bytes);
-    options.system_prompt = config
-        .append_system_prompt
-        .as_ref()
-        .map(|s| SystemPrompt::String(s.clone()));
-    options.setting_sources = Some(
-        config
-            .setting_sources
-            .iter()
-            .map(|s| match s {
-                SettingSource::Project => SdkSettingSource::Project,
-                SettingSource::User => SdkSettingSource::User,
-            })
-            .collect(),
-    );
-    options.env = config
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    options
+    on_path
+        .into_iter()
+        .chain(in_home)
+        .chain([PathBuf::from("/usr/local/bin")])
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("claude"))
+        .find(|p| p.is_file())
 }
 
-fn map_error(err: ClaudeError) -> SdkError {
-    match err {
-        ClaudeError::CliNotFound(_) => SdkError::CliNotFound,
-        other => SdkError::Transport(other.to_string()),
+fn command_for(cli: PathBuf, config: &SessionConfig) -> Command {
+    let sources: Vec<&str> = config
+        .setting_sources
+        .iter()
+        .map(|s| match s {
+            SettingSource::Project => "project",
+            SettingSource::User => "user",
+        })
+        .collect();
+    let mut cmd = Command::new(cli);
+    cmd.args(["--print", "--verbose"])
+        .args(["--output-format", "stream-json"])
+        .args(["--input-format", "stream-json"])
+        .args(["--model", &config.model])
+        .args(["--max-turns", &config.max_turns.to_string()])
+        .args(["--permission-mode", config.permission.as_str()])
+        .args(["--setting-sources", &sources.join(",")]);
+    if !config.allowed_tools.is_empty() {
+        cmd.args(["--allowedTools", &config.allowed_tools.join(",")]);
+    }
+    if !config.disallowed_tools.is_empty() {
+        cmd.args(["--disallowedTools", &config.disallowed_tools.join(",")]);
+    }
+    if let Some(id) = &config.resume_session_id {
+        cmd.args(["--resume", id]);
+    }
+    if let Some(prompt) = &config.append_system_prompt {
+        cmd.args(["--append-system-prompt", prompt]);
+    }
+    cmd.current_dir(&config.cwd)
+        .env("PWD", &config.cwd)
+        .envs(&config.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+/// Forwards complete lines of at most `cap` bytes. It never times out: a CLI that is
+/// thinking or running a long tool is silent for minutes.
+fn read_lines(out: impl Read, cap: usize, tx: SyncSender<Line>) {
+    let mut reader = BufReader::new(out);
+    let mut line = Vec::new();
+    let mut overflow = false;
+    loop {
+        let (used, complete) = {
+            let Ok(chunk) = reader.fill_buf() else { break };
+            if chunk.is_empty() {
+                break;
+            }
+            let newline = chunk.iter().position(|b| *b == b'\n');
+            let end = newline.unwrap_or(chunk.len());
+            if !overflow && line.len() + end <= cap {
+                line.extend_from_slice(&chunk[..end]);
+            } else {
+                overflow = true;
+                line.clear();
+            }
+            (newline.map_or(end, |n| n + 1), newline.is_some())
+        };
+        reader.consume(used);
+        if complete {
+            let message = if std::mem::take(&mut overflow) {
+                Line::TooLong
+            } else {
+                Line::Text(std::mem::take(&mut line))
+            };
+            if tx.send(message).is_err() {
+                return;
+            }
+        }
+    }
+    if !line.is_empty() {
+        let _ = tx.send(Line::Text(line));
+    }
+}
+
+fn keep_tail(mut err: impl Read, tail: Arc<Mutex<Vec<u8>>>) {
+    let mut chunk = [0u8; 1024];
+    while let Ok(n @ 1..) = err.read(&mut chunk) {
+        if let Ok(mut buf) = tail.lock() {
+            buf.extend_from_slice(&chunk[..n]);
+            let excess = buf.len().saturating_sub(STDERR_TAIL_BYTES);
+            buf.drain(..excess);
+        }
     }
 }
 
 impl AgentSession for ClaudeSdkSession {
     fn start(&mut self, config: &SessionConfig, prompt: &str) -> Result<(), SdkError> {
         config.validate()?;
-        if self.client.is_some() {
+        if self.lines.is_some() {
             return Err(SdkError::InvalidConfig(
                 "session already started".to_string(),
             ));
         }
-        let runtime = Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| SdkError::Transport(e.to_string()))?;
-        let options = options_from(config);
-        let cli_path = config.cli_path.clone();
-        let mut client = runtime
-            .block_on(ClaudeSDKClient::new(options, cli_path))
-            .map_err(map_error)?;
-        runtime
-            .block_on(client.send_message(prompt))
-            .map_err(map_error)?;
-        self.runtime = Some(runtime);
-        self.client = Some(client);
-        Ok(())
+        let cli = config
+            .cli_path
+            .clone()
+            .or_else(|| {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                find_cli(std::env::var_os("PATH").as_deref(), home.as_deref())
+            })
+            .ok_or(SdkError::CliNotFound)?;
+        let mut child = command_for(cli, config).spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SdkError::CliNotFound
+            } else {
+                SdkError::Transport(e.to_string())
+            }
+        })?;
+        let (tx, rx) = sync_channel(QUEUED_LINES);
+        let cap = config.max_buffer_bytes;
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || read_lines(out, cap, tx));
+        }
+        if let Some(err) = child.stderr.take() {
+            let tail = self.stderr.clone();
+            self.stderr_reader = Some(std::thread::spawn(move || keep_tail(err, tail)));
+        }
+        self.stdin = child.stdin.take();
+        self.lines = Some(rx);
+        self.child = Some(child);
+        self.send(prompt)
     }
 
     fn send(&mut self, text: &str) -> Result<(), SdkError> {
-        let (rt, client) = self.parts()?;
-        rt.block_on(client.send_message(text)).map_err(map_error)
+        self.write(&json!({"type": "user", "message": {"role": "user", "content": text}}))?;
+        self.turn_active = true;
+        Ok(())
     }
 
     fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, SdkError> {
         if let Some(ev) = self.pending.pop_front() {
             return Ok(Some(ev));
         }
-        let (rt, client) = self.parts()?;
-        let next =
-            rt.block_on(async { tokio::time::timeout(timeout, client.next_message()).await });
-        let raw = match next {
-            Err(_) => return Ok(None),
-            Ok(None) => {
-                self.closed = true;
-                return Err(SdkError::Closed);
+        let lines = self.lines.as_ref().ok_or(SdkError::NotStarted)?;
+        let raw = match lines.recv_timeout(timeout) {
+            Ok(Line::Text(raw)) => raw,
+            Ok(Line::TooLong) => {
+                return Ok(Some(AgentEvent::Error(
+                    "claude sent a message over the size limit; skipped".to_string(),
+                )));
             }
-            Ok(Some(Ok(message))) => serde_json::to_value(&message).ok(),
-            Ok(Some(Err(ClaudeError::MessageParse { data, .. }))) => data,
-            Ok(Some(Err(other))) => return Ok(Some(AgentEvent::Error(other.to_string()))),
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                return match self.exit_error() {
+                    Some(error) => Ok(Some(AgentEvent::Error(error))),
+                    None => Err(SdkError::Closed),
+                };
+            }
         };
-        let events = raw.map(|v| normalize_json(&v)).unwrap_or_else(|| {
-            vec![AgentEvent::Other {
-                kind: "unknown".to_string(),
-            }]
-        });
-        self.pending
-            .extend(events.into_iter().take(MAX_EVENTS_PER_MESSAGE));
+        let Ok(value) = serde_json::from_slice::<Value>(&raw) else {
+            return Ok(Some(AgentEvent::Other {
+                kind: "unparsable".to_string(),
+            }));
+        };
+        if value["type"] == "control_request" {
+            self.write(&json!({"type": "control_response", "response": {
+                "subtype": "error",
+                "request_id": value["request_id"],
+                "error": "not supported by tandem",
+            }}))?;
+        }
+        if value["type"] == "result" {
+            self.turn_active = false;
+        }
+        self.pending.extend(
+            normalize_json(&value)
+                .into_iter()
+                .take(MAX_EVENTS_PER_MESSAGE),
+        );
         Ok(Some(self.pending.pop_front().unwrap_or(
             AgentEvent::Other {
                 kind: "empty".to_string(),
@@ -165,14 +311,25 @@ impl AgentSession for ClaudeSdkSession {
     }
 
     fn interrupt(&mut self) -> Result<(), SdkError> {
-        let (rt, client) = self.parts()?;
-        rt.block_on(client.interrupt()).map_err(map_error)
+        self.interrupts += 1;
+        self.write(&json!({
+            "type": "control_request",
+            "request_id": format!("tandem-interrupt-{}", self.interrupts),
+            "request": {"subtype": "interrupt"},
+        }))
     }
 
     fn close(&mut self) -> Result<(), SdkError> {
-        self.closed = true;
-        if let (Some(rt), Some(mut client)) = (self.runtime.as_ref(), self.client.take()) {
-            rt.block_on(client.close()).map_err(map_error)?;
+        if self.turn_active {
+            let _ = self.interrupt();
+            self.turn_active = false;
+        }
+        self.stdin = None;
+        if let Some(mut child) = self.child.take()
+            && wait_for(&mut child, CLOSE_GRACE).is_none()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
         Ok(())
     }

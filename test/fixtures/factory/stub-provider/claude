@@ -10,9 +10,12 @@ if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
   exit 0
 fi
 
-if [ ! -t 0 ]; then
-  cat > /dev/null
-fi
+# In stream-json mode the host keeps stdin open between turns, so only the prompt line
+# can be read; waiting for end of input would never return.
+case " $* " in
+  *" --input-format "*) read -r _prompt || true ;;
+  *) [ -t 0 ] || cat > /dev/null ;;
+esac
 
 SCENARIO="${STUB_SCENARIO:-}"
 if [ -z "$SCENARIO" ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -f "$CLAUDE_CONFIG_DIR/stub-scenario" ]; then
