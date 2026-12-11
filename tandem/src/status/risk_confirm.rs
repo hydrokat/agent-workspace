@@ -180,13 +180,9 @@ impl RiskConfirm {
             w,
             warn,
         );
-        let mut y = r.y + 1;
-        for (line, style) in self.body_lines(inner) {
-            if y >= r.y + r.height - 4 {
-                break;
-            }
+        let body = self.body_lines(inner);
+        for (y, (line, style)) in (r.y + 1..r.y + r.height - 4).zip(body) {
             buf.set_stringn(r.x + 2, y, line, inner, style);
-            y += 1;
         }
         let prompt_y = r.y + r.height - 4;
         buf.set_stringn(

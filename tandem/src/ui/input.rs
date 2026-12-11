@@ -49,26 +49,22 @@ impl TextInput {
                 self.cursor += 1;
                 true
             }
-            KeyCode::Backspace => {
-                if self.cursor > 0 {
-                    let prev_idx = self
-                        .value
-                        .char_indices()
-                        .nth(self.cursor - 1)
-                        .map(|(i, _)| i)
-                        .unwrap_or(0);
-                    let curr_idx = self
-                        .value
-                        .char_indices()
-                        .nth(self.cursor)
-                        .map(|(i, _)| i)
-                        .unwrap_or(self.value.len());
-                    self.value.replace_range(prev_idx..curr_idx, "");
-                    self.cursor -= 1;
-                    true
-                } else {
-                    false
-                }
+            KeyCode::Backspace if self.cursor > 0 => {
+                let prev_idx = self
+                    .value
+                    .char_indices()
+                    .nth(self.cursor - 1)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                let curr_idx = self
+                    .value
+                    .char_indices()
+                    .nth(self.cursor)
+                    .map(|(i, _)| i)
+                    .unwrap_or(self.value.len());
+                self.value.replace_range(prev_idx..curr_idx, "");
+                self.cursor -= 1;
+                true
             }
             KeyCode::Delete => {
                 let total_chars = self.value.chars().count();
@@ -91,13 +87,9 @@ impl TextInput {
                     false
                 }
             }
-            KeyCode::Left => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                    true
-                } else {
-                    false
-                }
+            KeyCode::Left if self.cursor > 0 => {
+                self.cursor -= 1;
+                true
             }
             KeyCode::Right => {
                 let total_chars = self.value.chars().count();
