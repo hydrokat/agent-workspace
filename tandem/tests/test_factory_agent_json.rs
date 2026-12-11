@@ -264,3 +264,28 @@ fn transcript_redacted_on_read() {
     }
     assert_eq!(transcript["entries"].as_array().unwrap().len(), 5);
 }
+
+#[test]
+fn key_status_says_where_the_key_is_without_ever_printing_it() {
+    let w = World::new();
+    let key = secret();
+    let out = w.web(
+        &["factory", "settings", "key-status", "--json"],
+        &[("ANTHROPIC_API_KEY", key.as_str())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!text.contains(&key), "{text}");
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["found"], true);
+    assert_eq!(status["source"], "env ANTHROPIC_API_KEY");
+    assert_eq!(status["env_name"], "ANTHROPIC_API_KEY");
+}

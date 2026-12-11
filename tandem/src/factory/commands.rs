@@ -1160,6 +1160,9 @@ pub enum FactorySettingsCommand {
 
     #[command(about = "update a factory setting (user-only)")]
     Set(FactorySettingsSetArgs),
+
+    #[command(about = "say whether a Claude API key can be found; never prints it")]
+    KeyStatus(FactorySettingsGetArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -1403,7 +1406,7 @@ fn json_flag(args: &FactoryArgs) -> bool {
             FactoryChecksCommand::Show(a) => a.json,
         },
         FactoryCommand::Settings(s_args) => match &s_args.command {
-            FactorySettingsCommand::Get(a) => a.json,
+            FactorySettingsCommand::Get(a) | FactorySettingsCommand::KeyStatus(a) => a.json,
             FactorySettingsCommand::Set(a) => a.json,
         },
         FactoryCommand::Permissions(p_args) => match &p_args.command {
@@ -2961,6 +2964,7 @@ fn execute_with_probe(
                 return Err(CmdError::factory_disabled());
             }
             match &s_args.command {
+                FactorySettingsCommand::KeyStatus(a) => claude_key_status(a, &store, workspace),
                 FactorySettingsCommand::Get(a) => {
                     let settings = if store.exists() {
                         store.settings().map_err(map_factory_error)?
@@ -3592,6 +3596,41 @@ fn handle_agent_command(
                 ))
             }
         }
+    }
+}
+
+fn claude_key_status(
+    args: &FactorySettingsGetArgs,
+    store: &FactoryStore,
+    workspace: &Path,
+) -> Result<String, CmdError> {
+    use super::sdk::auth::{ClaudeAuthMode, HostSecretLookup, resolve_credential};
+    let settings = if store.exists() {
+        store.settings().map_err(map_factory_error)?
+    } else {
+        FactorySettings::default()
+    };
+    let probe = FactorySettings {
+        claude_auth_mode: ClaudeAuthMode::ApiKey,
+        ..settings.clone()
+    };
+    let (source, error) =
+        match resolve_credential(&probe, &HostSecretLookup::for_workspace(workspace)) {
+            Ok(found) => (found.map(|(_, source)| source.describe()), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+    let status = serde_json::json!({
+        "mode": settings.claude_auth_mode,
+        "env_name": settings.claude_api_key_env,
+        "keychain_service": settings.claude_api_key_keychain_service,
+        "found": source.is_some(),
+        "source": source,
+        "error": error,
+    });
+    if args.json {
+        serialize_compact(&status)
+    } else {
+        serde_json::to_string_pretty(&status).map_err(|e| CmdError::invalid_input(e.to_string()))
     }
 }
 
