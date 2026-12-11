@@ -266,6 +266,22 @@ impl Drop for ServerGuard {
     }
 }
 
+/// Panes that run "tandem" would otherwise run this test binary, which reads
+/// `placeholder orchestrator` as test filters and starts these tests again without end.
+fn run_panes_with_a_sleeping_stub() {
+    static STUB: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    STUB.get_or_init(|| {
+        let stub = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("tandem-pane-stub.sh");
+        fs::write(&stub, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        tandem::selfexec::set_self_binary(&stub.to_string_lossy());
+    });
+}
+
 /// A Factory layout on its own tmux server, with a saved Claude transcript for `CONV`.
 struct Collision {
     _guard: ServerGuard,
@@ -277,6 +293,7 @@ struct Collision {
 
 impl Collision {
     fn new() -> Self {
+        run_panes_with_a_sleeping_stub();
         let tmp = TempDir::new();
         let ws = tmp.path().join("ws");
         let state_dir = tmp.path().join("state");
@@ -401,6 +418,17 @@ fn test_orchestrator_chat_never_shares_a_live_conversation() {
 
     assert_eq!(launch("i-aaaaaaaa").conversation.as_deref(), Some(CONV));
     assert_eq!(launch("i-bbbbbbbb").conversation, None);
+
+    let test_binary = std::env::current_exe().unwrap();
+    let pane_commands = c
+        .layout
+        .client
+        .run_checked(&["list-panes", "-a", "-F", "#{pane_start_command}"])
+        .unwrap();
+    assert!(
+        !pane_commands.contains(&*test_binary.to_string_lossy()),
+        "a pane runs the test binary: {pane_commands}"
+    );
 
     let argv = c.argv("i-bbbbbbbb");
     assert!(argv.iter().any(|a| a == "orchestrator-chat"), "{argv:?}");
