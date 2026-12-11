@@ -1,19 +1,26 @@
 //! Storage for The Foundry: a record-level port over embedded SurrealDB, so only
 //! `surreal.rs` knows which database sits behind it.
 
+pub mod bootstrap;
 mod fake;
+#[cfg(unix)]
+pub mod ipc;
+pub mod live;
 mod markdown;
+pub mod migrate;
 pub mod models;
 pub mod repo;
 mod surreal;
 pub mod sync;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+
+use crate::factory::events::{reject_if_symlink, set_private_dir_mode, set_private_file_mode};
 
 pub use fake::FakeFoundryDb;
 pub use surreal::{SCHEMA, SurrealKvDb};
@@ -174,4 +181,18 @@ pub(crate) fn storable(doc: Value) -> Result<Value, FoundryDbError> {
     };
     map.retain(|key, value| key != "id" && !value.is_null());
     Ok(Value::Object(map))
+}
+
+pub(crate) fn guard_symlink(path: &Path) -> Result<(), FoundryDbError> {
+    reject_if_symlink(path).map_err(|_| FoundryDbError::Symlink(path.to_path_buf()))
+}
+
+/// Creates `dir` if needed and limits it to its owner.
+pub(crate) fn private_dir(dir: &Path) -> Result<(), FoundryDbError> {
+    std::fs::create_dir_all(dir)?;
+    set_private_dir_mode(dir).map_err(|e| FoundryDbError::Backend(e.to_string()))
+}
+
+pub(crate) fn private_file(path: &Path) -> Result<(), FoundryDbError> {
+    set_private_file_mode(path).map_err(|e| FoundryDbError::Backend(e.to_string()))
 }

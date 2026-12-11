@@ -46,7 +46,9 @@ fn scrub_option(text: &mut Option<String>, context: &RedactContext) {
 /// A git or SHA-256 digest under a key that says so, which the redactor would
 /// otherwise take for a high-entropy secret.
 fn is_digest(key: &str, value: &Value) -> bool {
-    let named = ["sha", "hash", "commit"].iter().any(|n| key.contains(n));
+    let named = ["sha", "hash", "commit", "checksum", "digest"]
+        .iter()
+        .any(|n| key.contains(n));
     named
         && value.as_str().is_some_and(|text| {
             matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())

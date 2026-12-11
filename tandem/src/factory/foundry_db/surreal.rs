@@ -1,6 +1,6 @@
 //! The only file that may use the database crate (`tests/tos_guard.rs`).
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,10 +15,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use super::{
-    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table, storable,
-    validate_id,
+    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table,
+    guard_symlink, private_dir, private_file, storable, validate_id,
 };
-use crate::factory::events::{reject_if_symlink, set_private_dir_mode, set_private_file_mode};
 
 pub const SCHEMA: &str = include_str!("schema.surql");
 const ENGINE_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,10 +30,6 @@ pub struct SurrealKvDb {
 
 fn backend(error: surrealdb::Error) -> FoundryDbError {
     FoundryDbError::Backend(error.to_string())
-}
-
-fn guard_symlink(path: &Path) -> Result<(), FoundryDbError> {
-    reject_if_symlink(path).map_err(|_| FoundryDbError::Symlink(path.to_path_buf()))
 }
 
 /// The engine shuts down in the background after its handle is dropped and holds
@@ -96,17 +91,15 @@ impl SurrealKvDb {
         for path in [factory_dir, &state, &lock_path] {
             guard_symlink(path)?;
         }
-        fs::create_dir_all(&state)?;
-        for dir in [factory_dir, &state] {
-            set_private_dir_mode(dir).map_err(|e| FoundryDbError::Backend(e.to_string()))?;
-        }
+        private_dir(factory_dir)?;
+        private_dir(&state)?;
 
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(&lock_path)?;
-        set_private_file_mode(&lock_path).map_err(|e| FoundryDbError::Backend(e.to_string()))?;
+        private_file(&lock_path)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -220,7 +213,10 @@ impl FoundryDb for SurrealKvDb {
             let mut stream = response.stream::<DbValue>(0).map_err(backend)?;
             let sender = sender.clone();
             forwarders.spawn(async move {
-                while let Some(Ok(notification)) = stream.next().await {
+                while let Some(item) = stream.next().await {
+                    let Ok(notification) = item else {
+                        continue;
+                    };
                     let action = match notification.action {
                         Action::Create => ChangeAction::Create,
                         Action::Update => ChangeAction::Update,
