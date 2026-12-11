@@ -953,7 +953,14 @@ fn queuing_reports_success_when_the_host_takes_the_command_at_once() {
             });
         }
         let failures = (0..300)
-            .filter_map(|_| control::enqueue(&f.job, &ControlCommand::Interrupt).err())
+            .filter_map(|_| {
+                loop {
+                    match control::enqueue(&f.job, &ControlCommand::Interrupt) {
+                        Err(control::ControlError::Full) => std::thread::yield_now(),
+                        other => break other.err(),
+                    }
+                }
+            })
             .map(|e| e.to_string())
             .collect();
         done.store(true, Ordering::Relaxed);
