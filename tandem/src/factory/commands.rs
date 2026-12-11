@@ -87,6 +87,9 @@ pub enum FactoryCommand {
     #[command(about = "manage interactive worker stage assignments and panes")]
     Agent(FactoryAgentArgs),
 
+    #[command(about = "read an idea's Claude Orchestrator chat")]
+    Orchestrator(FactoryOrchestratorArgs),
+
     #[command(
         name = "agent-host",
         hide = true,
@@ -124,12 +127,86 @@ pub struct FactoryAgentArgs {
     pub command: FactoryAgentCommand,
 }
 
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryOrchestratorArgs {
+    #[command(subcommand)]
+    pub command: FactoryOrchestratorCommand,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum FactoryOrchestratorCommand {
+    #[command(about = "show chat entries, newest first read then from a cursor")]
+    Transcript(FactoryOrchestratorTranscriptArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryOrchestratorTranscriptArgs {
+    #[arg(long, help = "idea ID (i-...)")]
+    pub idea: String,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "only entries after this sequence number"
+    )]
+    pub since: u64,
+    #[arg(long, default_value_t = 200, help = "most entries to return (1-500)")]
+    pub limit: usize,
+    #[arg(long, help = "print JSON")]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryAgentStatusArgs {
+    #[arg(long, conflicts_with = "idea", help = "only agents of this run")]
+    pub run: Option<String>,
+    #[arg(long, help = "only agents of this idea")]
+    pub idea: Option<String>,
+    #[arg(long, help = "print JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AgentControlAction {
+    Message,
+    Interrupt,
+    Stop,
+    Permission,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AgentControlDecision {
+    Allow,
+    Always,
+    Deny,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryAgentControlArgs {
+    #[arg(help = "job ID, or orchestrator:<idea ID>")]
+    pub target: String,
+    pub action: AgentControlAction,
+    #[arg(long, help = "file holding the message text")]
+    pub file: Option<std::path::PathBuf>,
+    #[arg(long, help = "pending permission request ID")]
+    pub request: Option<String>,
+    #[arg(long, help = "answer to the permission request")]
+    pub decision: Option<AgentControlDecision>,
+    #[arg(long, help = "who is acting: web:<name> or tui:<name>")]
+    pub actor: String,
+    #[arg(long, help = "print JSON")]
+    pub json: bool,
+}
+
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 pub enum FactoryAgentCommand {
     #[command(about = "assign a CLI and model to a run stage")]
     Assign(FactoryAgentAssignArgs),
     #[command(about = "list worker agents for a run")]
     List(FactoryAgentListArgs),
+    #[command(about = "report agent state and cost, including Orchestrator chats")]
+    Status(FactoryAgentStatusArgs),
+    #[command(about = "message, interrupt, stop, or answer an agent (users only)")]
+    Control(FactoryAgentControlArgs),
     #[command(about = "send a message file to a running worker pane")]
     Send(FactoryAgentSendArgs),
     #[command(about = "capture recent lines from a running worker pane")]
@@ -1359,9 +1436,14 @@ fn json_flag(args: &FactoryArgs) -> bool {
             FactoryLoginCommand::Risk(a) => a.json,
             FactoryLoginCommand::AcknowledgeRisk(a) => a.json,
         },
+        FactoryCommand::Orchestrator(o) => match &o.command {
+            FactoryOrchestratorCommand::Transcript(a) => a.json,
+        },
         FactoryCommand::Agent(a_args) => match &a_args.command {
             FactoryAgentCommand::Assign(a) => a.json,
             FactoryAgentCommand::List(a) => a.json,
+            FactoryAgentCommand::Status(a) => a.json,
+            FactoryAgentCommand::Control(a) => a.json,
             FactoryAgentCommand::Send(a) => a.json,
             FactoryAgentCommand::Capture(a) => a.json,
             FactoryAgentCommand::Terminate(a) => a.json,
@@ -3228,6 +3310,14 @@ fn execute_with_probe(
                 }
             }
         },
+        FactoryCommand::Orchestrator(o) => {
+            if !enabled {
+                return Err(CmdError::factory_disabled());
+            }
+            match &o.command {
+                FactoryOrchestratorCommand::Transcript(a) => orchestrator_transcript(a, &store),
+            }
+        }
         FactoryCommand::Agent(a_args) => {
             if !enabled {
                 return Err(CmdError::factory_disabled());
@@ -3382,6 +3472,8 @@ fn handle_agent_command(
                 ))
             }
         }
+        FactoryAgentCommand::Status(a) => agent_status(a, store, &tmux),
+        FactoryAgentCommand::Control(a) => agent_control(a, store, &tmux, caller),
         FactoryAgentCommand::List(a) if a.all => {
             let list =
                 super::team::list_all_agents(store, &tmux, a.active).map_err(map_team_error)?;
@@ -3501,6 +3593,191 @@ fn handle_agent_command(
             }
         }
     }
+}
+
+fn redact_agent(info: &mut super::team::SdkAgentInfo, context: &super::redact::RedactContext) {
+    let clean = |text: &mut String| {
+        *text = super::redact::redact(text, context).into_string();
+    };
+    info.last_tool.iter_mut().for_each(clean);
+    info.error.iter_mut().for_each(clean);
+    if let Some(pending) = &mut info.pending_permission {
+        clean(&mut pending.tool);
+        clean(&mut pending.summary);
+    }
+}
+
+fn agent_status(
+    args: &FactoryAgentStatusArgs,
+    store: &FactoryStore,
+    tmux: &crate::tmux::TmuxClient,
+) -> Result<String, CmdError> {
+    if args
+        .run
+        .as_deref()
+        .is_some_and(|id| !super::ids::is_valid_run_id(id))
+        || args.idea.as_deref().is_some_and(|id| !is_valid_idea_id(id))
+    {
+        return Err(CmdError::invalid_input(
+            "invalid run or idea id".to_string(),
+        ));
+    }
+    let context = super::redact::RedactContext::from_env();
+    let mut agents = super::team::list_all_agents(store, tmux, false).map_err(map_team_error)?;
+    agents.retain(|item| {
+        args.run.as_ref().is_none_or(|id| item.agent.run_id == *id)
+            && args.idea.as_ref().is_none_or(|id| item.idea_id == *id)
+    });
+    for item in &mut agents {
+        if let Some(info) = &mut item.agent.sdk {
+            redact_agent(info, &context);
+        }
+    }
+    if args.json {
+        return serialize_compact(&agents);
+    }
+    Ok(agents
+        .iter()
+        .map(|item| format!("{}\t{}", item.agent.job_id, item.agent.job_state))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn agent_control(
+    args: &FactoryAgentControlArgs,
+    store: &FactoryStore,
+    tmux: &crate::tmux::TmuxClient,
+    caller: &super::approval::Caller<'_>,
+) -> Result<String, CmdError> {
+    use super::sdk::control::ControlCommand;
+    use super::sdk::permission::{Decision, is_user_actor_id};
+
+    super::approval::require_user(caller).map_err(map_approval_error)?;
+    if !is_user_actor_id(&args.actor) {
+        return Err(CmdError::invalid_input(
+            "--actor must be web:<name> or tui:<name>".to_string(),
+        ));
+    }
+    let actor = Actor {
+        kind: ActorKind::User,
+        id: args.actor.clone(),
+    };
+    let message_file = || {
+        args.file
+            .as_deref()
+            .ok_or_else(|| CmdError::invalid_input("message needs --file".to_string()))
+    };
+    if let Some(idea) = super::team::orchestrator_idea(&args.target) {
+        let command = match args.action {
+            AgentControlAction::Message => ControlCommand::Message {
+                text: read_message_file(message_file()?)?,
+            },
+            AgentControlAction::Interrupt => ControlCommand::Interrupt,
+            AgentControlAction::Stop => ControlCommand::Stop,
+            AgentControlAction::Permission => {
+                let (Some(request), Some(decision)) = (&args.request, args.decision) else {
+                    return Err(CmdError::invalid_input(
+                        "permission needs --request and --decision".to_string(),
+                    ));
+                };
+                ControlCommand::Permission {
+                    request_id: request.clone(),
+                    decision: match decision {
+                        AgentControlDecision::Allow => Decision::AllowOnce,
+                        AgentControlDecision::Always => Decision::AllowAlways,
+                        AgentControlDecision::Deny => Decision::Deny,
+                    },
+                    actor: args.actor.clone(),
+                }
+            }
+        };
+        super::team::control_orchestrator(store, idea, &command, &actor).map_err(map_team_error)?;
+    } else {
+        let job = args.target.as_str();
+        let run = job.split_once('.').map_or(job, |(run, _)| run);
+        match args.action {
+            AgentControlAction::Message => {
+                super::team::send_agent_message(store, tmux, run, job, message_file()?, &actor)
+            }
+            AgentControlAction::Interrupt => super::team::interrupt_agent(store, run, job, &actor),
+            AgentControlAction::Stop => {
+                super::team::terminate_agent(store, tmux, run, job, job, &actor)
+            }
+            AgentControlAction::Permission => Err(super::team::TeamError::InvalidInput(
+                "only an Orchestrator chat asks for permission".to_string(),
+            )),
+        }
+        .map_err(map_team_error)?;
+    }
+    if args.json {
+        serialize_compact(&serde_json::json!({"ok": true, "target": args.target}))
+    } else {
+        Ok(format!("Sent to {}", args.target))
+    }
+}
+
+fn read_message_file(path: &Path) -> Result<String, CmdError> {
+    super::events::reject_if_symlink(path).map_err(|e| CmdError::invalid_input(e.to_string()))?;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(super::team::MAX_SEND_MESSAGE_BYTES as u64 + 1)
+                .read_to_string(&mut text)
+        })
+        .map_err(|e| CmdError::invalid_input(format!("cannot read the message file: {e}")))?;
+    if text.trim().is_empty() || text.len() > super::team::MAX_SEND_MESSAGE_BYTES {
+        return Err(CmdError::invalid_input(
+            "the message must be non-empty and at most 64 KiB".to_string(),
+        ));
+    }
+    Ok(text)
+}
+
+fn orchestrator_transcript(
+    args: &FactoryOrchestratorTranscriptArgs,
+    store: &FactoryStore,
+) -> Result<String, CmdError> {
+    if !is_valid_idea_id(&args.idea) {
+        return Err(CmdError::invalid_input(format!(
+            "invalid idea id: {}",
+            args.idea
+        )));
+    }
+    let dir = super::sdk::chat::orchestrator_dir(store, &args.idea);
+    let context = super::redact::RedactContext::from_env();
+    let limit = args.limit.clamp(1, 500);
+    let history = super::sdk::chat::load_history(&dir);
+    let newer = history.into_iter().filter(|e| e.seq > args.since);
+    let mut entries: Vec<_> = if args.since == 0 {
+        let all: Vec<_> = newer.collect();
+        let start = all.len().saturating_sub(limit);
+        all.into_iter().skip(start).collect()
+    } else {
+        newer.take(limit).collect()
+    };
+    for entry in &mut entries {
+        entry.detail = super::redact::redact(&entry.detail, &context).into_string();
+    }
+    let agent = super::sdk::status::read_status(&dir).map(|status| {
+        let mut info =
+            super::team::SdkAgentInfo::from_status(&status, super::store::current_time());
+        redact_agent(&mut info, &context);
+        info
+    });
+    let last_seq = entries.last().map_or(args.since, |e| e.seq);
+    if args.json {
+        return serialize_compact(&serde_json::json!({
+            "idea_id": args.idea,
+            "entries": entries,
+            "last_seq": last_seq,
+            "agent": agent,
+        }));
+    }
+    Ok(entries
+        .iter()
+        .map(|e| format!("{}\t{}", e.kind, e.detail))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 fn run_models_recommend(

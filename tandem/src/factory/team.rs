@@ -131,6 +131,8 @@ pub struct SdkAgentInfo {
     pub last_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_permission: Option<crate::factory::sdk::status::PendingPermission>,
 }
 
 impl SdkAgentInfo {
@@ -154,6 +156,7 @@ impl SdkAgentInfo {
             output_tokens: status.output_tokens,
             last_tool: status.last_tool.clone(),
             error: status.error.clone(),
+            pending_permission: status.pending_permission.clone().filter(|_| !stale),
         }
     }
 

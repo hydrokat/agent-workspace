@@ -665,7 +665,7 @@ fn system_actor() -> Actor {
     }
 }
 
-fn load_history(dir: &Path) -> VecDeque<Entry> {
+pub(crate) fn load_history(dir: &Path) -> VecDeque<Entry> {
     let path = dir.join(TRANSCRIPT_FILE);
     let Ok(meta) = fs::symlink_metadata(&path) else {
         return VecDeque::new();
