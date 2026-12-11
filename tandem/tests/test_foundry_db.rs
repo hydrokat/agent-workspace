@@ -331,6 +331,10 @@ async fn surrealql_injection_payload_stored_literally() {
         "1; REMOVE TABLE task;",
         r#"{ "$ne": null }"#,
         "⟩; REMOVE DATABASE main; ⟨",
+        "<img src=x onerror=alert(1)>",
+        "{{constructor.constructor('alert(1)')()}}",
+        "$(cat /etc/passwd) && `whoami`",
+        "../../../etc/passwd",
     ];
     for (index, payload) in payloads.iter().enumerate() {
         let mut record = question(payload, payload);
@@ -557,4 +561,30 @@ async fn schema_rejects_values_outside_the_contract() {
         assert_eq!(db.get(table, "bad").await.unwrap(), None);
     }
     db.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_updates_to_one_record_are_not_lost() {
+    let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+    repo.put(worker_run("a", "s-1", 0, 0.0)).await.unwrap();
+    let handles: Vec<_> = (0..50)
+        .map(|_| {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                repo.update::<WorkerRunRecord>("a", |run| run.tokens_used += 1)
+                    .await
+                    .unwrap();
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    let run: WorkerRunRecord = repo.get("a").await.unwrap().unwrap();
+    assert_eq!(run.tokens_used, 50);
+    let absent = repo
+        .update::<WorkerRunRecord>("none", |_| {})
+        .await
+        .unwrap();
+    assert!(absent.is_none());
 }

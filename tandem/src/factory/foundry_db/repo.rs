@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use super::models::*;
 use super::{FoundryDb, FoundryDbError};
@@ -126,6 +126,27 @@ impl<D: FoundryDb> Repo<D> {
 
     pub async fn delete<R: Record>(&self, id: &str) -> Result<(), FoundryDbError> {
         self.db.delete(R::TABLE, id).await
+    }
+
+    /// Held across a read and the write that depends on it.
+    pub(crate) async fn write_guard(&self) -> MutexGuard<'_, ()> {
+        self.writes.lock().await
+    }
+
+    /// Changes an existing record without losing a concurrent change made the same
+    /// way. Returns the record as written, or `None` when it does not exist.
+    pub async fn update<R: Record + Clone>(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut R) + Send,
+    ) -> Result<Option<R>, FoundryDbError> {
+        let _guard = self.write_guard().await;
+        let Some(mut record) = self.get::<R>(id).await? else {
+            return Ok(None);
+        };
+        change(&mut record);
+        self.put(record.clone()).await?;
+        Ok(Some(record))
     }
 
     /// The singleton state record, created with defaults on first use.

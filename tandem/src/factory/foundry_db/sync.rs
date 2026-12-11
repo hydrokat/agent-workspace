@@ -628,6 +628,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
         sprint: Option<&str>,
         diff: &mut SyncDiff,
     ) -> Result<(), SyncError> {
+        let _writes = self.repo.write_guard().await;
         let mut existing: BTreeMap<String, TaskRecord> = self
             .repo
             .list::<TaskRecord>()
@@ -826,6 +827,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
         {
             return Err(SyncError::NoSuchItem(id));
         }
+        let writes = self.repo.write_guard().await;
         let mut record = self
             .repo
             .get::<TaskRecord>(&id)
@@ -867,6 +869,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
         record.progress_pct = percent(done, total);
         let sprint = record.sprint.clone();
         self.repo.put(record).await?;
+        drop(writes);
 
         self.write_back_plan(&change, &dir.join("impl.md")).await?;
         if let Some(sprint) = sprint {
