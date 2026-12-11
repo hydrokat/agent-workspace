@@ -196,7 +196,7 @@ fn opencode_orchestrator_launch_characterization() {
 
     let launch = tandem::commands::agent_launch(&spec, "coord", &ws, false, Some(&ws));
 
-    assert_eq!(launch.argv, ["opencode"]);
+    assert_eq!(launch.argv, ["opencode", "--auto"]);
     assert_eq!(launch.env["TANDEM_ROLE"], "orchestrator");
     assert!(
         launch.env["OPENCODE_CONFIG_CONTENT"].contains("opencode/big-pickle"),

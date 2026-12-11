@@ -20,7 +20,8 @@ use super::auth::{
 };
 use super::control::{ControlCommand, drain};
 use super::session::{
-    AgentEvent, AgentSession, PermissionPolicy, PermissionReply, SdkError, SessionConfig,
+    AgentEvent, AgentSession, NO_WORKTREE_EDITS, PermissionPolicy, PermissionReply, SdkError,
+    SessionConfig,
 };
 use super::status::{
     AgentState, AgentStatus, HEARTBEAT_SECS, MAX_STATUS_TEXT_CHARS, clip, write_status,
@@ -81,11 +82,16 @@ pub struct HostConfig {
 
 impl HostConfig {
     pub fn permission(&self) -> PermissionPolicy {
+        PermissionPolicy::Auto
+    }
+
+    /// Auto mode approves edits in the working directory, so a read-only stage denies them.
+    pub fn disallowed(&self) -> Vec<String> {
+        let mut rules = self.disallowed_tools.clone();
         if self.read_only {
-            PermissionPolicy::Plan
-        } else {
-            PermissionPolicy::AcceptEdits
+            rules.push(NO_WORKTREE_EDITS.to_string());
         }
+        rules
     }
 
     pub fn initial_prompt(&self) -> String {
@@ -398,7 +404,7 @@ pub fn run(
 
     let mut session_cfg = SessionConfig::new(config.cwd.clone(), config.model.clone());
     session_cfg.allowed_tools = config.allowed_tools.clone();
-    session_cfg.disallowed_tools = config.disallowed_tools.clone();
+    session_cfg.disallowed_tools = config.disallowed();
     session_cfg.permission = config.permission();
     session_cfg.resume_session_id = config.resume_session_id.clone();
     session_cfg.max_turns = config.max_turns;
@@ -505,6 +511,7 @@ pub fn run(
                 session_id,
                 model,
                 api_key_source,
+                permission_mode,
             } => {
                 if !api_key_source_matches(mode, api_key_source.as_deref()) {
                     return host.finish(
@@ -524,6 +531,12 @@ pub fn run(
                         model.as_deref().unwrap_or(&config.model)
                     ),
                 );
+                if permission_mode.is_some_and(|m| m != PermissionPolicy::Auto.as_str()) {
+                    let notice = "auto mode is not available for this model or is turned off \
+                                  in Claude settings; only the stage's granted tools run";
+                    host.line("!", notice);
+                    host.record("notice", notice);
+                }
                 (turn_active, settling) = (true, None);
                 if host.status.session_id.as_deref() != Some(session_id.as_str()) {
                     host.record("init", &session_id);

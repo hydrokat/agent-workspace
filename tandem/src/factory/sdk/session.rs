@@ -27,6 +27,9 @@ pub enum SdkError {
     Transport(String),
 }
 
+/// Denies the file-editing tools anywhere inside the session's working directory.
+pub const NO_WORKTREE_EDITS: &str = "Edit(./**)";
+
 /// Closed set of permission modes a tandem session may use. `bypassPermissions` is
 /// deliberately absent so no config or file can ask for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -35,6 +38,9 @@ pub enum PermissionPolicy {
     Default,
     #[serde(rename = "acceptEdits")]
     AcceptEdits,
+    /// Claude's classifier approves or blocks each action, so nobody has to answer prompts.
+    #[serde(rename = "auto")]
+    Auto,
     #[serde(rename = "plan")]
     Plan,
 }
@@ -44,6 +50,7 @@ impl PermissionPolicy {
         match raw {
             "default" => Some(Self::Default),
             "acceptEdits" => Some(Self::AcceptEdits),
+            "auto" => Some(Self::Auto),
             "plan" => Some(Self::Plan),
             _ => None,
         }
@@ -53,6 +60,7 @@ impl PermissionPolicy {
         match self {
             Self::Default => "default",
             Self::AcceptEdits => "acceptEdits",
+            Self::Auto => "auto",
             Self::Plan => "plan",
         }
     }
@@ -225,6 +233,8 @@ pub enum AgentEvent {
         session_id: String,
         model: Option<String>,
         api_key_source: Option<String>,
+        /// The mode the CLI actually started in, which can differ from the one asked for.
+        permission_mode: Option<String>,
     },
     AssistantText(String),
     ToolUse {
@@ -295,6 +305,7 @@ pub fn normalize_json(value: &Value) -> Vec<AgentEvent> {
                     session_id,
                     model: str_field(value, "model"),
                     api_key_source: str_field(value, "apiKeySource"),
+                    permission_mode: str_field(value, "permissionMode"),
                 }],
                 None => vec![AgentEvent::Other {
                     kind: "system".to_string(),

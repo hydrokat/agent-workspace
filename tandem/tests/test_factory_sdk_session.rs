@@ -69,6 +69,11 @@ fn session_config_rejects_bypass_permissions() {
         Some(PermissionPolicy::AcceptEdits)
     );
     assert_eq!(
+        PermissionPolicy::parse("auto"),
+        Some(PermissionPolicy::Auto)
+    );
+    assert_eq!(PermissionPolicy::Auto.as_str(), "auto");
+    assert_eq!(
         PermissionPolicy::parse("plan"),
         Some(PermissionPolicy::Plan)
     );
@@ -93,7 +98,8 @@ fn session_config_debug_redacts_env() {
 fn normalizes_init_result_and_tool_events() {
     let init = normalize_json(&json!({
         "type": "system", "subtype": "init", "session_id": "7f3c2a10-0000-4000-8000-000000000001",
-        "model": "claude-sonnet-4-6", "apiKeySource": "ANTHROPIC_API_KEY", "tools": ["Read"]
+        "model": "claude-sonnet-4-6", "apiKeySource": "ANTHROPIC_API_KEY", "tools": ["Read"],
+        "permissionMode": "auto"
     }));
     assert_eq!(
         init,
@@ -101,6 +107,7 @@ fn normalizes_init_result_and_tool_events() {
             session_id: "7f3c2a10-0000-4000-8000-000000000001".to_string(),
             model: Some("claude-sonnet-4-6".to_string()),
             api_key_source: Some("ANTHROPIC_API_KEY".to_string()),
+            permission_mode: Some("auto".to_string()),
         }]
     );
 

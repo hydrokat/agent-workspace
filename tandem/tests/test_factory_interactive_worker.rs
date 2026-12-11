@@ -187,7 +187,7 @@ fn claude_worker_argv_sets_permission_mode_model_tools_and_prompt_file() {
     assert!(
         spec.argv
             .windows(2)
-            .any(|w| w == ["--permission-mode", "acceptEdits"])
+            .any(|w| w == ["--permission-mode", "auto"])
     );
     assert!(
         spec.argv
@@ -221,7 +221,15 @@ fn claude_worker_argv_sets_permission_mode_model_tools_and_prompt_file() {
         ro_spec
             .argv
             .windows(2)
-            .any(|w| w == ["--permission-mode", "plan"])
+            .any(|w| w == ["--permission-mode", "auto"])
+    );
+    assert!(
+        ro_spec
+            .argv
+            .windows(2)
+            .any(|w| w[0] == "--disallowedTools" && w[1].contains("Edit(./**)")),
+        "read-only workers cannot edit their worktree: {:?}",
+        ro_spec.argv
     );
 }
 

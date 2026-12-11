@@ -260,6 +260,9 @@ pub fn agent_launch(
 
     let mut spec = spec.clone();
     let chat_idea = chat_orchestrator_idea(&spec).map(str::to_string);
+    if spec.cli == "opencode" && spec.role == "orchestrator" && spec.idea.is_some() {
+        spec.skip_permissions = true;
+    }
     let reopen = (resume || chat_idea.is_some())
         && conversations::can_resume(&spec.cli, spec.conversation.as_deref(), claude_path);
 

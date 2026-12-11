@@ -164,11 +164,15 @@ fn claude_worker_launches_agent_host_with_validated_host_json() {
     assert!(host.read_only);
     assert_eq!(
         host.permission(),
-        tandem::factory::sdk::PermissionPolicy::Plan,
-        "read-only stages run in plan mode"
+        tandem::factory::sdk::PermissionPolicy::Auto,
+        "every stage runs in auto mode"
     );
     assert_eq!(host.allowed_tools, ["Read"]);
-    assert_eq!(host.disallowed_tools, ["Bash"]);
+    assert_eq!(
+        host.disallowed(),
+        ["Bash", "Edit(./**)"],
+        "read-only stages cannot edit their worktree"
+    );
     assert_eq!(host.time_limit_secs, 900);
     assert!(!raw.contains("sk-ant"));
     #[cfg(unix)]

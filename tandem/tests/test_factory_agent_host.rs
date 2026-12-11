@@ -112,6 +112,7 @@ fn init(source: Option<&str>) -> AgentEvent {
         session_id: "7f3c0000-0000-4000-8000-000000000001".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
         api_key_source: source.map(str::to_string),
+        permission_mode: Some("auto".to_string()),
     }
 }
 
@@ -967,4 +968,30 @@ fn queuing_reports_success_when_the_host_takes_the_command_at_once() {
         failures
     });
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn workers_say_so_when_auto_mode_is_unavailable() {
+    let run = |mode: &str| {
+        let f = fixture();
+        let mut first = init(None);
+        if let AgentEvent::Init {
+            permission_mode, ..
+        } = &mut first
+        {
+            *permission_mode = Some(mode.to_string());
+        }
+        let mut session = FakeSession::new(vec![first, result_ok()]);
+        let (exit, out) = run_with(
+            &f,
+            &mut session,
+            &Keys::default(),
+            BTreeMap::new(),
+            &StepClock::new(10),
+        );
+        assert_eq!(exit, HostExit::Completed, "{out}");
+        out
+    };
+    assert!(run("default").contains("auto mode is not available"));
+    assert!(!run("auto").contains("auto mode is not available"));
 }

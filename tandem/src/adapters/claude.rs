@@ -134,11 +134,9 @@ impl InteractiveWorkerAdapter for ClaudeAdapter {
             .as_ref()
             .map(|cmds| cmds.iter().map(|s| s.as_str()).collect());
         let settings = statusline_settings(self_cmd_refs.as_deref());
-        let mode = if request.read_only {
-            "plan"
-        } else {
-            "acceptEdits"
-        };
+        if request.read_only {
+            disallowed.push(crate::factory::sdk::session::NO_WORKTREE_EDITS);
+        }
         let prompt = format!(
             "Read and execute the task instructions in {}.",
             request.prompt_file.display()
@@ -147,7 +145,7 @@ impl InteractiveWorkerAdapter for ClaudeAdapter {
         let mut argv = vec![
             "claude".to_string(),
             "--permission-mode".to_string(),
-            mode.to_string(),
+            "auto".to_string(),
             "--model".to_string(),
             valid_model,
             "--settings".to_string(),
