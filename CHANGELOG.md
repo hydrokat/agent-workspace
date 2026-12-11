@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.31.1] — 2026-12-11
+
 ### Fixed
 - **Claude workers could fail during a quiet stretch (Version impact: Patch)**: the `claude-agent-sdk` crate ended the session after 30 s without output from the CLI. tandem now speaks stream-json to the `claude` CLI itself (`factory/sdk/claude_sdk.rs`), and the `claude-agent-sdk` and `tokio` dependencies are removed.
 - **Interrupt did nothing**: it was sent in a shape the CLI ignores, so it also never enforced the time limit gracefully. An interrupt with no turn running is now ignored.
