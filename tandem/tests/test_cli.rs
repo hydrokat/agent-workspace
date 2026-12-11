@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tandem::cli::{Command, FocusTarget, TabDirection, build_parser, parse_from};
 
@@ -476,22 +477,88 @@ fn test_click_tab_ignores_invalid_pane_ids_and_non_column_panes() {
     );
 }
 
+/// `ureq` and `curl` may not appear at all. `reqwest` and `hyper` may appear only
+/// because the embedded Foundry database depends on them, so nothing tandem reaches
+/// without going through `surrealdb` may lead to them.
+fn forbidden_network_crates(lock: &str) -> Vec<String> {
+    let mut dependencies: HashMap<&str, Vec<&str>> = HashMap::new();
+    for package in lock.split("[[package]]").skip(1) {
+        let mut lines = package.lines().map(str::trim);
+        let Some(name) = lines
+            .find_map(|l| l.strip_prefix("name = "))
+            .map(|n| n.trim_matches('"'))
+        else {
+            continue;
+        };
+        let listed = lines
+            .skip_while(|l| *l != "dependencies = [")
+            .skip(1)
+            .take_while(|l| *l != "]")
+            .filter_map(|l| l.trim_matches(['"', ',']).split(' ').next());
+        dependencies.entry(name).or_default().extend(listed);
+    }
+
+    let mut violations: Vec<String> = ["ureq", "curl"]
+        .iter()
+        .filter(|name| dependencies.contains_key(**name))
+        .map(|name| name.to_string())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut pending = vec!["tandem"];
+    while let Some(name) = pending.pop() {
+        if name == "surrealdb" || !seen.insert(name) {
+            continue;
+        }
+        pending.extend(dependencies.get(name).into_iter().flatten());
+    }
+    violations.extend(
+        ["reqwest", "hyper"]
+            .iter()
+            .filter(|name| seen.contains(**name))
+            .map(|name| name.to_string()),
+    );
+    violations
+}
+
 #[test]
 fn test_no_forbidden_network_crates() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lock_path = manifest_dir.join("Cargo.lock");
-    if lock_path.exists() {
-        let content = std::fs::read_to_string(&lock_path).expect("read Cargo.lock");
-        let forbidden = ["reqwest", "ureq", "hyper", "curl"];
-        for crate_name in forbidden {
-            let pattern = format!("name = \"{}\"", crate_name);
-            assert!(
-                !content.contains(&pattern),
-                "Forbidden network crate '{}' found in Cargo.lock",
-                crate_name
-            );
-        }
-    }
+    let lock_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock");
+    let content = std::fs::read_to_string(&lock_path).expect("read Cargo.lock");
+    assert_eq!(forbidden_network_crates(&content), Vec::<String>::new());
+}
+
+#[test]
+fn test_network_crate_guard_allows_only_the_database_path() {
+    let package = |name: &str, deps: &[&str]| {
+        let deps: String = deps.iter().map(|d| format!(" \"{d}\",\n")).collect();
+        format!("[[package]]\nname = \"{name}\"\ndependencies = [\n{deps}]\n\n")
+    };
+    let lock = |tandem: &[&str], extra: &str| {
+        [
+            package("tandem", tandem),
+            package("surrealdb", &["reqwest 0.13.5"]),
+            package("reqwest", &["hyper"]),
+            package("hyper", &[]),
+            extra.to_string(),
+        ]
+        .concat()
+    };
+
+    assert!(forbidden_network_crates(&lock(&["surrealdb"], "")).is_empty());
+    assert_eq!(
+        forbidden_network_crates(&lock(&["surrealdb", "reqwest"], "")),
+        ["reqwest", "hyper"]
+    );
+    let helper = package("helper", &["hyper"]);
+    assert_eq!(
+        forbidden_network_crates(&lock(&["surrealdb", "helper"], &helper)),
+        ["hyper"]
+    );
+    let banned = package("ureq", &[]) + &package("curl", &[]);
+    assert_eq!(
+        forbidden_network_crates(&lock(&["surrealdb"], &banned)),
+        ["ureq", "curl"]
+    );
 }
 
 #[test]
