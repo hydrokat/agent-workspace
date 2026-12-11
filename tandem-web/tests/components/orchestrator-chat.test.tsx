@@ -118,4 +118,52 @@ describe("OrchestratorChat", () => {
     expect(body().queryByRole("button", { name: "Send" })).toBeNull();
     expect(body().getByRole("button", { name: "Relaunch" })).toBeTruthy();
   });
+
+  it("stops and interrupts only after a second click", async () => {
+    page.agent = info({ state: "running" });
+    mount();
+    for (const [first, second, action] of [
+      ["Interrupt", "Confirm interrupt", "interrupt"],
+      ["Stop", "Confirm stop", "stop"],
+    ]) {
+      const before = posts.length;
+      fireEvent.click(await body().findByRole("button", { name: first }));
+      expect(posts).toHaveLength(before);
+      fireEvent.click(body().getByRole("button", { name: second }));
+      await waitFor(() => expect(posts).toHaveLength(before + 1));
+      expect(posts[before].body).toEqual({ action });
+    }
+  });
+
+  it("says it is disconnected and retries on request", async () => {
+    const working = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch;
+    mount();
+    const retry = await body().findByRole("button", { name: "Retry" });
+    globalThis.fetch = working;
+    fireEvent.click(retry);
+    await body().findByText("Here is the plan.");
+    expect(body().queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("does not take focus from a message being typed", async () => {
+    mount();
+    const input = (await body().findByLabelText("Message to the Orchestrator")) as HTMLTextAreaElement;
+    setField(input, "wait, first");
+    input.focus();
+    page.agent = info({
+      state: "awaiting input",
+      pending_permission: { request_id: REQUEST, tool: "Bash", summary: "git push" },
+    });
+    postStatus = 429;
+    fireEvent.click(body().getByRole("button", { name: "Send" }));
+    await body().findByRole("alert");
+    input.focus();
+    postStatus = 200;
+    page.entries = [{ seq: 3, ts: 3, kind: "tool", detail: "Bash" }];
+    fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+    await body().findByRole("alertdialog");
+    expect(document.activeElement).toBe(input);
+  });
 });
+

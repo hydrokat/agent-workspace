@@ -19,6 +19,7 @@ interface OrchestratorChatProps {
 }
 
 const MAX_SHOWN = 500;
+const MAX_BACKOFF_MS = 30_000;
 
 const KIND_LABELS: Record<string, string> = {
   user: "You",
@@ -37,50 +38,73 @@ export function OrchestratorChat({ workspaceId, ideaId, pollMs = 2000 }: Orchest
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [confirming, setConfirming] = useState<"interrupt" | "stop" | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
   const lastSeq = useRef(0);
   const loading = useRef(false);
   const allowRef = useRef<HTMLButtonElement>(null);
   const base = `/api/workspaces/${encodeURIComponent(workspaceId)}/factory`;
 
-  const load = useCallback(async () => {
-    if (loading.current) return;
+  const load = useCallback(async (): Promise<boolean> => {
+    if (loading.current) return true;
     loading.current = true;
     try {
       const res = await fetch(
         `${base}/ideas/${encodeURIComponent(ideaId)}/orchestrator/transcript?since=${lastSeq.current}`,
         { cache: "no-store" }
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        setOffline(true);
+        return false;
+      }
       const page = (await res.json()) as TranscriptPage;
+      setOffline(false);
       setAgent(page.agent);
       if (page.entries.length > 0) {
         lastSeq.current = page.last_seq;
         setEntries((seen) => [...seen, ...page.entries].slice(-MAX_SHOWN));
       }
+      return true;
     } catch {
-      // The next poll retries.
+      setOffline(true);
+      return false;
     } finally {
       loading.current = false;
     }
   }, [base, ideaId]);
 
   useEffect(() => {
-    lastSeq.current = 0;
-    setEntries([]);
-    setAgent(null);
-    setDraft("");
-    setError(null);
-    void load();
-    if (pollMs <= 0) return;
-    const timer = setInterval(() => void load(), pollMs);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = pollMs;
+    const poll = async () => {
+      const ok = await load();
+      if (cancelled || pollMs <= 0) return;
+      delay = ok ? pollMs : Math.min(delay * 2, MAX_BACKOFF_MS);
+      timer = setTimeout(() => void poll(), delay);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [load, pollMs]);
+
+  useEffect(() => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [entries]);
 
   const pending = agent?.pending_permission ?? null;
   const pendingId = pending?.request_id;
 
   useEffect(() => {
-    if (pendingId) allowRef.current?.focus();
+    if (!pendingId) return;
+    const active = document.activeElement;
+    // Enter on the focused card approves, so never move focus out of a half-typed message.
+    if (active instanceof HTMLTextAreaElement && active.value.trim()) return;
+    allowRef.current?.focus();
   }, [pendingId]);
 
   const control = async (request: AgentControlRequest): Promise<boolean> => {
@@ -120,7 +144,16 @@ export function OrchestratorChat({ workspaceId, ideaId, pollMs = 2000 }: Orchest
     if (await control({ action: "message", message: draft })) setDraft("");
   };
 
-  if (!agent && entries.length === 0) return null;
+  const confirmThen = (action: "interrupt" | "stop") => {
+    if (confirming !== action) {
+      setConfirming(action);
+      return;
+    }
+    setConfirming(null);
+    void control({ action });
+  };
+
+  if (!agent && entries.length === 0 && !offline) return null;
   const live = isSdkSessionLive(agent);
 
   return (
@@ -129,14 +162,25 @@ export function OrchestratorChat({ workspaceId, ideaId, pollMs = 2000 }: Orchest
         <h3 className="text-sm font-semibold text-foreground">Orchestrator chat</h3>
         {agent && <Badge variant={live ? "default" : "secondary"}>{agent.state}</Badge>}
         {agent?.cost_usd != null && <span className="font-mono">${agent.cost_usd.toFixed(2)}</span>}
+        <Button type="button" variant="ghost" onClick={() => void load()} className="ml-auto min-h-11">
+          {offline ? "Retry" : "Refresh"}
+        </Button>
       </div>
 
+      {offline && (
+        <p role="status" className="text-amber-700 dark:text-amber-300">
+          Disconnected from the Orchestrator transcript. Retrying.
+        </p>
+      )}
+
       <div
+        ref={logRef}
         role="log"
         aria-live="polite"
         tabIndex={0}
         className="flex max-h-96 flex-col gap-2 overflow-y-auto rounded-md bg-muted/20 p-2"
       >
+        {entries.length === 0 && <p className="text-muted-foreground">No messages yet.</p>}
         {entries
           .filter((entry) => entry.kind !== "init")
           .map((entry) => (
@@ -199,19 +243,35 @@ export function OrchestratorChat({ workspaceId, ideaId, pollMs = 2000 }: Orchest
           <Button type="submit" disabled={busy || !draft.trim()} className="min-h-11">
             Send
           </Button>
+        </form>
+      ) : null}
+
+      {live ? (
+        <div className="flex flex-wrap gap-2">
           {agent?.state === "running" && (
             <Button
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => void control({ action: "interrupt" })}
+              onClick={() => confirmThen("interrupt")}
+              onBlur={() => setConfirming(null)}
               className="min-h-11"
             >
-              Interrupt
+              {confirming === "interrupt" ? "Confirm interrupt" : "Interrupt"}
             </Button>
           )}
-        </form>
-      ) : (
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => confirmThen("stop")}
+            onBlur={() => setConfirming(null)}
+            className="min-h-11"
+          >
+            {confirming === "stop" ? "Confirm stop" : "Stop"}
+          </Button>
+        </div>
+      ) : agent ? (
         <Button
           type="button"
           variant="outline"
@@ -221,7 +281,7 @@ export function OrchestratorChat({ workspaceId, ideaId, pollMs = 2000 }: Orchest
         >
           Relaunch
         </Button>
-      )}
+      ) : null}
     </section>
   );
 }

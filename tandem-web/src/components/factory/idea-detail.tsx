@@ -847,7 +847,9 @@ export function IdeaDetailView({
             </CardContent>
           </Card>
 
-          {workspaceId && <OrchestratorChat workspaceId={workspaceId} ideaId={idea.id} />}
+          {workspaceId && (
+            <OrchestratorChat key={idea.id} workspaceId={workspaceId} ideaId={idea.id} />
+          )}
 
           {activeRun && (
             <RunMonitor
