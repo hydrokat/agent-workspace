@@ -305,7 +305,7 @@ impl PermissionBroker {
         }
         let absolute = self.workspace.join(script);
         let absolute = absolute.to_str().filter(|p| !p.contains('\''))?;
-        Some(format!("python3 '{absolute}'{rest}"))
+        Some(format!("{} '{absolute}'{rest}", words[0]))
     }
 }
 
