@@ -22,6 +22,8 @@ const QUEUED_LINES: usize = 1024;
 const STDERR_TAIL_BYTES: usize = 4 * 1024;
 /// Shorter than the time `team::terminate_agent` waits before it kills the pane.
 const CLOSE_GRACE: Duration = Duration::from_millis(1500);
+/// Time for output already written by a CLI that has exited to be read.
+const EXIT_DRAIN: Duration = Duration::from_millis(500);
 
 enum Line {
     Text(Vec<u8>),
@@ -36,6 +38,7 @@ pub struct ClaudeSdkSession {
     stderr_reader: Option<JoinHandle<()>>,
     pending: VecDeque<AgentEvent>,
     turn_active: bool,
+    exited_at: Option<Instant>,
     ended: bool,
     interrupts: u64,
 }
@@ -56,6 +59,7 @@ impl ClaudeSdkSession {
             stderr_reader: None,
             pending: VecDeque::new(),
             turn_active: false,
+            exited_at: None,
             ended: false,
             interrupts: 0,
         }
@@ -74,10 +78,14 @@ impl ClaudeSdkSession {
             .map_err(|e| SdkError::Transport(e.to_string()))
     }
 
-    fn has_exited(&mut self) -> bool {
-        self.child
+    /// A child of the CLI can keep its output open after the CLI has died, so an exit has
+    /// to be looked for rather than inferred from the end of output.
+    fn exit_has_drained(&mut self) -> bool {
+        let exited = self
+            .child
             .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+        exited && self.exited_at.get_or_insert_with(Instant::now).elapsed() >= EXIT_DRAIN
     }
 
     /// Ends the stream, reporting a failed exit first.
@@ -306,8 +314,7 @@ impl AgentSession for ClaudeSdkSession {
                     "claude sent a message over the size limit; skipped".to_string(),
                 )));
             }
-            // A child of the CLI can keep its output open after the CLI has died.
-            Err(RecvTimeoutError::Timeout) if self.has_exited() => return self.end(),
+            Err(RecvTimeoutError::Timeout) if self.exit_has_drained() => return self.end(),
             Err(RecvTimeoutError::Timeout) => return Ok(None),
             Err(RecvTimeoutError::Disconnected) => return self.end(),
         };
