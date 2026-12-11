@@ -76,6 +76,7 @@ describe("agent control and transcript routes", () => {
       [target, { action: "rm" }],
       [target, { action: "permission", requestId: "not-a-uuid", decision: "allow" }],
       [target, { action: "permission", requestId: "11111111-2222-4333-8444-555555555555", decision: "yes" }],
+      ["r-4h8k2m1x.develop.1", { action: "relaunch" }],
       ["r-4h8k2m1x.develop.1", { action: "permission", requestId: "11111111-2222-4333-8444-555555555555", decision: "allow" }],
     ];
     for (const [agentId, body] of cases) {

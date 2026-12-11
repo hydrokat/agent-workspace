@@ -43,6 +43,22 @@ describe("web agent control", () => {
     expect(calls[1].args).toContain("--decision");
   });
 
+  it("removes the message file when the command fails", async () => {
+    let file = "";
+    const exec = (async (_bin: string, args: string[]) => {
+      file = args[args.indexOf("--file") + 1];
+      throw Object.assign(new Error("boom"), { code: 1, stderr: "" });
+    }) as never;
+    const send = new CliTandemGateway("/bin/tandem", exec).factoryAgentControl(
+      "/tmp",
+      `orchestrator:${IDEA}`,
+      { action: "message", message: "hello" }
+    );
+    await expect(send).rejects.toThrow();
+    expect(file).not.toBe("");
+    expect(existsSync(file)).toBe(false);
+  });
+
   it("lists Orchestrator chats beside worker agents", () => {
     const row = { idea_id: IDEA, run_id: "", job_id: `orchestrator:${IDEA}` };
     expect(isListableGlobalAgent(row)).toBe(true);

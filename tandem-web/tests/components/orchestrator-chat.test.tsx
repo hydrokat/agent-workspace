@@ -64,6 +64,14 @@ describe("OrchestratorChat", () => {
     expect(log.textContent).toContain("Here is the plan.");
   });
 
+  it("shows markup from the transcript as text", async () => {
+    page.entries = [{ seq: 1, ts: 1, kind: "assistant", detail: '<img src=x onerror="alert(1)">' }];
+    mount();
+    const log = await body().findByRole("log");
+    expect(log.textContent).toContain("<img src=x");
+    expect(log.querySelector("img")).toBeNull();
+  });
+
   it("renders nothing for an idea without a chat session", async () => {
     page = { idea_id: IDEA, entries: [], last_seq: 0, agent: null };
     const { container } = mount();

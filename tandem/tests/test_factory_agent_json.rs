@@ -289,3 +289,48 @@ fn key_status_says_where_the_key_is_without_ever_printing_it() {
     assert_eq!(status["source"], "env ANTHROPIC_API_KEY");
     assert_eq!(status["env_name"], "ANTHROPIC_API_KEY");
 }
+
+#[test]
+fn control_refuses_a_wrong_token_unsafe_files_and_bad_targets() {
+    let w = World::new();
+    w.running_chat();
+    let target = format!("orchestrator:{}", w.idea);
+    let good = w.message_file("hello");
+    let link = w.ws.join("link.txt");
+    std::os::unix::fs::symlink(&good, &link).unwrap();
+    let huge = w.ws.join("huge.txt");
+    fs::write(&huge, "x".repeat(64 * 1024 + 1)).unwrap();
+    let blank = w.ws.join("blank.txt");
+    fs::write(&blank, "  \n").unwrap();
+
+    let send = |target: &str, file: &str, env: &[(&str, &str)]| {
+        w.web(
+            &[
+                "factory",
+                "agent",
+                "control",
+                target,
+                "message",
+                "--file",
+                file,
+                "--actor",
+                "web:alice",
+                "--json",
+            ],
+            env,
+        )
+    };
+    let refused = [
+        send(&target, &good, &[("TANDEM_AUTH_TOKEN", "guess")]),
+        send(&target, link.to_str().unwrap(), &[]),
+        send(&target, huge.to_str().unwrap(), &[]),
+        send(&target, blank.to_str().unwrap(), &[]),
+        send("orchestrator:../../etc", &good, &[]),
+        send("../escape.develop.1", &good, &[]),
+    ];
+    for (case, out) in refused.iter().enumerate() {
+        assert!(!out.status.success(), "case {case} was accepted");
+    }
+    assert!(control::drain(&w.chat_dir()).is_empty());
+    assert!(send(&target, &good, &[]).status.success());
+}
