@@ -396,6 +396,14 @@ async fn repo_redacts_secret_shaped_strings() {
         assert!(!dump.contains("hunter2hunter2"), "{}: {dump}", table.name());
     }
     assert!(repo.kb_lookup(secret, "fp").await.unwrap().is_some());
+
+    let digest = "0123456789abcdef".repeat(4);
+    let mut note = message("m-2", 1, 2.0);
+    note.payload = json!({"head_sha": digest, "sha_note": secret});
+    repo.send_message(note).await.unwrap();
+    let stored: AgentMessageRecord = repo.get("m-2").await.unwrap().unwrap();
+    assert_eq!(stored.payload["head_sha"], digest.as_str());
+    assert_ne!(stored.payload["sha_note"], secret);
 }
 
 #[tokio::test]

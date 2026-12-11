@@ -43,11 +43,24 @@ fn scrub_option(text: &mut Option<String>, context: &RedactContext) {
     }
 }
 
+/// A git or SHA-256 digest under a key that says so, which the redactor would
+/// otherwise take for a high-entropy secret.
+fn is_digest(key: &str, value: &Value) -> bool {
+    let named = ["sha", "hash", "commit"].iter().any(|n| key.contains(n));
+    named
+        && value.as_str().is_some_and(|text| {
+            matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
 pub(crate) fn scrub_json(value: &mut Value, context: &RedactContext) {
     match value {
         Value::String(text) => scrub_text(text, context),
         Value::Array(items) => items.iter_mut().for_each(|v| scrub_json(v, context)),
-        Value::Object(map) => map.values_mut().for_each(|v| scrub_json(v, context)),
+        Value::Object(map) => map
+            .iter_mut()
+            .filter(|(key, v)| !is_digest(key, v))
+            .for_each(|(_, v)| scrub_json(v, context)),
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }

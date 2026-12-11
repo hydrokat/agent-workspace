@@ -88,6 +88,12 @@ impl<D: FoundryDb> Repo<D> {
         (self.clock)()
     }
 
+    /// The record as `put` would store it.
+    pub(crate) fn scrubbed<R: Record>(&self, mut record: R) -> R {
+        record.scrub(&self.redaction);
+        record
+    }
+
     pub async fn put<R: Record>(&self, mut record: R) -> Result<(), FoundryDbError> {
         record.validate()?;
         record.scrub(&self.redaction);

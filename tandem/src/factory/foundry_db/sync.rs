@@ -1,0 +1,921 @@
+//! Keeps spec and sprint Markdown, the canonical source, in step with the database.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use tokio::sync::Mutex;
+
+use super::markdown::{
+    Line, bold_field, checkbox, code_spans, is_task_code, list_items, parse_status, paths_in, scan,
+    set_plan_status, set_sprint_progress, set_task_status, task_refs, tick,
+};
+use super::models::*;
+use super::repo::{Repo, sha256_hex};
+use super::{FoundryDb, FoundryDbError};
+
+pub const MAX_MARKDOWN_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_TASKS_PER_SPRINT: usize = 500;
+const MAX_CONTEXT_FILES: usize = 5000;
+/// Directories no task may claim: version control and the records that say what
+/// agents are allowed to do.
+const PROTECTED_DIRS: [&str; 3] = [".git", ".factory", ".agent-workspace"];
+
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error(transparent)]
+    Db(#[from] FoundryDbError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("refusing to follow symlink at {0}")]
+    Symlink(String),
+    #[error("{0} is larger than {MAX_MARKDOWN_BYTES} bytes")]
+    TooLarge(String),
+    #[error("{0} has more than {MAX_TASKS_PER_SPRINT} tasks")]
+    TooManyTasks(String),
+    #[error("{task}: owned path {path:?} is not a safe repository-relative path")]
+    UnsafePath { task: String, path: String },
+    #[error("tasks depend on each other in a cycle: {}", .0.join(", "))]
+    Cycle(Vec<String>),
+    #[error("{task} depends on {dependency}, which does not exist")]
+    DanglingDependency { task: String, dependency: String },
+    #[error("{0} changed on disk since the last sync; sync before writing to it")]
+    Stale(String),
+    #[error("no such item: {0}")]
+    NoSuchItem(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    pub old_hash: Option<String>,
+    pub new_hash: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SyncDiff {
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    pub removed: Vec<String>,
+    /// Tasks whose file is gone but which are running or merged, so are kept.
+    pub orphaned: Vec<String>,
+    pub files: Vec<FileChange>,
+}
+
+impl SyncDiff {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SyncReport {
+    pub diff: SyncDiff,
+    /// Files that failed validation, with the reason. Their records are left as they were.
+    pub rejected: Vec<(String, SyncError)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Objectives,
+    Testing,
+    Security,
+    CodeQuality,
+}
+
+impl Section {
+    fn heading_prefix(self) -> &'static str {
+        match self {
+            Section::Objectives => "objectives",
+            Section::Testing => "testing",
+            Section::Security => "security",
+            Section::CodeQuality => "code quality",
+        }
+    }
+}
+
+/// Checklist ticks and a status change for one task of a directory-layout spec.
+#[derive(Debug, Clone)]
+pub struct WriteBack {
+    pub spec: String,
+    pub task: String,
+    /// `(section, checkbox number from 0)`.
+    pub ticks: Vec<(Section, usize)>,
+    pub status: Option<TaskStatus>,
+}
+
+struct ParsedTask {
+    code: String,
+    title: String,
+    file_path: String,
+    hash: String,
+    owned_paths: Vec<String>,
+    depends_on: Vec<String>,
+    verify_cmd: Option<String>,
+    status: TaskStatus,
+    done: u32,
+    total: u32,
+}
+
+struct ParsedSpec {
+    id: String,
+    file_path: String,
+    hash: String,
+    is_hotfix: bool,
+    tasks: Vec<ParsedTask>,
+}
+
+struct ParsedSprint {
+    id: String,
+    file_path: String,
+    hash: String,
+    status: String,
+    specs: Vec<String>,
+}
+
+fn percent(done: u32, total: u32) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    f64::from(done) * 100.0 / f64::from(total)
+}
+
+fn read_markdown(path: &Path, rel: &str) -> Result<String, SyncError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_symlink() {
+        return Err(SyncError::Symlink(rel.to_string()));
+    }
+    let mut text = String::new();
+    File::open(path)?
+        .take(MAX_MARKDOWN_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_MARKDOWN_BYTES {
+        return Err(SyncError::TooLarge(rel.to_string()));
+    }
+    Ok(text)
+}
+
+/// Replaces a file in one step and keeps its permissions.
+fn replace_file(path: &Path, text: &str) -> Result<(), SyncError> {
+    let permissions = fs::symlink_metadata(path)?.permissions();
+    let temp = path.with_file_name(format!(".sync-{}.tmp", uuid::Uuid::new_v4()));
+    let written = (|| {
+        let mut file = File::options().write(true).create_new(true).open(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(permissions)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    Ok(written?)
+}
+
+/// Directory entries in name order. A missing directory is empty; a symlinked one
+/// is refused.
+fn entries(dir: &Path) -> Result<Vec<(String, PathBuf)>, SyncError> {
+    match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.is_symlink() => {
+            return Err(SyncError::Symlink(dir.display().to_string()));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string() {
+            found.push((name, entry.path()));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn is_numbered_dir(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|rest| {
+        rest.len() > 4
+            && rest.bytes().take(3).all(|b| b.is_ascii_digit())
+            && rest.as_bytes()[3] == b'-'
+    })
+}
+
+fn is_flat_spec(name: &str) -> bool {
+    name.ends_with(".md") && is_numbered_dir(name, "")
+}
+
+/// Normalizes a task's owned path, or `None` when it could reach outside the
+/// repository or into a protected directory.
+fn owned_path(root: &Path, raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    let unsafe_text = raw.starts_with(['/', '~'])
+        || raw.contains(['\\', ':'])
+        || raw.chars().any(char::is_control)
+        || ["%2e", "%2f", "%5c"]
+            .iter()
+            .any(|code| lower.contains(code));
+    if unsafe_text {
+        return None;
+    }
+    let parts: Vec<&str> = raw
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let protected = |part: &str| PROTECTED_DIRS.iter().any(|d| part.eq_ignore_ascii_case(d));
+    if parts.is_empty() || parts.iter().any(|p| *p == ".." || protected(p)) {
+        return None;
+    }
+    let canonical_root = root.canonicalize().ok()?;
+    let mut current = root.to_path_buf();
+    for part in &parts {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let target = current.canonicalize().ok()?;
+                let inside = target.strip_prefix(&canonical_root).ok()?;
+                if inside
+                    .components()
+                    .any(|c| protected(&c.as_os_str().to_string_lossy()))
+                {
+                    return None;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn checklist_counts<'a>(lines: impl Iterator<Item = &'a Line<'a>>) -> (u32, u32) {
+    lines
+        .filter_map(|l| checkbox(l.text))
+        .fold((0, 0), |(done, total), (checked, _)| {
+            (done + u32::from(checked), total + 1)
+        })
+}
+
+/// Rejects dangling dependencies and cycles.
+fn check_dag(tasks: &[ParsedTask]) -> Result<(), SyncError> {
+    let mut remaining: BTreeMap<&str, BTreeSet<&str>> = tasks
+        .iter()
+        .map(|t| {
+            (
+                t.code.as_str(),
+                t.depends_on.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    for task in tasks {
+        if let Some(missing) = task
+            .depends_on
+            .iter()
+            .find(|d| !remaining.contains_key(d.as_str()))
+        {
+            return Err(SyncError::DanglingDependency {
+                task: task.code.clone(),
+                dependency: missing.clone(),
+            });
+        }
+    }
+    loop {
+        let ready: Vec<&str> = remaining
+            .iter()
+            .filter(|(_, deps)| deps.is_empty())
+            .map(|(code, _)| *code)
+            .collect();
+        if ready.is_empty() {
+            break;
+        }
+        for code in &ready {
+            remaining.remove(code);
+        }
+        for deps in remaining.values_mut() {
+            deps.retain(|d| !ready.contains(d));
+        }
+    }
+    if remaining.is_empty() {
+        return Ok(());
+    }
+    Err(SyncError::Cycle(
+        remaining.keys().map(|c| c.to_string()).collect(),
+    ))
+}
+
+pub struct MarkdownSync<D: FoundryDb> {
+    repo: Repo<D>,
+    workspace: PathBuf,
+    code_root: PathBuf,
+    context_roots: Vec<PathBuf>,
+    serial: Mutex<()>,
+}
+
+impl<D: FoundryDb> MarkdownSync<D> {
+    pub fn new(repo: Repo<D>, workspace: impl Into<PathBuf>) -> Self {
+        let workspace = workspace.into();
+        Self {
+            repo,
+            code_root: workspace.clone(),
+            workspace,
+            context_roots: vec!["docs".into(), "knowledgebase".into()],
+            serial: Mutex::new(()),
+        }
+    }
+
+    /// The directory that tasks' owned paths are relative to, when it is not the workspace.
+    pub fn with_code_root(mut self, code_root: impl Into<PathBuf>) -> Self {
+        self.code_root = code_root.into();
+        self
+    }
+
+    /// Read-only context directories, relative to the workspace.
+    pub fn with_context_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.context_roots = roots;
+        self
+    }
+
+    /// A hash over every Markdown file in the context roots.
+    pub fn context_fingerprint(&self) -> Result<String, SyncError> {
+        let mut pending: Vec<PathBuf> = self
+            .context_roots
+            .iter()
+            .map(|r| self.workspace.join(r))
+            .filter(|r| !r.is_symlink())
+            .collect();
+        let mut hashes = BTreeMap::new();
+        while let Some(dir) = pending.pop() {
+            for (name, path) in entries(&dir)? {
+                if path.is_symlink() {
+                    continue;
+                }
+                if path.is_dir() {
+                    pending.push(path);
+                } else if name.ends_with(".md") && hashes.len() < MAX_CONTEXT_FILES {
+                    let rel = self.relative(&path);
+                    match read_markdown(&path, &rel) {
+                        Ok(text) => hashes.insert(rel, sha256_hex(text.as_bytes())),
+                        Err(SyncError::TooLarge(_)) => hashes.insert(rel, "oversized".into()),
+                        Err(e) => return Err(e),
+                    };
+                }
+            }
+        }
+        let listing: String = hashes
+            .into_iter()
+            .map(|(path, hash)| format!("{path}\0{hash}\n"))
+            .collect();
+        Ok(sha256_hex(listing.as_bytes()))
+    }
+
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.workspace)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    fn owned_paths(&self, task: &str, raw: Vec<String>) -> Result<Vec<String>, SyncError> {
+        raw.into_iter()
+            .map(|path| {
+                owned_path(&self.code_root, &path).ok_or_else(|| SyncError::UnsafePath {
+                    task: task.to_string(),
+                    path,
+                })
+            })
+            .collect()
+    }
+
+    fn parse_task_file(&self, code: &str, path: &Path) -> Result<ParsedTask, SyncError> {
+        let rel = self.relative(path);
+        let text = read_markdown(path, &rel)?;
+        let lines = scan(&text);
+        let title = lines
+            .iter()
+            .find_map(|l| l.text.strip_prefix("# "))
+            .map(|t| t.strip_prefix(&format!("{code}:")).unwrap_or(t).trim())
+            .unwrap_or(code)
+            .to_string();
+        let (done, total) =
+            checklist_counts(lines.iter().filter(|l| l.section.starts_with("objectives")));
+        let status = lines
+            .iter()
+            .filter(|l| l.section.starts_with("status"))
+            .find_map(|l| checkbox(l.text))
+            .map(|(checked, label)| {
+                parse_status(label).unwrap_or(if checked {
+                    TaskStatus::Done
+                } else {
+                    TaskStatus::Pending
+                })
+            })
+            .unwrap_or(TaskStatus::Pending);
+        let verify_cmd = lines
+            .iter()
+            .filter(|l| l.section.starts_with("verify"))
+            .flat_map(|l| code_spans(l.text))
+            .next()
+            .map(str::to_string);
+        let raw_paths = list_items(&lines, "affected paths")
+            .iter()
+            .flat_map(|item| paths_in(item))
+            .collect();
+        let depends_on = list_items(&lines, "depends on")
+            .iter()
+            .flat_map(|item| task_refs(item))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(ParsedTask {
+            owned_paths: self.owned_paths(code, raw_paths)?,
+            code: code.to_string(),
+            title,
+            file_path: rel,
+            hash: sha256_hex(text.as_bytes()),
+            depends_on,
+            verify_cmd,
+            status,
+            done,
+            total,
+        })
+    }
+
+    fn parse_spec_dir(&self, id: &str, dir: &Path) -> Result<ParsedSpec, SyncError> {
+        let plan = dir.join("impl.md");
+        let rel = self.relative(&plan);
+        let text = read_markdown(&plan, &rel)?;
+        let mut tasks = Vec::new();
+        for (name, path) in entries(dir)? {
+            let Some(code) = name.strip_suffix(".md").filter(|c| is_task_code(c)) else {
+                continue;
+            };
+            if tasks.len() == MAX_TASKS_PER_SPRINT {
+                return Err(SyncError::TooManyTasks(rel));
+            }
+            tasks.push(self.parse_task_file(code, &path)?);
+        }
+        check_dag(&tasks)?;
+        Ok(ParsedSpec {
+            id: id.to_string(),
+            is_hotfix: id.contains("hotfix"),
+            hash: sha256_hex(text.as_bytes()),
+            file_path: rel,
+            tasks,
+        })
+    }
+
+    /// A single file with one `### t-###: Title` block per task.
+    fn parse_flat_spec(&self, id: &str, path: &Path) -> Result<ParsedSpec, SyncError> {
+        let rel = self.relative(path);
+        let text = read_markdown(path, &rel)?;
+        let mut blocks: Vec<(String, String, Vec<Line<'_>>)> = Vec::new();
+        let mut open = false;
+        for line in scan(&text) {
+            if let Some(heading) = line.text.strip_prefix("### ") {
+                let (code, title) = heading.split_once(':').unwrap_or((heading, ""));
+                open = is_task_code(code.trim());
+                if open {
+                    if blocks.len() == MAX_TASKS_PER_SPRINT {
+                        return Err(SyncError::TooManyTasks(rel));
+                    }
+                    blocks.push((code.trim().into(), title.trim().into(), Vec::new()));
+                }
+            } else if line.text.starts_with("## ") {
+                open = false;
+            } else if open && let Some(block) = blocks.last_mut() {
+                block.2.push(line);
+            }
+        }
+        let mut tasks = Vec::new();
+        for (code, title, lines) in blocks {
+            let field = |name| lines.iter().find_map(|l| bold_field(l.text, name));
+            let raw_paths = field("Owned Paths").map(paths_in).unwrap_or_default();
+            let (done, total) = checklist_counts(lines.iter());
+            let body: Vec<&str> = lines.iter().map(|l| l.text).collect();
+            tasks.push(ParsedTask {
+                owned_paths: self.owned_paths(&code, raw_paths)?,
+                depends_on: field("Depends On").map(task_refs).unwrap_or_default(),
+                verify_cmd: field("Verify")
+                    .and_then(|v| code_spans(v).first().map(|s| s.to_string())),
+                status: field("Status")
+                    .and_then(parse_status)
+                    .unwrap_or(TaskStatus::Pending),
+                hash: sha256_hex(format!("{title}\n{}", body.join("\n")).as_bytes()),
+                file_path: rel.clone(),
+                code,
+                title,
+                done,
+                total,
+            });
+        }
+        let unique: BTreeSet<&str> = tasks.iter().map(|t| t.code.as_str()).collect();
+        if unique.len() != tasks.len() {
+            return Err(SyncError::NoSuchItem(format!("{rel} repeats a task code")));
+        }
+        check_dag(&tasks)?;
+        Ok(ParsedSpec {
+            id: id.to_string(),
+            is_hotfix: id.contains("hotfix"),
+            hash: sha256_hex(text.as_bytes()),
+            file_path: rel,
+            tasks,
+        })
+    }
+
+    fn parse_specs(&self, report: &mut SyncReport) -> Result<Vec<ParsedSpec>, SyncError> {
+        let mut specs = Vec::new();
+        for (name, path) in entries(&self.workspace.join("specs"))? {
+            let parsed = if is_numbered_dir(&name, "p-") && path.join("impl.md").exists() {
+                self.parse_spec_dir(&name, &path)
+            } else if is_flat_spec(&name) {
+                self.parse_flat_spec(name.trim_end_matches(".md"), &path)
+            } else {
+                continue;
+            };
+            match parsed {
+                Ok(spec) => specs.push(spec),
+                Err(error) => report.rejected.push((self.relative(&path), error)),
+            }
+        }
+        Ok(specs)
+    }
+
+    fn parse_sprint(&self, id: &str, path: &Path) -> Result<ParsedSprint, SyncError> {
+        let rel = self.relative(path);
+        let text = read_markdown(path, &rel)?;
+        let lines = scan(&text);
+        let status = lines
+            .iter()
+            .find_map(|l| bold_field(l.text, "Status"))
+            .unwrap_or("planned")
+            .to_ascii_lowercase();
+        // A sprint commits a spec by naming it first in a table row or list item.
+        let specs = lines
+            .iter()
+            .filter_map(|l| {
+                l.text
+                    .strip_prefix("| ")
+                    .or_else(|| l.text.strip_prefix("- "))
+            })
+            .filter_map(|rest| rest.split([' ', '|']).next())
+            .map(|word| word.trim_matches(['`', '[', ']']).to_string())
+            .filter(|word| is_numbered_dir(word, "p-") || is_numbered_dir(word, ""))
+            .collect();
+        Ok(ParsedSprint {
+            id: id.to_string(),
+            hash: sha256_hex(text.as_bytes()),
+            file_path: rel,
+            status,
+            specs,
+        })
+    }
+
+    fn parse_sprints(&self, report: &mut SyncReport) -> Result<Vec<ParsedSprint>, SyncError> {
+        let mut sprints = Vec::new();
+        for (name, path) in entries(&self.workspace.join("sprints"))? {
+            let (id, file) = if is_numbered_dir(&name, "s-") && path.join("sprint.md").exists() {
+                (name.as_str(), path.join("sprint.md"))
+            } else if let Some(stem) = name.strip_suffix(".md")
+                && stem.starts_with("sprint-")
+            {
+                (stem, path.clone())
+            } else {
+                continue;
+            };
+            match self.parse_sprint(id, &file) {
+                Ok(sprint) => sprints.push(sprint),
+                Err(error) => report.rejected.push((self.relative(&file), error)),
+            }
+        }
+        Ok(sprints)
+    }
+
+    /// Records a hand edit of a file the database already knows.
+    async fn note_file(
+        &self,
+        diff: &mut SyncDiff,
+        path: &str,
+        old: Option<&str>,
+        new: &str,
+    ) -> Result<(), SyncError> {
+        if old == Some(new) {
+            return Ok(());
+        }
+        diff.files.push(FileChange {
+            path: path.to_string(),
+            old_hash: old.map(str::to_string),
+            new_hash: Some(new.to_string()),
+        });
+        if let Some(old) = old {
+            let actor = Actor {
+                kind: ActorKind::System,
+                id: "markdown-sync".to_string(),
+            };
+            let details = json!({ "old_sha256": old, "new_sha256": new });
+            self.repo
+                .audit(actor, "markdown_edit", path, details)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_spec(
+        &self,
+        spec: &ParsedSpec,
+        sprint: Option<&str>,
+        diff: &mut SyncDiff,
+    ) -> Result<(), SyncError> {
+        let mut existing: BTreeMap<String, TaskRecord> = self
+            .repo
+            .list::<TaskRecord>()
+            .await?
+            .into_iter()
+            .filter(|t| t.spec.as_deref() == Some(spec.id.as_str()))
+            .map(|t| (t.id.clone(), t))
+            .collect();
+        for task in &spec.tasks {
+            let id = format!("{}/{}", spec.id, task.code);
+            let old = existing.remove(&id);
+            let running = old.as_ref().map(|o| o.status).filter(|status| {
+                matches!(status, TaskStatus::InProgress | TaskStatus::Merged)
+                    || (*status == TaskStatus::Failed && task.status == TaskStatus::Blocked)
+            });
+            let new = self.repo.scrubbed(TaskRecord {
+                id: id.clone(),
+                spec: Some(spec.id.clone()),
+                sprint: sprint
+                    .map(str::to_string)
+                    .or_else(|| old.as_ref().and_then(|o| o.sprint.clone())),
+                code: task.code.clone(),
+                title: task.title.clone(),
+                file_path: Some(task.file_path.clone()),
+                content_hash: Some(task.hash.clone()),
+                owned_paths: task.owned_paths.clone(),
+                depends_on: task.depends_on.clone(),
+                verify_cmd: task.verify_cmd.clone(),
+                status: running.unwrap_or(task.status),
+                objectives_done: task.done,
+                objectives_total: task.total,
+                progress_pct: percent(task.done, task.total),
+                worktree_path: old.as_ref().and_then(|o| o.worktree_path.clone()),
+                branch_name: old.as_ref().and_then(|o| o.branch_name.clone()),
+                retry_count: old.as_ref().map_or(0, |o| o.retry_count),
+                review_rounds: old.as_ref().map_or(0, |o| o.review_rounds),
+            });
+            let old_hash = old.as_ref().and_then(|o| o.content_hash.as_deref());
+            self.note_file(diff, &task.file_path, old_hash, &task.hash)
+                .await?;
+            if old.as_ref() != Some(&new) {
+                self.repo.put(new).await?;
+                if old.is_some() {
+                    diff.updated.push(id);
+                } else {
+                    diff.added.push(id);
+                }
+            }
+        }
+        for (id, task) in existing {
+            if matches!(task.status, TaskStatus::InProgress | TaskStatus::Merged) {
+                diff.orphaned.push(id);
+            } else {
+                self.repo.delete::<TaskRecord>(&id).await?;
+                diff.removed.push(id);
+            }
+        }
+
+        let old = self.repo.get::<SpecRecord>(&spec.id).await?;
+        self.note_file(
+            diff,
+            &spec.file_path,
+            old.as_ref().map(|o| o.content_hash.as_str()),
+            &spec.hash,
+        )
+        .await?;
+        let (status, progress_pct) = self.spec_summary(&spec.id).await?;
+        let new = SpecRecord {
+            id: spec.id.clone(),
+            file_path: spec.file_path.clone(),
+            content_hash: spec.hash.clone(),
+            status,
+            progress_pct,
+            is_hotfix: spec.is_hotfix || old.as_ref().is_some_and(|o| o.is_hotfix),
+            staging_url: old.as_ref().and_then(|o| o.staging_url.clone()),
+            synced_at: old.as_ref().map_or(0.0, |o| o.synced_at),
+        };
+        if old.as_ref() != Some(&new) {
+            let synced_at = self.repo.now();
+            self.repo.put(SpecRecord { synced_at, ..new }).await?;
+        }
+        Ok(())
+    }
+
+    async fn spec_summary(&self, spec: &str) -> Result<(String, f64), SyncError> {
+        let tasks: Vec<TaskRecord> = self
+            .repo
+            .list::<TaskRecord>()
+            .await?
+            .into_iter()
+            .filter(|t| t.spec.as_deref() == Some(spec))
+            .collect();
+        let finished = |t: &TaskRecord| matches!(t.status, TaskStatus::Done | TaskStatus::Merged);
+        let status = if !tasks.is_empty() && tasks.iter().all(finished) {
+            "done"
+        } else if tasks.iter().any(|t| t.status == TaskStatus::InProgress) {
+            "in_progress"
+        } else {
+            "pending"
+        };
+        let done = tasks.iter().map(|t| t.objectives_done).sum();
+        let total = tasks.iter().map(|t| t.objectives_total).sum();
+        Ok((status.to_string(), percent(done, total)))
+    }
+
+    async fn sprint_progress(&self, specs: &[String]) -> Result<(usize, f64), SyncError> {
+        let tasks: Vec<TaskRecord> = self
+            .repo
+            .list::<TaskRecord>()
+            .await?
+            .into_iter()
+            .filter(|t| t.spec.as_ref().is_some_and(|s| specs.contains(s)))
+            .collect();
+        let done = tasks.iter().map(|t| t.objectives_done).sum();
+        let total = tasks.iter().map(|t| t.objectives_total).sum();
+        Ok((tasks.len(), percent(done, total)))
+    }
+
+    async fn apply_sprint(
+        &self,
+        sprint: &ParsedSprint,
+        diff: &mut SyncDiff,
+    ) -> Result<(), SyncError> {
+        let (count, progress_pct) = self.sprint_progress(&sprint.specs).await?;
+        if count > MAX_TASKS_PER_SPRINT {
+            return Err(SyncError::TooManyTasks(sprint.file_path.clone()));
+        }
+        let old = self.repo.get::<SprintRecord>(&sprint.id).await?;
+        self.note_file(
+            diff,
+            &sprint.file_path,
+            old.as_ref().map(|o| o.content_hash.as_str()),
+            &sprint.hash,
+        )
+        .await?;
+        let new = SprintRecord {
+            id: sprint.id.clone(),
+            file_path: sprint.file_path.clone(),
+            content_hash: sprint.hash.clone(),
+            status: sprint.status.clone(),
+            progress_pct,
+            is_hotfix: sprint.id.contains("hotfix") || old.as_ref().is_some_and(|o| o.is_hotfix),
+            staging_url: old.as_ref().and_then(|o| o.staging_url.clone()),
+            synced_at: old.as_ref().map_or(0.0, |o| o.synced_at),
+        };
+        if old.as_ref() != Some(&new) {
+            let synced_at = self.repo.now();
+            self.repo.put(SprintRecord { synced_at, ..new }).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads every spec and sprint, and updates the records of those that are valid.
+    pub async fn sync_all(&self) -> Result<SyncReport, SyncError> {
+        let _serial = self.serial.lock().await;
+        let mut report = SyncReport::default();
+        let specs = self.parse_specs(&mut report)?;
+        let mut sprints = self.parse_sprints(&mut report)?;
+        // Open sprints come last, so they win a spec that a closed sprint also lists.
+        sprints.sort_by_key(|s| (s.status != "closed", s.id.clone()));
+        let membership: BTreeMap<&str, &str> = sprints
+            .iter()
+            .flat_map(|sprint| {
+                sprint
+                    .specs
+                    .iter()
+                    .map(|spec| (spec.as_str(), sprint.id.as_str()))
+            })
+            .collect();
+        for spec in &specs {
+            let sprint = membership.get(spec.id.as_str()).copied();
+            self.apply_spec(spec, sprint, &mut report.diff).await?;
+        }
+        for sprint in &sprints {
+            match self.apply_sprint(sprint, &mut report.diff).await {
+                Err(error @ SyncError::TooManyTasks(_)) => {
+                    report.rejected.push((sprint.file_path.clone(), error));
+                }
+                other => other?,
+            }
+        }
+        Ok(report)
+    }
+
+    /// Writes a task's progress to its Markdown, the plan and the sprint, and records
+    /// the new hashes so the change is not later mistaken for a hand edit.
+    pub async fn write_back_checklist_and_status(
+        &self,
+        change: WriteBack,
+    ) -> Result<(), SyncError> {
+        let _serial = self.serial.lock().await;
+        let id = format!("{}/{}", change.spec, change.task);
+        if !is_numbered_dir(&change.spec, "p-")
+            || change.spec.contains(['/', '\\'])
+            || !is_task_code(&change.task)
+        {
+            return Err(SyncError::NoSuchItem(id));
+        }
+        let mut record = self
+            .repo
+            .get::<TaskRecord>(&id)
+            .await?
+            .ok_or_else(|| SyncError::NoSuchItem(id.clone()))?;
+
+        let specs = self.workspace.join("specs");
+        let dir = specs.join(&change.spec);
+        for path in [&specs, &dir] {
+            if path.is_symlink() {
+                return Err(SyncError::Symlink(self.relative(path)));
+            }
+        }
+        let path = dir.join(format!("{}.md", change.task));
+        let rel = self.relative(&path);
+        let mut text = read_markdown(&path, &rel)?;
+        if record.content_hash != Some(sha256_hex(text.as_bytes())) {
+            return Err(SyncError::Stale(rel));
+        }
+        for (section, ordinal) in &change.ticks {
+            text = tick(&text, section.heading_prefix(), *ordinal).ok_or_else(|| {
+                SyncError::NoSuchItem(format!("{rel} {section:?} checkbox {ordinal}"))
+            })?;
+        }
+        if let Some(status) = change.status {
+            text = set_task_status(&text, status);
+            record.status = status;
+        }
+        replace_file(&path, &text)?;
+
+        let (done, total) = checklist_counts(
+            scan(&text)
+                .iter()
+                .filter(|l| l.section.starts_with("objectives")),
+        );
+        record.content_hash = Some(sha256_hex(text.as_bytes()));
+        record.objectives_done = done;
+        record.objectives_total = total;
+        record.progress_pct = percent(done, total);
+        let sprint = record.sprint.clone();
+        self.repo.put(record).await?;
+
+        self.write_back_plan(&change, &dir.join("impl.md")).await?;
+        if let Some(sprint) = sprint {
+            self.write_back_sprint(&sprint).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_back_plan(&self, change: &WriteBack, path: &Path) -> Result<(), SyncError> {
+        let Some(mut spec) = self.repo.get::<SpecRecord>(&change.spec).await? else {
+            return Ok(());
+        };
+        if let Some(status) = change.status {
+            let text = read_markdown(path, &self.relative(path))?;
+            // A pending hand edit keeps the old hash, so the next sync still reports it.
+            let synced = spec.content_hash == sha256_hex(text.as_bytes());
+            let updated = set_plan_status(&text, &change.task, status);
+            if updated != text {
+                replace_file(path, &updated)?;
+                if synced {
+                    spec.content_hash = sha256_hex(updated.as_bytes());
+                }
+            }
+        }
+        (spec.status, spec.progress_pct) = self.spec_summary(&change.spec).await?;
+        spec.synced_at = self.repo.now();
+        Ok(self.repo.put(spec).await?)
+    }
+
+    async fn write_back_sprint(&self, id: &str) -> Result<(), SyncError> {
+        let Some(mut sprint) = self.repo.get::<SprintRecord>(id).await? else {
+            return Ok(());
+        };
+        let path = self.workspace.join(&sprint.file_path);
+        if path.parent().is_some_and(Path::is_symlink) {
+            return Err(SyncError::Symlink(sprint.file_path));
+        }
+        let text = read_markdown(&path, &sprint.file_path)?;
+        let synced = sprint.content_hash == sha256_hex(text.as_bytes());
+        let specs = self.parse_sprint(id, &path)?.specs;
+        sprint.progress_pct = self.sprint_progress(&specs).await?.1;
+        let updated = set_sprint_progress(&text, sprint.progress_pct);
+        if updated != text {
+            replace_file(&path, &updated)?;
+            if synced {
+                sprint.content_hash = sha256_hex(updated.as_bytes());
+            }
+        }
+        sprint.synced_at = self.repo.now();
+        Ok(self.repo.put(sprint).await?)
+    }
+}

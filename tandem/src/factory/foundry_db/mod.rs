@@ -2,9 +2,11 @@
 //! `surreal.rs` knows which database sits behind it.
 
 mod fake;
+mod markdown;
 pub mod models;
 pub mod repo;
 mod surreal;
+pub mod sync;
 
 use std::future::Future;
 use std::path::PathBuf;
