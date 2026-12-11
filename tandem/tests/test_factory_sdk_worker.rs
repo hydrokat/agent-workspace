@@ -459,3 +459,58 @@ fn agent_host_keeps_the_coverage_profile_path_but_cli_workers_do_not() {
         "{argv:?}"
     );
 }
+
+#[test]
+fn commands_are_refused_once_the_agent_host_is_gone() {
+    let s = setup();
+    let store = tandem::factory::store::FactoryStore::new(&s.ws);
+    store.ensure().unwrap();
+    let rec = Recorder::default();
+    let tmux = TmuxClient::with_runner("sock", None, Arc::new(rec.clone()));
+    launch(&tmux, &spec(&s, "claude", "sonnet")).unwrap();
+    std::fs::write(s.job.join("pane_id"), "%41\n").unwrap();
+    let msg = s.ws.join("msg.txt");
+    std::fs::write(&msg, "too late").unwrap();
+    let actor = common::factory_fixture::user_actor();
+    let job = "r-abcd1234.develop.1";
+
+    let mut finished = AgentStatus::new("sonnet", Default::default(), 1.0);
+    finished.state = AgentState::Completed;
+    let mut silent = AgentStatus::new("sonnet", Default::default(), 1.0);
+    silent.state = AgentState::Running;
+    for status in [&finished, &silent] {
+        write_status(&s.job, status).unwrap();
+        let sent = tandem::factory::team::send_agent_message(
+            &store,
+            &tmux,
+            "r-abcd1234",
+            job,
+            &msg,
+            &actor,
+        )
+        .unwrap_err();
+        assert!(sent.to_string().contains("relaunch"), "{sent}");
+        let stopped =
+            tandem::factory::team::interrupt_agent(&store, "r-abcd1234", job, &actor).unwrap_err();
+        assert!(stopped.to_string().contains("relaunch"), "{stopped}");
+        assert!(control::drain(&s.job).is_empty());
+    }
+
+    write_status(&s.job, &finished).unwrap();
+    tandem::factory::team::terminate_agent(&store, &tmux, "r-abcd1234", job, job, &actor).unwrap();
+    assert!(control::drain(&s.job).is_empty(), "nothing left to stop");
+    let events = std::fs::read_to_string(store.root.join("events.jsonl")).unwrap_or_default();
+    assert!(
+        !events.contains("\"agent.control\""),
+        "nothing was delivered, so nothing is audited: {events}"
+    );
+}
+
+#[test]
+fn launching_discards_commands_meant_for_the_previous_session() {
+    let s = setup();
+    let tmux = TmuxClient::with_runner("sock", None, Arc::new(Recorder::default()));
+    control::enqueue(&s.job, &ControlCommand::Stop).unwrap();
+    launch(&tmux, &spec(&s, "claude", "sonnet")).unwrap();
+    assert!(control::drain(&s.job).is_empty());
+}

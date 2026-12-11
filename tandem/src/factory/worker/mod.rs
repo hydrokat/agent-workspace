@@ -294,6 +294,7 @@ fn agent_host_command(spec: &WorkerLaunchSpec) -> Result<Vec<String>, WorkerErro
     }
     reject_symlink_io(&spec.job_dir)?;
     fs::create_dir_all(&spec.job_dir)?;
+    crate::factory::sdk::control::clear(&spec.job_dir);
     let resume_session_id = crate::factory::sdk::status::read_status(&spec.job_dir)
         .and_then(|s| s.session_id)
         .filter(|id| crate::factory::sdk::session::is_session_id(id));

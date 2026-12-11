@@ -1103,6 +1103,7 @@ pub fn send_agent_message(
     let jdir = job_dir(store, run_id, &stage, attempt);
     if crate::factory::worker::job_runtime(&jdir) == crate::factory::worker::RUNTIME_SDK {
         let chars = msg.chars().count();
+        require_live_host(&jdir, job_id)?;
         crate::factory::sdk::control::enqueue(
             &jdir,
             &crate::factory::sdk::control::ControlCommand::Message { text: msg },
@@ -1132,12 +1133,29 @@ pub fn interrupt_agent(
             "{job_id} is an interactive pane; focus it to interrupt"
         )));
     }
+    require_live_host(&jdir, job_id)?;
     crate::factory::sdk::control::enqueue(
         &jdir,
         &crate::factory::sdk::control::ControlCommand::Interrupt,
     )
     .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
     record_control(store, run_id, job_id, "interrupt", None, actor);
+    Ok(())
+}
+
+/// A host that has finished, or stopped reporting, will never read its inbox. One with no
+/// status yet is still starting.
+fn host_is_gone(jdir: &Path) -> bool {
+    crate::factory::sdk::status::read_status(jdir)
+        .is_some_and(|s| s.state.is_terminal() || s.is_stale(current_time()))
+}
+
+fn require_live_host(jdir: &Path, job_id: &str) -> Result<(), TeamError> {
+    if host_is_gone(jdir) {
+        return Err(TeamError::InvalidInput(format!(
+            "{job_id} is no longer running; relaunch it first"
+        )));
+    }
     Ok(())
 }
 
@@ -1162,6 +1180,7 @@ fn stop_agent_host(store: &FactoryStore, run_id: &str, job_id: &str, jdir: &Path
     use crate::factory::sdk::control::{ControlCommand, enqueue};
     use crate::factory::sdk::status::read_status;
     if crate::factory::worker::job_runtime(jdir) != crate::factory::worker::RUNTIME_SDK
+        || host_is_gone(jdir)
         || enqueue(jdir, &ControlCommand::Stop).is_err()
     {
         return;
