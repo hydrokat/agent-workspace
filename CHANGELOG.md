@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.32.0] — 2026-12-11
+
 ### Added
 
 - **tandem's own Claude Orchestrator chat (`p-037`, Version impact: Minor)**: the Claude Orchestrator now runs in `tandem factory orchestrator-chat`, with a transcript, token and cost totals, and resume. Reading inside the workspace and a short list of workspace scripts run without asking; every other tool waits for you to allow once, allow for the session, or deny. Only a user can answer, and "always" never covers writes to workspace configuration or commands outside the sandbox.
