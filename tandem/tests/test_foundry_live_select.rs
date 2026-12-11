@@ -444,9 +444,30 @@ mod ipc {
         let steal = json!({"token": other, "request": {"op": "ack_message", "id": "m-1"}});
         assert_eq!(send(&setup, &steal.to_string()).await["ok"], false);
 
+        let before = fs::read_to_string(setup.dir.0.join(T1)).unwrap();
+        let beyond = call(
+            &setup,
+            json!({"op": "tick_checkbox", "spec": "p-001-demo", "task": "t-001",
+                   "section": "objectives", "index": 7}),
+        )
+        .await;
+        assert_eq!(beyond["ok"], false, "{beyond}");
+        assert_eq!(fs::read_to_string(setup.dir.0.join(T1)).unwrap(), before);
+
+        let reissued = setup.server.register_slot(1);
+        let query = |token: &str| json!({"token": token, "request": {"op": "query_state"}});
+        assert_eq!(
+            send(&setup, &query(&setup.token).to_string()).await["ok"],
+            false
+        );
+        assert_eq!(
+            send(&setup, &query(&reissued).to_string()).await["ok"],
+            true
+        );
+
         setup.server.revoke_slot(1);
         assert_eq!(
-            call(&setup, json!({"op": "query_state"})).await["ok"],
+            send(&setup, &query(&reissued).to_string()).await["ok"],
             false
         );
     }
