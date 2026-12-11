@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.32.1] — 2026-12-11
+
 ### Changed
 
 - **Factory agents run in auto mode, Orchestrator included (Version impact: Patch)**: Claude workers and the Orchestrator now start in Claude Code's `auto` permission mode, so you no longer approve their tools one by one. The `opencode` Orchestrator now runs with `--auto`, as its workers already did. Read-only stages are held read-only by denying edits to their worktree instead of by `plan` mode, and the Orchestrator cannot edit `.agents`, `.claude`, or `.agent-workspace`. When `auto` is unavailable, the transcript says so.
