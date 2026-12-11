@@ -27,6 +27,9 @@ import {
   type AuditFilterOptions,
   type AuditTimelinePayload,
   type EvidenceItemContent,
+  type AgentControlRequest,
+  type ClaudeKeyStatus,
+  type TranscriptPage,
   type FactoryCli,
   type FactoryErrorCode,
   type FactorySettings,
@@ -72,6 +75,9 @@ const execFileAsync = promisify(execFile);
 const FACTORY_MAX_BUFFER = 5 * 1024 * 1024;
 const PULL_REQUESTS_TIMEOUT_MS = 30_000;
 const PULL_REQUESTS_MAX_BUFFER = 4 * 1024 * 1024;
+
+const WEB_ACTOR = "web:user";
+const AGENT_COMMAND_TIMEOUT_MS = 15_000;
 
 function buildFactoryEnv(workspacePath: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -297,9 +303,14 @@ export class CliTandemGateway implements ITandemGateway {
     };
   }
 
-  private async runFactory(workspacePath: string, args: string[]): Promise<string> {
+  private async runFactory(
+    workspacePath: string,
+    args: string[],
+    timeoutMs?: number
+  ): Promise<string> {
     try {
       const { stdout } = await this.execFn(this.tandemBinaryPath, args, {
+        ...(timeoutMs ? { timeout: timeoutMs } : {}),
         cwd: workspacePath,
         env: buildFactoryEnv(workspacePath),
         maxBuffer: FACTORY_MAX_BUFFER,
@@ -859,5 +870,63 @@ export class CliTandemGateway implements ITandemGateway {
       "--json",
     ]);
     return JSON.parse(stdout) as RelaunchAgentResult;
+  }
+
+  async factoryAgentControl(
+    workspacePath: string,
+    agentId: string,
+    request: AgentControlRequest
+  ): Promise<void> {
+    const args = ["factory", "agent", "control", agentId, request.action];
+    let messageDir: string | undefined;
+    try {
+      if (request.action === "message") {
+        messageDir = mkdtempSync(join(tmpdir(), "tandem-web-msg-"));
+        const file = join(messageDir, "message.txt");
+        writeFileSync(file, request.message ?? "", { encoding: "utf8", mode: 0o600, flag: "wx" });
+        args.push("--file", file);
+      }
+      if (request.action === "permission") {
+        args.push("--request", request.requestId ?? "", "--decision", request.decision ?? "deny");
+      }
+      args.push("--actor", WEB_ACTOR, "--json");
+      await this.runFactory(workspacePath, args, AGENT_COMMAND_TIMEOUT_MS);
+    } finally {
+      if (messageDir) rmSync(messageDir, { recursive: true, force: true });
+    }
+  }
+
+  async factoryOrchestratorTranscript(
+    workspacePath: string,
+    ideaId: string,
+    since: number,
+    limit: number
+  ): Promise<TranscriptPage> {
+    const stdout = await this.runFactory(
+      workspacePath,
+      [
+        "factory",
+        "orchestrator",
+        "transcript",
+        "--idea",
+        ideaId,
+        "--since",
+        String(since),
+        "--limit",
+        String(limit),
+        "--json",
+      ],
+      AGENT_COMMAND_TIMEOUT_MS
+    );
+    return JSON.parse(stdout) as TranscriptPage;
+  }
+
+  async factoryClaudeKeyStatus(workspacePath: string): Promise<ClaudeKeyStatus> {
+    const stdout = await this.runFactory(
+      workspacePath,
+      ["factory", "settings", "key-status", "--json"],
+      AGENT_COMMAND_TIMEOUT_MS
+    );
+    return JSON.parse(stdout) as ClaudeKeyStatus;
   }
 }

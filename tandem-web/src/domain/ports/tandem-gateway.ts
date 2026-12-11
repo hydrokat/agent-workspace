@@ -18,6 +18,9 @@ import type {
   AllAgentsOptions,
   GlobalAgentSummary,
   RelaunchAgentResult,
+  AgentControlRequest,
+  ClaudeKeyStatus,
+  TranscriptPage,
   StageAssignment,
   PrLink,
   ReadyResult,
@@ -171,4 +174,16 @@ export interface ITandemGateway {
     runId: string,
     jobId: string
   ): Promise<RelaunchAgentResult>;
+  factoryAgentControl?(
+    workspacePath: string,
+    agentId: string,
+    request: AgentControlRequest
+  ): Promise<void>;
+  factoryOrchestratorTranscript?(
+    workspacePath: string,
+    ideaId: string,
+    since: number,
+    limit: number
+  ): Promise<TranscriptPage>;
+  factoryClaudeKeyStatus?(workspacePath: string): Promise<ClaudeKeyStatus>;
 }

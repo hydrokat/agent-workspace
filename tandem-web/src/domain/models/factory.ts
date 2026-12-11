@@ -336,6 +336,7 @@ export type FactoryErrorCode =
   | "invalid_input"
   | "forbidden"
   | "factory_disabled"
+  | "rate_limited"
   | "gate_not_met"
   | "internal_error";
 
@@ -690,6 +691,78 @@ export interface AgentSummary {
   activity?: WorkerActivity | null;
   has_result: boolean;
   result_status?: string | null;
+  runtime?: string;
+  sdk?: SdkAgentInfo | null;
+}
+
+export interface PendingPermission {
+  request_id: string;
+  tool: string;
+  summary: string;
+}
+
+/** What an agent host or Orchestrator chat last reported. */
+export interface SdkAgentInfo {
+  state: string;
+  stale: boolean;
+  auth_mode: string;
+  turns?: number;
+  cost_usd?: number | null;
+  last_tool?: string | null;
+  error?: string | null;
+  pending_permission?: PendingPermission | null;
+}
+
+export interface TranscriptEntry {
+  seq: number;
+  ts: number;
+  kind: string;
+  detail: string;
+}
+
+export interface TranscriptPage {
+  idea_id: string;
+  entries: TranscriptEntry[];
+  last_seq: number;
+  agent: SdkAgentInfo | null;
+}
+
+export type AgentControlAction = "message" | "interrupt" | "stop" | "permission";
+export type PermissionDecision = "allow" | "always" | "deny";
+
+export interface AgentControlRequest {
+  action: AgentControlAction;
+  message?: string;
+  requestId?: string;
+  decision?: PermissionDecision;
+}
+
+export interface ClaudeKeyStatus {
+  mode: "subscription" | "api_key";
+  env_name: string;
+  keychain_service: string;
+  found: boolean;
+  source: string | null;
+  error: string | null;
+}
+
+const ORCHESTRATOR_PREFIX = "orchestrator:";
+
+export function orchestratorIdeaId(agentId: string): string | null {
+  if (!agentId.startsWith(ORCHESTRATOR_PREFIX)) return null;
+  const ideaId = agentId.slice(ORCHESTRATOR_PREFIX.length);
+  return isValidIdeaId(ideaId) ? ideaId : null;
+}
+
+export function isValidAgentTarget(agentId: string): boolean {
+  return (
+    orchestratorIdeaId(agentId) !== null ||
+    (/^r-[a-z0-9]{8}\./.test(agentId) && isValidAgentJobId(agentId))
+  );
+}
+
+export function isValidPermissionRequestId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 }
 
 export interface GlobalAgentSummary extends AgentSummary {
@@ -709,6 +782,9 @@ export interface AllAgentsPayload {
 export function isListableGlobalAgent(value: unknown): value is GlobalAgentSummary {
   if (value === null || typeof value !== "object") return false;
   const agent = value as Partial<GlobalAgentSummary>;
+  if (typeof agent.job_id === "string" && orchestratorIdeaId(agent.job_id) !== null) {
+    return agent.run_id === "" && orchestratorIdeaId(agent.job_id) === agent.idea_id;
+  }
   return (
     typeof agent.idea_id === "string" &&
     isValidIdeaId(agent.idea_id) &&
