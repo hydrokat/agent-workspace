@@ -106,6 +106,7 @@ fn init() -> AgentEvent {
         session_id: "9a1d0000-0000-4000-8000-000000000001".to_string(),
         model: Some("claude-opus-4-6".to_string()),
         api_key_source: Some("none".to_string()),
+        permission_mode: Some("auto".to_string()),
     }
 }
 
@@ -387,8 +388,12 @@ fn orchestrator_session_never_bypasses_permissions() {
     let f = fixture();
     let (chat, _) = open(&f, vec![]);
     let session = chat.session_config();
-    assert_eq!(session.permission, PermissionPolicy::Default);
+    assert_eq!(session.permission, PermissionPolicy::Auto);
     assert!(session.permission_prompts);
+    for guarded in [".agents", ".claude", ".agent-workspace"] {
+        let rule = format!("Edit(./{guarded}/**)");
+        assert!(session.disallowed_tools.contains(&rule), "{rule} missing");
+    }
     assert!(session.allowed_tools.is_empty());
     assert_eq!(session.cwd, f.ws);
     assert_eq!(session.tandem_env["TANDEM_ROLE"], "orchestrator");
@@ -528,6 +533,7 @@ fn auth_mismatch_and_leaked_keys_fail_the_chat_with_a_reason() {
             session_id: "9a1d0000-0000-4000-8000-000000000001".to_string(),
             model: None,
             api_key_source: Some("ANTHROPIC_API_KEY".to_string()),
+            permission_mode: None,
         }],
     );
     chat.submit("go", &tui()).unwrap();
@@ -838,4 +844,30 @@ fn an_unfamiliar_tool_shows_its_whole_input_in_the_prompt() {
         "{}",
         request.input_summary
     );
+}
+
+#[test]
+fn chat_says_so_when_auto_mode_is_unavailable() {
+    let notices = |mode: &str| {
+        let f = fixture();
+        let mut first = init();
+        if let AgentEvent::Init {
+            permission_mode, ..
+        } = &mut first
+        {
+            *permission_mode = Some(mode.to_string());
+        }
+        let (mut chat, _) = open(&f, vec![first.clone(), result(0.01), first]);
+        chat.submit("go", &tui()).unwrap();
+        pump(&mut chat);
+        chat.entries()
+            .iter()
+            .filter(|e| e.kind == "notice")
+            .map(|e| e.detail.clone())
+            .collect::<Vec<_>>()
+    };
+    let told = notices("default");
+    assert_eq!(told.len(), 1, "once per chat: {told:?}");
+    assert!(told[0].contains("Auto mode is not available"), "{told:?}");
+    assert!(notices("auto").is_empty());
 }

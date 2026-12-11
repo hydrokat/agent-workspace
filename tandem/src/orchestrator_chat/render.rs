@@ -47,6 +47,7 @@ fn glyph(kind: &str) -> (&'static str, Style) {
         "tool" => ("⚙ ", plain.fg(Color::Cyan)),
         "tool_error" | "error" => ("✗ ", plain.fg(Color::Red)),
         "permission_requested" => ("? ", plain.fg(Color::Yellow)),
+        "notice" => ("! ", plain.fg(Color::Yellow)),
         "permission_decided" | "permission_auto" => ("✓ ", plain.fg(Color::DarkGray)),
         "init" => ("▸ session ", plain.fg(Color::DarkGray)),
         _ => ("· ", plain.fg(Color::DarkGray)),

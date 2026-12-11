@@ -29,6 +29,7 @@ const KIND_LABELS: Record<string, string> = {
   permission: "Permission",
   permission_auto: "Permission",
   error: "Error",
+  notice: "Notice",
   system: "System",
 };
 

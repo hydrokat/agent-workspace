@@ -56,6 +56,10 @@ pub struct Entry {
     pub detail: String,
 }
 
+/// Auto mode approves edits in the workspace, but these hold the Orchestrator's own rules,
+/// the scripts it runs, and the Factory records that say what a user approved.
+const GUARDED_DIRS: [&str; 3] = [".agents", ".claude", ".agent-workspace"];
+
 #[derive(Debug, Clone)]
 pub struct ChatConfig {
     pub workspace: PathBuf,
@@ -95,6 +99,7 @@ pub struct Chat {
     config: SessionConfig,
     status: AgentStatus,
     broker: PermissionBroker,
+    told_no_auto: bool,
     entries: VecDeque<Entry>,
     next_seq: u64,
     redact: RedactContext,
@@ -143,8 +148,10 @@ impl Chat {
         let mode = settings.claude_auth_mode;
         let mut session_cfg = SessionConfig::new(workspace.clone(), config.model.clone());
         session_cfg.cli_path = config.cli_path.clone();
-        session_cfg.permission = PermissionPolicy::Default;
+        session_cfg.permission = PermissionPolicy::Auto;
+        // Auto mode still asks when it gives up on an action, so keep a way to answer.
         session_cfg.permission_prompts = true;
+        session_cfg.disallowed_tools = GUARDED_DIRS.map(|dir| format!("Edit(./{dir}/**)")).to_vec();
         session_cfg.max_turns = MAX_TURNS_LIMIT;
         session_cfg.resume_session_id = config.resume.clone();
         session_cfg.tandem_env = BTreeMap::from([
@@ -173,6 +180,7 @@ impl Chat {
             config: session_cfg,
             status,
             broker: PermissionBroker::new(&workspace),
+            told_no_auto: false,
             redact: RedactContext::from_env(),
             last_written: now,
             interrupting: false,
@@ -382,6 +390,7 @@ impl Chat {
             AgentEvent::Init {
                 session_id,
                 api_key_source,
+                permission_mode,
                 ..
             } => {
                 let mode = self.status.auth_mode;
@@ -392,6 +401,16 @@ impl Chat {
                         api_key_source.as_deref().unwrap_or("none")
                     ));
                     return;
+                }
+                if !self.told_no_auto
+                    && permission_mode.is_some_and(|m| m != PermissionPolicy::Auto.as_str())
+                {
+                    self.told_no_auto = true;
+                    self.record(
+                        "notice",
+                        "Auto mode is not available for this model or is turned off in Claude \
+                         settings, so tools will ask you first.",
+                    );
                 }
                 let resumed = self.config.resume_session_id.as_deref() == Some(&session_id);
                 if self.status.session_id.as_deref() != Some(&session_id) || resumed {
