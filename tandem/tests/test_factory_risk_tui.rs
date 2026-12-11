@@ -11,7 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tandem::config::Config;
 use tandem::coordination::store::CoordStore;
-use tandem::factory::auth_risk::{RiskItem, read_acks};
+use tandem::factory::auth_risk::{RiskItem, RiskViews, read_acks};
 use tandem::factory::login::LoginStatusItem;
 use tandem::factory::store::FactoryStore;
 use tandem::snapshot::{FactorySummary, StatusSnapshot};
@@ -445,4 +445,68 @@ fn a_click_on_the_modal_buttons_drives_the_confirmation() {
     let (x, y) = find(&buf, AREA, "[Esc] Cancel");
     app.handle_mouse(&click(x, y));
     assert!(app.risk_confirm.is_none());
+}
+
+fn views(login: RiskItem, workers: RiskItem) -> RiskViews {
+    RiskViews {
+        login: vec![login],
+        workers: vec![workers],
+    }
+}
+
+#[test]
+fn starting_an_idea_is_judged_on_the_cli_login_the_orchestrator_uses() {
+    let ws = TempDir::new();
+    let mut app = app_for(ws.path());
+    app.set_risk_views(views(
+        risky("claude", "subscription", "not-allowed"),
+        ok("claude", "api-key"),
+    ));
+    app.handle_factory_action(Some(FactoryAction::StartIdea {
+        cli: "claude".to_string(),
+        model: "sonnet".to_string(),
+        title: None,
+        text: "an idea".to_string(),
+    }));
+    assert_eq!(
+        app.risk_confirm.as_ref().map(|c| c.item.method.as_str()),
+        Some("subscription")
+    );
+}
+
+#[test]
+fn a_risky_worker_mode_does_not_block_an_orchestrator_on_an_api_key() {
+    let snap = snapshot();
+    let mut tab = FactoryTab::default();
+    tab.sync_snapshot(&snap, false);
+    tab.installed.insert("claude".to_string(), true);
+    tab.set_risk_views(&views(
+        ok("claude", "api-key"),
+        risky("claude", "subscription", "not-allowed"),
+    ));
+    walk_to_cli_step(&mut tab, &snap);
+    tab.handle_key(&key(KeyCode::Enter), &snap);
+    assert_eq!(tab.new_idea.as_ref().unwrap().step, NewIdeaStep::Model);
+}
+
+#[test]
+fn the_start_gate_ignores_a_risk_that_only_applies_to_workers() {
+    let ws = TempDir::new();
+    let mut app = app_for(ws.path());
+    app.set_risk_views(views(
+        ok("claude", "api-key"),
+        risky("claude", "subscription", "not-allowed"),
+    ));
+    app.handle_factory_action(Some(FactoryAction::StartIdea {
+        cli: "claude".to_string(),
+        model: "--rejected-before-launch".to_string(),
+        title: None,
+        text: "an idea".to_string(),
+    }));
+    assert!(app.risk_confirm.is_none());
+    assert!(
+        app.factory_tab.notice.contains("model"),
+        "{}",
+        app.factory_tab.notice
+    );
 }

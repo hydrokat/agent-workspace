@@ -273,6 +273,50 @@ pub struct RiskItem {
     pub acknowledge_command: Option<String>,
 }
 
+impl RiskItem {
+    pub fn is_risky(&self) -> bool {
+        self.risk.as_deref() == Some("risky")
+    }
+}
+
+/// Sign-in risk for the two ways Factory Mode uses a CLI. Rows are in the same CLI order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RiskViews {
+    /// The CLI's own login, which the interactive Orchestrator runs on.
+    pub login: Vec<RiskItem>,
+    /// What Factory workers run on.
+    pub workers: Vec<RiskItem>,
+}
+
+impl RiskViews {
+    /// One row per CLI, preferring whichever use still needs confirming.
+    pub fn unconfirmed_first(&self) -> Vec<RiskItem> {
+        self.workers
+            .iter()
+            .map(|worker| {
+                self.login
+                    .iter()
+                    .find(|l| l.cli == worker.cli && l.is_risky() && !worker.is_risky())
+                    .unwrap_or(worker)
+                    .clone()
+            })
+            .collect()
+    }
+
+    pub fn mark_acknowledged(&mut self, cli: &str, method: &str) {
+        for item in self
+            .login
+            .iter_mut()
+            .chain(&mut self.workers)
+            .filter(|r| r.cli == cli && r.method == method)
+        {
+            item.risk = Some("acknowledged".to_string());
+            item.acknowledge_command = None;
+            item.reason = None;
+        }
+    }
+}
+
 pub fn detected_method(item: &LoginStatusItem) -> Option<AuthType> {
     method_from_login(&item.cli, item.method.as_deref())
 }
@@ -369,18 +413,33 @@ fn with_factory_method(item: &LoginStatusItem, settings: &FactorySettings) -> Lo
     out
 }
 
+pub fn risk_views(
+    store: &FactoryStore,
+    items: &[LoginStatusItem],
+    today: &str,
+    terms: &[ProviderTermsRow],
+) -> RiskViews {
+    let acks = read_acks(store);
+    let settings = store.settings().unwrap_or_default();
+    RiskViews {
+        login: items
+            .iter()
+            .map(|item| risk_item(item, &acks, today, terms))
+            .collect(),
+        workers: items
+            .iter()
+            .map(|item| risk_item(&with_factory_method(item, &settings), &acks, today, terms))
+            .collect(),
+    }
+}
+
 pub fn risk_report(
     store: &FactoryStore,
     items: &[LoginStatusItem],
     today: &str,
     terms: &[ProviderTermsRow],
 ) -> Vec<RiskItem> {
-    let acks = read_acks(store);
-    let settings = store.settings().unwrap_or_default();
-    items
-        .iter()
-        .map(|item| risk_item(&with_factory_method(item, &settings), &acks, today, terms))
-        .collect()
+    risk_views(store, items, today, terms).unconfirmed_first()
 }
 
 pub fn assess_cli(store: &FactoryStore, cli: &str, probe: &dyn LoginProbe) -> AuthRisk {
