@@ -206,12 +206,12 @@ Start Factory Mode with `./run.sh --factory` (or `tandem --factory`). Normal and
 | `tandem factory status --json` | Report `enabled`, idea counts by state, settings, and log status |
 | `tandem factory idea new --title T --text X [--text-file PATH] [--owner O] [--start-discovery] [--bind-current] [--cli C] [--model M] [--conversation ID] --json` | Create a new idea in Inbox (or immediately advance to Ideation and bind the active Orchestrator pane when `--start-discovery` / `--bind-current` are set) |
 | `tandem factory idea current [--json]` | Resolve the active idea ID bound to the calling tmux pane (`@tandem_idea`), falling back to `TANDEM_FACTORY_IDEA` |
-| `tandem factory idea start --cli <claude\|agy> --model M [--title T] --json` | Create an idea and launch its bound Orchestrator pane |
+| `tandem factory idea start --cli <claude\|opencode> --model M [--title T] --json` | Create an idea and launch its bound Orchestrator pane |
 | `tandem factory idea resume ID --json` | Reopen or focus a non-terminal idea's Orchestrator pane |
 | `tandem factory idea describe ID --title T --text-file F --json` | Set title and description (moves Inbox → Ideation) |
 | `tandem factory idea assume ID --text T --json` | Record an assumption (up to 30, 500 chars each) |
 | `tandem factory idea select-direction ID --json` | Advance Ideation → Planning (Gate 1: requires non-infeasible feasibility study) |
-| `tandem factory idea target-recommend ID --repo R (--reason T \| --reason-file F \| --reason-stdin) --json` | Record an advisory target repository recommendation + rationale (<= 2 KB, Orchestrator/user in Ideation or Planning) |
+| `tandem factory idea target-recommend ID --repo R (--reason T \| --reason-file F) --json` | Record an advisory target repository recommendation + rationale (<= 2 KB, Orchestrator/user in Ideation or Planning) |
 | `tandem factory idea ready ID --confirm ID [--workflow NAME] [--target R \| --accept-recommended-target] [--deploy] --json` | Freeze `plan-snapshot.md` and mark `ready_for_development` (Gate 2, user-only; optional CLI `--target` or `--accept-recommended-target` sets run target) |
 | `tandem factory idea revoke-ready ID --json` | Revoke `ready_for_development` back to Planning before a run exists (user-only) |
 | `tandem factory idea list [--state S] --json` | List ideas sorted by `updated` descending |
@@ -248,13 +248,17 @@ Start Factory Mode with `./run.sh --factory` (or `tandem --factory`). Normal and
 | `tandem factory login acknowledge-risk <CLI> --method <METHOD> --confirm <CLI> [--json]` | Confirm you accept a risky sign-in method (user-only; once per CLI and method, re-asked when terms change) |
 | `tandem factory models --cli <CLI> [--refresh] [--json]` | List the models a CLI offers with `tier` (economy/standard/premium), `cost_rank`, `cost_basis` (`price_table`, `free_tier`, `heuristic`), `allowed`, and `source` (`live`, `cache`, `fallback`); cached 10 minutes in `.agent-workspace/factory/model-cache-<cli>.json` |
 | `tandem factory models recommend --run <RUN> --stage <STAGE> [--complexity low\|medium\|high] [--required-tier economy\|standard\|premium] [--json]` | Recommend the cheapest capable CLI and model for a stage from signed-in CLIs (stage floor, slice complexity, and `required_tier`; review avoids the develop model) |
-| `tandem factory agent assign --run <RUN> --stage <STAGE> --cli <CLI> --model <MODEL> [--by user\|orchestrator] [--json]` | Assign or override the interactive CLI/model for a stage (`user` always overrides `orchestrator`) |
-| `tandem factory agent list --run <RUN> [--json]` | List recorded worker jobs, pane liveness, assignment source, and activity status |
-| `tandem factory agent send --run <RUN> --job <JOB> --file <PATH> [--json]` | Deliver a file-backed message to an owned worker pane via guarded `paste-buffer` |
-| `tandem factory agent capture --run <RUN> --job <JOB> [--lines N] [--json]` | Capture output from an owned worker pane (fails closed on login/non-worker panes) |
-| `tandem factory agent terminate --run <RUN> --job <JOB> --confirm <JOB> [--json]` | Stop an owned worker pane and mark its job interrupted |
-| `tandem factory agent relaunch --run <RUN> --job <JOB> [--json]` | Relaunch a worker pane using the active `assignments.json` entry |
+| `tandem factory agent assign <RUN> <STAGE> --cli <CLI> --model <MODEL> [--by user\|orchestrator] [--json]` | Assign or override the CLI/model for a stage (`user` always overrides `orchestrator`) |
+| `tandem factory agent list <RUN> [--json]` | List recorded worker jobs, pane liveness, assignment source, and activity status |
+| `tandem factory agent send <RUN> <JOB> --file <PATH> [--json]` | Deliver a file-backed message to an owned worker pane via guarded `paste-buffer` |
+| `tandem factory agent capture <RUN> <JOB> [--lines N] [--json]` | Capture output from an owned worker pane (fails closed on login/non-worker panes) |
+| `tandem factory agent terminate <RUN> <JOB> --confirm <JOB> [--json]` | Stop an owned worker pane and mark its job interrupted |
+| `tandem factory agent relaunch <RUN> <JOB> [--json]` | Relaunch a worker pane using the active `assignments.json` entry |
+| `tandem factory agent status [--run <RUN> \| --idea <IDEA>] [--json]` | Show agents and Orchestrator chats with SDK state, cost, and any waiting permission request (redacted) |
+| `tandem factory agent control <JOB\|orchestrator:IDEA> <message\|interrupt\|stop\|permission> [--file F] [--request ID --decision allow\|always\|deny] --actor <web:NAME\|tui:NAME> [--json]` | Message, interrupt, or stop an SDK agent, or answer an Orchestrator permission request (user-only) |
+| `tandem factory orchestrator transcript --idea <IDEA> [--since SEQ] [--limit N] [--json]` | Read an Orchestrator chat transcript, redacted, newest page first (`--limit` up to 500) |
 | `tandem factory settings get [--json]` | Show current factory settings |
+| `tandem factory settings key-status [--json]` | Say whether a Claude API key can be found, and where, without printing it |
 | `tandem factory settings set <KEY> <VALUE> [--json]` | Update a non-protected factory setting within valid bounds (user-only) |
 | `tandem factory run budget <RUN> [--max-cost USD] [--max-duration SECS] [--max-retries N] [--json]` | View or update budget caps for a run (mutating is user-only) |
 | `tandem factory run usage <RUN> [--json]` | Show usage, cost basis (`actual`/`estimated`/`unknown`), and rework signals for a run |
@@ -274,7 +278,7 @@ Exit codes: `0` success, `1` not found, invalid input, audit chain mismatch, or 
 - **Question tagging**: Questions asked with `task = "idea:<id>"` feed `blockers`, `needs_you`, and Gate 2.
 - **User-only rule**: User-only commands route through one shared approval gate (`approval::require_user`) enforcing a terminal check (`IsTerminal`), tmux `@tandem_role` pane check, derived `via` surface (`--via` removed), `approval_grace_secs` undo window, and audit logging. See [Approval boundary](#approval-boundary-threat-model--five-measures) for what it stops and does not stop.
 - **Orchestrator recommendation**: The Orchestrator may recommend a workflow by name in the plan, but cannot edit workflow policy; the validator's upper bounds always apply to whatever the user selects.
-- **Factory tab & Web views**: TUI Factory tab (`Alt+f`) provides new idea (`Ctrl+Alt+n` choosing `claude`, `agy`, or `opencode`), lifecycle filter with active team count and sign-in badges, detail/artifact reader, mark ready (`Ctrl+Alt+y`), Run Monitor with **Team** panel (`[v]iew`, `[m]essage`, `[s]top`, `[x] relaunch`), **Stage Assignments** modal (`a`, labeling user overrides `"you"`), `"cost: not tracked"`, and **Agents & sign-in** in Settings; `tandem-web` mirrors these under `/api/workspaces/:id/factory/login/...` and `/api/workspaces/:id/factory/runs/:runId/agents/...` with `<TeamPanel>` and `<AssignmentEditor>`.
+- **Factory tab & Web views**: TUI Factory tab (`Alt+f`) provides new idea (`Ctrl+Alt+n` choosing `claude` or `opencode`), lifecycle filter with active team count and sign-in badges, detail/artifact reader, mark ready (`Ctrl+Alt+y`), Run Monitor with **Team** panel (`[v]iew`, `[m]essage`, `[s]top`, `[x] relaunch`), **Stage Assignments** modal (`a`, labeling user overrides `"you"`), `"cost: not tracked"`, and **Agents & sign-in** in Settings; `tandem-web` mirrors these under `/api/workspaces/:id/factory/login/...` and `/api/workspaces/:id/factory/runs/:runId/agents/...` with `<TeamPanel>` and `<AssignmentEditor>`.
 
 ### Workflow reference (`workflows/*.yaml`)
 
@@ -324,18 +328,19 @@ Exit codes: `0` success, `1` not found, invalid input, audit chain mismatch, or 
         └── log.txt       # raw stdout/stderr output
 ```
 
-### Login choice, interactive team & stage assignments
+### Runtimes, sign-in & stage assignments
 
 > **Governance stance:** Factory Mode accelerates execution; it does not transfer accountability. Teams keep approval, merge, deployment, and compliance responsibility.
 
-- **Interactive-only workers & sign-in risk**: Every worker and Orchestrator is an interactive CLI in a tmux pane; tandem never runs an AI CLI with `-p`/`--print`/`run` or any other non-interactive mode (enforced by source guards), and a run pauses with `tmux is required for Factory workers` when no tandem tmux session exists. Panes (`claude`, `agy`, `opencode`) use whatever login each CLI already holds on the host (`tandem` handles no credentials and reads no OAuth tokens or API keys). tandem warns when the sign-in method is risky for orchestrated use and records your typed confirmation (`login risk`, `login acknowledge-risk`; the Orchestrator and workers can never confirm it). Subscription logins may conflict with provider terms of service — see the 2026-11-20 summary in `knowledgebase/architecture-decisions/factory-provider-terms.md` (`claude`: API key/Console `allowed-with-conditions`, consumer subscription `not-allowed` / gray; `agy`: Gemini Enterprise / AI Studio API key / Vertex AI `allowed-with-conditions`, consumer OAuth `unclear`; `opencode`: configured provider auth). You can sign in with an API key through **Settings → Agents & sign-in** (`tandem factory login open <cli>`).
+- **Runtimes**: Claude workers run in `tandem factory agent-host --job <dir>` and the Claude Orchestrator in `tandem factory orchestrator-chat --idea <id> --model <m>`, both in tmux panes. Each drives the official `claude` CLI over stream-json (`factory/sdk/claude_sdk.rs`) and keeps `status.json`, `transcript.jsonl`, and a `control/` inbox in its job directory. `opencode` stays an interactive CLI, and `-p`/`--print`/`run` remain forbidden for it (enforced by source guards). Gemini (`agy`) is disabled in Factory Mode for now (`FACTORY_ENABLED_CLIS`). A run pauses with `tmux is required for Factory workers` when no tandem tmux session exists.
+- **Sign-in & risk**: Claude agents follow `claude_auth_mode` (`subscription` or `api_key`); the API key comes from the environment or the macOS keychain at start and is never stored or passed on argv. `opencode` uses its own login, and for it tandem handles no credentials; sign in from **Settings → Agents & sign-in**. tandem warns when a sign-in method is risky for orchestrated use and records your typed confirmation (`login risk`, `login acknowledge-risk`; agents can never confirm it). Subscription logins may conflict with provider terms of service — see `knowledgebase/architecture-decisions/factory-provider-terms.md`.
 - **Guarded tmux ownership**: Worker panes (`@tandem_role=worker`, `@tandem_run_id=<run>`) are launched interactively inside tmux (`TmuxClient::launch_worker`). `send_worker` / `paste_worker` / `capture_worker` fail closed on non-worker panes, including `@tandem_role=login` panes opened for sign-in.
 - **Assignment precedence (`assignments.json`)**: `user` > `orchestrator` > workflow `default`. Agents cannot pass `--by user` and cannot overwrite an existing user override.
 - **Activity signals & hooks**: When a worker uses `claude`, tandem installs an isolated worktree `Stop` hook (`.claude/settings.local.json`, excluded via git `info/exclude`) updating `<job_dir>/activity.json`; `team_watch.py` polls files first before `agent capture`.
 
 ### Runner, retries & action requests
 
-- **Operating loop**: The runner acquires `.agent-workspace/factory/`'s runner lock, checks CLI readiness (`broker::gate::interactive_ready`), verifies `plan-snapshot.md` against its recorded SHA-256, prepares the run worktree, and steps the workflow scheduler through interactive worker panes (`assignments.json`). Interactive runs record `"cost: not tracked"` (`max_duration_secs` and `max_retries` caps still enforce).
+- **Operating loop**: The runner acquires `.agent-workspace/factory/`'s runner lock, checks CLI readiness (`broker::gate::interactive_ready`), verifies `plan-snapshot.md` against its recorded SHA-256, prepares the run worktree, and steps the workflow scheduler through worker panes (`assignments.json`). Claude jobs record measured cost and tokens; `opencode` jobs record `"cost: not tracked"` (`max_duration_secs` and `max_retries` caps still enforce).
 - **Retries & new-hypothesis rule**: A failed stage pauses the run unless a retry provides a non-empty, distinct **new hypothesis** explaining what changed. Grant one more attempt with `tandem factory run retry <run> <stage> --hypothesis "<new hypothesis>"`.
 - **Action requests**: When a stage requires user action or input, `run.json` records the exact commands in `action_commands` so the user can resolve the blocker before running `tandem factory run resume <run>`.
 - **`result.json` schema**: `status` (`succeeded` | `failed` | `needs_input`), `summary`, `files_changed`, `artifacts`, `rationale` (required when `failed`), and `hypothesis` (required on retry).

@@ -78,6 +78,11 @@ pub struct SessionConfig {
     pub max_buffer_bytes: usize,
     pub setting_sources: Vec<SettingSource>,
     pub env: BTreeMap<String, String>,
+    /// Ask the caller about tool use (`AgentEvent::PermissionRequest`) instead of letting
+    /// the CLI deny anything that would need a prompt.
+    pub permission_prompts: bool,
+    /// `TANDEM_*` markers set by tandem itself. Never filled from a file.
+    pub tandem_env: BTreeMap<String, String>,
 }
 
 impl SessionConfig {
@@ -95,6 +100,8 @@ impl SessionConfig {
             max_buffer_bytes: DEFAULT_MAX_BUFFER_BYTES,
             setting_sources: vec![SettingSource::Project, SettingSource::User],
             env: BTreeMap::new(),
+            permission_prompts: false,
+            tandem_env: BTreeMap::new(),
         }
     }
 
@@ -130,6 +137,11 @@ impl SessionConfig {
                 return invalid(format!("env name {key:?} is invalid"));
             }
         }
+        for key in self.tandem_env.keys() {
+            if !is_tandem_env_name(key) {
+                return invalid(format!("env name {key:?} is invalid"));
+            }
+        }
         Ok(())
     }
 }
@@ -149,6 +161,8 @@ impl fmt::Debug for SessionConfig {
             .field("max_buffer_bytes", &self.max_buffer_bytes)
             .field("setting_sources", &self.setting_sources)
             .field("env", &env)
+            .field("permission_prompts", &self.permission_prompts)
+            .field("tandem_env", &self.tandem_env)
             .finish()
     }
 }
@@ -188,6 +202,15 @@ fn is_env_name(name: &str) -> bool {
         && !RESERVED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+fn is_tandem_env_name(name: &str) -> bool {
+    name.strip_prefix("TANDEM_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    })
+}
+
 fn is_tool_pattern(tool: &str) -> bool {
     !tool.is_empty()
         && tool.len() <= 200
@@ -220,10 +243,24 @@ pub enum AgentEvent {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
     },
+    PermissionRequest {
+        request_id: String,
+        tool: String,
+        input: Value,
+    },
+    PermissionCancelled {
+        request_id: String,
+    },
     Other {
         kind: String,
     },
     Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PermissionReply {
+    Allow { input: Value },
+    Deny { message: String },
 }
 
 /// One tandem-owned SDK session. Implementations hide any async runtime; callers poll
@@ -234,6 +271,11 @@ pub trait AgentSession {
     /// `Ok(None)` on timeout, `Err(SdkError::Closed)` once the stream has ended.
     fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, SdkError>;
     fn interrupt(&mut self) -> Result<(), SdkError>;
+    fn respond_permission(
+        &mut self,
+        request_id: &str,
+        reply: PermissionReply,
+    ) -> Result<(), SdkError>;
     fn close(&mut self) -> Result<(), SdkError>;
 }
 
@@ -328,6 +370,33 @@ pub fn normalize_json(value: &Value) -> Vec<AgentEvent> {
                 output_tokens: tokens("output_tokens"),
             }]
         }
+        "control_request"
+            if value.pointer("/request/subtype").and_then(Value::as_str)
+                == Some("can_use_tool") =>
+        {
+            match (
+                str_field(value, "request_id"),
+                value.get("request").and_then(|r| str_field(r, "tool_name")),
+            ) {
+                (Some(request_id), Some(tool)) => vec![AgentEvent::PermissionRequest {
+                    request_id,
+                    tool,
+                    input: value
+                        .pointer("/request/input")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                }],
+                _ => vec![AgentEvent::Other {
+                    kind: "control_request".to_string(),
+                }],
+            }
+        }
+        "control_cancel_request" => match str_field(value, "request_id") {
+            Some(request_id) => vec![AgentEvent::PermissionCancelled { request_id }],
+            None => vec![AgentEvent::Other {
+                kind: "control_cancel_request".to_string(),
+            }],
+        },
         other => vec![AgentEvent::Other {
             kind: other.chars().take(64).collect(),
         }],

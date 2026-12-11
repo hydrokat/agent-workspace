@@ -19,7 +19,9 @@ use super::auth::{
     SecretLookup, api_key_source_matches, host_env_violations, resolve_credential, session_env,
 };
 use super::control::{ControlCommand, drain};
-use super::session::{AgentEvent, AgentSession, PermissionPolicy, SdkError, SessionConfig};
+use super::session::{
+    AgentEvent, AgentSession, PermissionPolicy, PermissionReply, SdkError, SessionConfig,
+};
 use super::status::{
     AgentState, AgentStatus, HEARTBEAT_SECS, MAX_STATUS_TEXT_CHARS, clip, write_status,
 };
@@ -448,6 +450,7 @@ pub fn run(
                     turn_active = true;
                     host.set_state(AgentState::Running);
                 }
+                ControlCommand::Permission { .. } => {}
             }
         }
 
@@ -609,7 +612,19 @@ pub fn run(
                 host.line("!", &e);
                 host.heartbeat();
             }
-            AgentEvent::Other { .. } => host.heartbeat(),
+            AgentEvent::PermissionRequest {
+                request_id, tool, ..
+            } => {
+                host.line("✗", &format!("denied {tool}: workers cannot prompt"));
+                host.record("permission_denied", &tool);
+                let reply = PermissionReply::Deny {
+                    message: "Factory workers cannot ask for permission".to_string(),
+                };
+                if let Err(e) = host.deps.session.respond_permission(&request_id, reply) {
+                    return host.finish(AgentState::Failed, Some(e.to_string()));
+                }
+            }
+            AgentEvent::PermissionCancelled { .. } | AgentEvent::Other { .. } => host.heartbeat(),
         }
     }
 }

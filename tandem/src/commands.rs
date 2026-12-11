@@ -221,6 +221,33 @@ fn launch_conversation(launch: &Launch) -> Option<String> {
         })
 }
 
+/// A Factory Claude Orchestrator runs in tandem's own chat, not in a `claude` pane.
+fn chat_orchestrator_idea(spec: &AgentSpec) -> Option<&str> {
+    spec.idea
+        .as_deref()
+        .filter(|id| crate::factory::ids::is_valid_idea_id(id))
+        .filter(|_| spec.role == "orchestrator" && spec.cli == "claude")
+}
+
+fn orchestrator_chat_argv(spec: &AgentSpec, idea: &str) -> Vec<String> {
+    let mut argv = crate::selfexec::self_argv();
+    argv.extend(
+        [
+            "factory",
+            "orchestrator-chat",
+            "--idea",
+            idea,
+            "--model",
+            &spec.model,
+        ]
+        .map(str::to_string),
+    );
+    if let Some(id) = &spec.conversation {
+        argv.extend(["--resume".to_string(), id.clone()]);
+    }
+    argv
+}
+
 pub fn agent_launch(
     spec: &AgentSpec,
     coord_dir: &str,
@@ -232,11 +259,12 @@ pub fn agent_launch(
     let claude_path = claude_dir.unwrap_or(&default_claude);
 
     let mut spec = spec.clone();
-    let reopen =
-        resume && conversations::can_resume(&spec.cli, spec.conversation.as_deref(), claude_path);
+    let chat_idea = chat_orchestrator_idea(&spec).map(str::to_string);
+    let reopen = (resume || chat_idea.is_some())
+        && conversations::can_resume(&spec.cli, spec.conversation.as_deref(), claude_path);
 
     if !reopen {
-        spec.conversation = if spec.cli == "claude" {
+        spec.conversation = if spec.cli == "claude" && chat_idea.is_none() {
             Some(conversations::new_id())
         } else {
             None
@@ -259,9 +287,12 @@ pub fn agent_launch(
     let adapter = adapter_for(&spec.cli).unwrap_or_else(|_| {
         panic!("unsupported cli: {}", spec.cli);
     });
-    let argv = adapter
-        .build_argv(&spec, reopen, log_file.as_deref())
-        .unwrap_or_else(|_| vec![spec.cli.clone()]);
+    let argv = match &chat_idea {
+        Some(idea) => orchestrator_chat_argv(&spec, idea),
+        None => adapter
+            .build_argv(&spec, reopen, log_file.as_deref())
+            .unwrap_or_else(|_| vec![spec.cli.clone()]),
+    };
 
     let cli_version = versions::installed_version(&spec.cli);
     let cwd = spec
@@ -1018,6 +1049,18 @@ pub fn discard_exit_for(layout: &Layout, workspace: &Path, factory: bool) {
 }
 
 pub fn restart(layout: &mut Layout, pane_id: &str, workspace: &Path, config: &Config) {
+    relaunch_pane(layout, pane_id, workspace, config, false);
+}
+
+/// Restarts a dead agent pane, or with `replace_live` also one whose process is still up
+/// but finished, such as an ended Orchestrator chat.
+pub fn relaunch_pane(
+    layout: &mut Layout,
+    pane_id: &str,
+    workspace: &Path,
+    config: &Config,
+    replace_live: bool,
+) {
     let panes = match layout.panes() {
         Ok(p) => p,
         Err(_) => return,
@@ -1042,7 +1085,11 @@ pub fn restart(layout: &mut Layout, pane_id: &str, workspace: &Path, config: &Co
             ),
             config.factory,
         );
-        let _ = layout.restart(pane_id, &coord_str, Some(&launch));
+        let _ = if replace_live {
+            layout.restart_live(pane_id, &launch)
+        } else {
+            layout.restart(pane_id, &coord_str, Some(&launch))
+        };
     } else {
         let _ = layout.restart(pane_id, &coord_str, None);
     }

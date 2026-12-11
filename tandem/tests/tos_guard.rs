@@ -1325,3 +1325,30 @@ fn claude_factory_workers_only_via_agent_host() {
         "claude must be routed to agent-host before the interactive adapter"
     );
 }
+
+#[test]
+fn claude_factory_orchestrator_only_via_chat_host() {
+    use tandem::adapters::base::AgentSpec;
+    use tandem::commands::agent_launch;
+
+    let ws = std::env::temp_dir().join(format!("tos-guard-orch-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&ws).unwrap();
+    let idea = tandem::factory::ids::new_idea_id();
+    let argv = |cli: &str, role: &str, model: &str| {
+        let mut spec = AgentSpec::new(cli.to_string(), role, model.to_string());
+        spec.idea = Some(idea.clone());
+        agent_launch(&spec, "coord", &ws, false, Some(&ws)).argv
+    };
+    let claude = argv("claude", "orchestrator", "claude-opus-4-6");
+    assert!(
+        claude.iter().any(|a| a == "orchestrator-chat"),
+        "{claude:?}"
+    );
+    assert!(!claude.iter().any(|a| a == "claude"), "{claude:?}");
+    let opencode = argv("opencode", "orchestrator", "opencode/big-pickle");
+    assert_eq!(opencode[0], "opencode", "{opencode:?}");
+    assert!(!opencode.iter().any(|a| a == "orchestrator-chat"));
+    let tandem_mode = argv("claude", "planner", "claude-opus-4-6");
+    assert_eq!(tandem_mode[0], "claude", "{tandem_mode:?}");
+    let _ = fs::remove_dir_all(&ws);
+}

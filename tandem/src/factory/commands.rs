@@ -87,12 +87,32 @@ pub enum FactoryCommand {
     #[command(about = "manage interactive worker stage assignments and panes")]
     Agent(FactoryAgentArgs),
 
+    #[command(about = "read an idea's Claude Orchestrator chat")]
+    Orchestrator(FactoryOrchestratorArgs),
+
     #[command(
         name = "agent-host",
         hide = true,
         about = "host one Claude Agent SDK session for a Factory job (launched by tandem)"
     )]
     AgentHost(FactoryAgentHostArgs),
+
+    #[command(
+        name = "orchestrator-chat",
+        hide = true,
+        about = "chat with an idea's Claude Orchestrator (launched by tandem in its pane)"
+    )]
+    OrchestratorChat(FactoryOrchestratorChatArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryOrchestratorChatArgs {
+    #[arg(long)]
+    pub idea: String,
+    #[arg(long)]
+    pub model: String,
+    #[arg(long)]
+    pub resume: Option<String>,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -107,12 +127,86 @@ pub struct FactoryAgentArgs {
     pub command: FactoryAgentCommand,
 }
 
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryOrchestratorArgs {
+    #[command(subcommand)]
+    pub command: FactoryOrchestratorCommand,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum FactoryOrchestratorCommand {
+    #[command(about = "show chat entries, newest first read then from a cursor")]
+    Transcript(FactoryOrchestratorTranscriptArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryOrchestratorTranscriptArgs {
+    #[arg(long, help = "idea ID (i-...)")]
+    pub idea: String,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "only entries after this sequence number"
+    )]
+    pub since: u64,
+    #[arg(long, default_value_t = 200, help = "most entries to return (1-500)")]
+    pub limit: usize,
+    #[arg(long, help = "print JSON")]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryAgentStatusArgs {
+    #[arg(long, conflicts_with = "idea", help = "only agents of this run")]
+    pub run: Option<String>,
+    #[arg(long, help = "only agents of this idea")]
+    pub idea: Option<String>,
+    #[arg(long, help = "print JSON")]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AgentControlAction {
+    Message,
+    Interrupt,
+    Stop,
+    Permission,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AgentControlDecision {
+    Allow,
+    Always,
+    Deny,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryAgentControlArgs {
+    #[arg(help = "job ID, or orchestrator:<idea ID>")]
+    pub target: String,
+    pub action: AgentControlAction,
+    #[arg(long, help = "file holding the message text")]
+    pub file: Option<std::path::PathBuf>,
+    #[arg(long, help = "pending permission request ID")]
+    pub request: Option<String>,
+    #[arg(long, help = "answer to the permission request")]
+    pub decision: Option<AgentControlDecision>,
+    #[arg(long, help = "who is acting: web:<name> or tui:<name>")]
+    pub actor: String,
+    #[arg(long, help = "print JSON")]
+    pub json: bool,
+}
+
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 pub enum FactoryAgentCommand {
     #[command(about = "assign a CLI and model to a run stage")]
     Assign(FactoryAgentAssignArgs),
     #[command(about = "list worker agents for a run")]
     List(FactoryAgentListArgs),
+    #[command(about = "report agent state and cost, including Orchestrator chats")]
+    Status(FactoryAgentStatusArgs),
+    #[command(about = "message, interrupt, stop, or answer an agent (users only)")]
+    Control(FactoryAgentControlArgs),
     #[command(about = "send a message file to a running worker pane")]
     Send(FactoryAgentSendArgs),
     #[command(about = "capture recent lines from a running worker pane")]
@@ -1066,6 +1160,9 @@ pub enum FactorySettingsCommand {
 
     #[command(about = "update a factory setting (user-only)")]
     Set(FactorySettingsSetArgs),
+
+    #[command(about = "say whether a Claude API key can be found; never prints it")]
+    KeyStatus(FactorySettingsGetArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -1309,14 +1406,16 @@ fn json_flag(args: &FactoryArgs) -> bool {
             FactoryChecksCommand::Show(a) => a.json,
         },
         FactoryCommand::Settings(s_args) => match &s_args.command {
-            FactorySettingsCommand::Get(a) => a.json,
+            FactorySettingsCommand::Get(a) | FactorySettingsCommand::KeyStatus(a) => a.json,
             FactorySettingsCommand::Set(a) => a.json,
         },
         FactoryCommand::Permissions(p_args) => match &p_args.command {
             FactoryPermissionsCommand::Allow(a) | FactoryPermissionsCommand::Deny(a) => a.json,
             FactoryPermissionsCommand::Show(a) => a.json,
         },
-        FactoryCommand::Runner | FactoryCommand::AgentHost(_) => false,
+        FactoryCommand::Runner
+        | FactoryCommand::AgentHost(_)
+        | FactoryCommand::OrchestratorChat(_) => false,
         FactoryCommand::Events(a) => a.json,
         FactoryCommand::Rebuild(a) => a.json,
         FactoryCommand::Redact(r_args) => match &r_args.command {
@@ -1340,9 +1439,14 @@ fn json_flag(args: &FactoryArgs) -> bool {
             FactoryLoginCommand::Risk(a) => a.json,
             FactoryLoginCommand::AcknowledgeRisk(a) => a.json,
         },
+        FactoryCommand::Orchestrator(o) => match &o.command {
+            FactoryOrchestratorCommand::Transcript(a) => a.json,
+        },
         FactoryCommand::Agent(a_args) => match &a_args.command {
             FactoryAgentCommand::Assign(a) => a.json,
             FactoryAgentCommand::List(a) => a.json,
+            FactoryAgentCommand::Status(a) => a.json,
+            FactoryAgentCommand::Control(a) => a.json,
             FactoryAgentCommand::Send(a) => a.json,
             FactoryAgentCommand::Capture(a) => a.json,
             FactoryAgentCommand::Terminate(a) => a.json,
@@ -1754,6 +1858,59 @@ fn run_agent_host(
     run(&store, workspace, &args.job, &mut deps).code()
 }
 
+fn run_orchestrator_chat(
+    args: &FactoryOrchestratorChatArgs,
+    workspace: &Path,
+    config: &Config,
+    probe: &dyn super::login::LoginProbe,
+    stderr: &mut dyn Write,
+) -> i32 {
+    use super::sdk::chat::{Chat, ChatConfig};
+    use std::io::IsTerminal;
+    let mut refuse = |message: &str| {
+        let _ = writeln!(stderr, "{}", crate::sanitize::clean(message));
+        2
+    };
+    if !(config.factory || registry::factory_enabled(&config.state_dir, workspace)) {
+        return refuse(&CmdError::factory_disabled().message);
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return refuse("orchestrator-chat needs a terminal");
+    }
+    let store = FactoryStore::new(workspace);
+    let title = match store.get_idea(&args.idea) {
+        Ok(Some(idea)) => idea.title,
+        _ => return refuse(&format!("idea not found: {}", args.idea)),
+    };
+    let chat_config = ChatConfig {
+        workspace: workspace.to_path_buf(),
+        idea_id: args.idea.clone(),
+        model: args.model.clone(),
+        resume: args.resume.clone(),
+        cli_path: None,
+        coord_session: Some(config.session_id.clone()).filter(|s| !s.is_empty()),
+        coord_dir: Some(crate::commands::coord_dir_for(workspace, config)),
+        refusal: ensure_cli_risk_acknowledged(&store, "claude", probe, true)
+            .err()
+            .map(|e| e.message),
+    };
+    let lookup = super::sdk::auth::HostSecretLookup::for_workspace(workspace);
+    let chat = Chat::open(
+        &store,
+        chat_config,
+        Box::new(super::sdk::claude_sdk::ClaudeSdkSession::new()),
+        &lookup,
+        &std::env::vars().collect(),
+    );
+    match chat {
+        Ok(chat) => match crate::orchestrator_chat::run_chat(chat, title) {
+            Ok(()) => 0,
+            Err(e) => refuse(&e.to_string()),
+        },
+        Err(e) => refuse(&e.to_string()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_caller_io_and_probe(
     args: &FactoryArgs,
@@ -1773,6 +1930,9 @@ pub fn run_with_caller_io_and_probe(
     }
     if let FactoryCommand::AgentHost(h) = &args.command {
         return run_agent_host(h, workspace, config, stdout, stderr);
+    }
+    if let FactoryCommand::OrchestratorChat(c) = &args.command {
+        return run_orchestrator_chat(c, workspace, config, probe, stderr);
     }
     if let FactoryCommand::Doctor(doc_args) = &args.command {
         return run_doctor_command(doc_args, workspace, caller, stdin, stdout, stderr);
@@ -1969,7 +2129,7 @@ fn execute_with_probe(
                     Some(source) => read_text_input(None, Some(source), stdin)?,
                     None => String::new(),
                 };
-                ensure_cli_risk_acknowledged(&store, &a.cli, probe, false)?;
+                ensure_cli_risk_acknowledged(&store, &a.cli, probe, a.cli == "claude")?;
                 let bound = start_idea_cmd(
                     workspace,
                     config,
@@ -1989,7 +2149,7 @@ fn execute_with_probe(
                     .map_err(map_factory_error)?
                     .and_then(|i| i.orchestrator)
                 {
-                    ensure_cli_risk_acknowledged(&store, &orch.cli, probe, false)?;
+                    ensure_cli_risk_acknowledged(&store, &orch.cli, probe, orch.cli == "claude")?;
                 }
                 let idea = resume_idea_cmd(workspace, config, &a.id)?;
                 serialize_compact(&idea)
@@ -2804,6 +2964,7 @@ fn execute_with_probe(
                 return Err(CmdError::factory_disabled());
             }
             match &s_args.command {
+                FactorySettingsCommand::KeyStatus(a) => claude_key_status(a, &store, workspace),
                 FactorySettingsCommand::Get(a) => {
                     let settings = if store.exists() {
                         store.settings().map_err(map_factory_error)?
@@ -2839,9 +3000,9 @@ fn execute_with_probe(
             }
             handle_permissions_command(&p_args.command, &store, caller)
         }
-        FactoryCommand::AgentHost(_) => Err(CmdError::invalid_input(
-            "agent-host runs only as its own process".to_string(),
-        )),
+        FactoryCommand::AgentHost(_) | FactoryCommand::OrchestratorChat(_) => Err(
+            CmdError::invalid_input("this command runs only as its own process".to_string()),
+        ),
         FactoryCommand::Runner => {
             if !enabled {
                 return Err(CmdError::factory_disabled());
@@ -3153,6 +3314,14 @@ fn execute_with_probe(
                 }
             }
         },
+        FactoryCommand::Orchestrator(o) => {
+            if !enabled {
+                return Err(CmdError::factory_disabled());
+            }
+            match &o.command {
+                FactoryOrchestratorCommand::Transcript(a) => orchestrator_transcript(a, &store),
+            }
+        }
         FactoryCommand::Agent(a_args) => {
             if !enabled {
                 return Err(CmdError::factory_disabled());
@@ -3173,18 +3342,18 @@ fn ensure_cli_risk_acknowledged(
     store: &FactoryStore,
     cli: &str,
     probe: &dyn super::login::LoginProbe,
-    for_worker: bool,
+    configured_mode: bool,
 ) -> Result<(), CmdError> {
     let item = super::login::check_status(cli, probe);
     let settings = store.settings().unwrap_or_default();
-    let api_key_worker = for_worker
+    let api_key_worker = configured_mode
         && cli == "claude"
         && settings.claude_auth_mode == super::sdk::auth::ClaudeAuthMode::ApiKey;
     if !(item.installed && (item.signed_in || api_key_worker)) {
         return Ok(());
     }
     let detected = super::auth_risk::detected_method(&item);
-    let method = if for_worker {
+    let method = if configured_mode {
         super::auth_risk::factory_worker_method(cli, detected, &settings)
     } else {
         detected
@@ -3307,6 +3476,8 @@ fn handle_agent_command(
                 ))
             }
         }
+        FactoryAgentCommand::Status(a) => agent_status(a, store, &tmux),
+        FactoryAgentCommand::Control(a) => agent_control(a, store, &tmux, caller),
         FactoryAgentCommand::List(a) if a.all => {
             let list =
                 super::team::list_all_agents(store, &tmux, a.active).map_err(map_team_error)?;
@@ -3426,6 +3597,226 @@ fn handle_agent_command(
             }
         }
     }
+}
+
+fn claude_key_status(
+    args: &FactorySettingsGetArgs,
+    store: &FactoryStore,
+    workspace: &Path,
+) -> Result<String, CmdError> {
+    use super::sdk::auth::{ClaudeAuthMode, HostSecretLookup, resolve_credential};
+    let settings = if store.exists() {
+        store.settings().map_err(map_factory_error)?
+    } else {
+        FactorySettings::default()
+    };
+    let probe = FactorySettings {
+        claude_auth_mode: ClaudeAuthMode::ApiKey,
+        ..settings.clone()
+    };
+    let (source, error) =
+        match resolve_credential(&probe, &HostSecretLookup::for_workspace(workspace)) {
+            Ok(found) => (found.map(|(_, source)| source.describe()), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+    let status = serde_json::json!({
+        "mode": settings.claude_auth_mode,
+        "env_name": settings.claude_api_key_env,
+        "keychain_service": settings.claude_api_key_keychain_service,
+        "found": source.is_some(),
+        "source": source,
+        "error": error,
+    });
+    if args.json {
+        serialize_compact(&status)
+    } else {
+        serde_json::to_string_pretty(&status).map_err(|e| CmdError::invalid_input(e.to_string()))
+    }
+}
+
+fn redact_agent(info: &mut super::team::SdkAgentInfo, context: &super::redact::RedactContext) {
+    let clean = |text: &mut String| {
+        *text = super::redact::redact(text, context).into_string();
+    };
+    info.last_tool.iter_mut().for_each(clean);
+    info.error.iter_mut().for_each(clean);
+    if let Some(pending) = &mut info.pending_permission {
+        clean(&mut pending.tool);
+        clean(&mut pending.summary);
+    }
+}
+
+fn agent_status(
+    args: &FactoryAgentStatusArgs,
+    store: &FactoryStore,
+    tmux: &crate::tmux::TmuxClient,
+) -> Result<String, CmdError> {
+    if args
+        .run
+        .as_deref()
+        .is_some_and(|id| !super::ids::is_valid_run_id(id))
+        || args.idea.as_deref().is_some_and(|id| !is_valid_idea_id(id))
+    {
+        return Err(CmdError::invalid_input(
+            "invalid run or idea id".to_string(),
+        ));
+    }
+    let context = super::redact::RedactContext::from_env();
+    let mut agents = super::team::list_all_agents(store, tmux, false).map_err(map_team_error)?;
+    agents.retain(|item| {
+        args.run.as_ref().is_none_or(|id| item.agent.run_id == *id)
+            && args.idea.as_ref().is_none_or(|id| item.idea_id == *id)
+    });
+    for item in &mut agents {
+        if let Some(info) = &mut item.agent.sdk {
+            redact_agent(info, &context);
+        }
+    }
+    if args.json {
+        return serialize_compact(&agents);
+    }
+    Ok(agents
+        .iter()
+        .map(|item| format!("{}\t{}", item.agent.job_id, item.agent.job_state))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn agent_control(
+    args: &FactoryAgentControlArgs,
+    store: &FactoryStore,
+    tmux: &crate::tmux::TmuxClient,
+    caller: &super::approval::Caller<'_>,
+) -> Result<String, CmdError> {
+    use super::sdk::control::ControlCommand;
+    use super::sdk::permission::{Decision, is_user_actor_id};
+
+    super::approval::require_user(caller).map_err(map_approval_error)?;
+    if !is_user_actor_id(&args.actor) {
+        return Err(CmdError::invalid_input(
+            "--actor must be web:<name> or tui:<name>".to_string(),
+        ));
+    }
+    let actor = Actor {
+        kind: ActorKind::User,
+        id: args.actor.clone(),
+    };
+    let message_file = || {
+        args.file
+            .as_deref()
+            .ok_or_else(|| CmdError::invalid_input("message needs --file".to_string()))
+    };
+    if let Some(idea) = super::team::orchestrator_idea(&args.target) {
+        let command = match args.action {
+            AgentControlAction::Message => ControlCommand::Message {
+                text: read_message_file(message_file()?)?,
+            },
+            AgentControlAction::Interrupt => ControlCommand::Interrupt,
+            AgentControlAction::Stop => ControlCommand::Stop,
+            AgentControlAction::Permission => {
+                let (Some(request), Some(decision)) = (&args.request, args.decision) else {
+                    return Err(CmdError::invalid_input(
+                        "permission needs --request and --decision".to_string(),
+                    ));
+                };
+                ControlCommand::Permission {
+                    request_id: request.clone(),
+                    decision: match decision {
+                        AgentControlDecision::Allow => Decision::AllowOnce,
+                        AgentControlDecision::Always => Decision::AllowAlways,
+                        AgentControlDecision::Deny => Decision::Deny,
+                    },
+                    actor: args.actor.clone(),
+                }
+            }
+        };
+        super::team::control_orchestrator(store, idea, &command, &actor).map_err(map_team_error)?;
+    } else {
+        let job = args.target.as_str();
+        let run = job.split_once('.').map_or(job, |(run, _)| run);
+        match args.action {
+            AgentControlAction::Message => {
+                super::team::send_agent_message(store, tmux, run, job, message_file()?, &actor)
+            }
+            AgentControlAction::Interrupt => super::team::interrupt_agent(store, run, job, &actor),
+            AgentControlAction::Stop => {
+                super::team::terminate_agent(store, tmux, run, job, job, &actor)
+            }
+            AgentControlAction::Permission => Err(super::team::TeamError::InvalidInput(
+                "only an Orchestrator chat asks for permission".to_string(),
+            )),
+        }
+        .map_err(map_team_error)?;
+    }
+    if args.json {
+        serialize_compact(&serde_json::json!({"ok": true, "target": args.target}))
+    } else {
+        Ok(format!("Sent to {}", args.target))
+    }
+}
+
+fn read_message_file(path: &Path) -> Result<String, CmdError> {
+    super::events::reject_if_symlink(path).map_err(|e| CmdError::invalid_input(e.to_string()))?;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(super::team::MAX_SEND_MESSAGE_BYTES as u64 + 1)
+                .read_to_string(&mut text)
+        })
+        .map_err(|e| CmdError::invalid_input(format!("cannot read the message file: {e}")))?;
+    if text.trim().is_empty() || text.len() > super::team::MAX_SEND_MESSAGE_BYTES {
+        return Err(CmdError::invalid_input(
+            "the message must be non-empty and at most 64 KiB".to_string(),
+        ));
+    }
+    Ok(text)
+}
+
+fn orchestrator_transcript(
+    args: &FactoryOrchestratorTranscriptArgs,
+    store: &FactoryStore,
+) -> Result<String, CmdError> {
+    if !is_valid_idea_id(&args.idea) {
+        return Err(CmdError::invalid_input(format!(
+            "invalid idea id: {}",
+            args.idea
+        )));
+    }
+    let dir = super::sdk::chat::orchestrator_dir(store, &args.idea);
+    let context = super::redact::RedactContext::from_env();
+    let limit = args.limit.clamp(1, 500);
+    let history = super::sdk::chat::load_history(&dir);
+    let newer = history.into_iter().filter(|e| e.seq > args.since);
+    let mut entries: Vec<_> = if args.since == 0 {
+        let all: Vec<_> = newer.collect();
+        let start = all.len().saturating_sub(limit);
+        all.into_iter().skip(start).collect()
+    } else {
+        newer.take(limit).collect()
+    };
+    for entry in &mut entries {
+        entry.detail = super::redact::redact(&entry.detail, &context).into_string();
+    }
+    let agent = super::sdk::status::read_status(&dir).map(|status| {
+        let mut info =
+            super::team::SdkAgentInfo::from_status(&status, super::store::current_time());
+        redact_agent(&mut info, &context);
+        info
+    });
+    let last_seq = entries.last().map_or(args.since, |e| e.seq);
+    if args.json {
+        return serialize_compact(&serde_json::json!({
+            "idea_id": args.idea,
+            "entries": entries,
+            "last_seq": last_seq,
+            "agent": agent,
+        }));
+    }
+    Ok(entries
+        .iter()
+        .map(|e| format!("{}\t{}", e.kind, e.detail))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 fn run_models_recommend(
@@ -4314,6 +4705,21 @@ fn sync_orchestrator_conversation(
     Ok(latest)
 }
 
+fn chat_has_ended(store: &FactoryStore, idea_id: &str) -> bool {
+    let dir = super::sdk::chat::orchestrator_dir(store, idea_id);
+    super::sdk::status::read_status(&dir)
+        .is_some_and(|s| s.state.is_terminal() || s.is_stale(super::store::current_time()))
+}
+
+/// A live pane may be replaced only when it is the chat itself: `idea bind-current` can tag
+/// an ordinary session with the same idea.
+fn is_chat_pane(layout: &crate::tmux::layout::Layout, pane_id: &str) -> bool {
+    layout
+        .client
+        .run_checked(&["display-message", "-p", "-t", pane_id, "#{@tandem_runtime}"])
+        .is_ok_and(|runtime| runtime.trim() == super::worker::RUNTIME_SDK)
+}
+
 fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<Idea, CmdError> {
     if !is_valid_idea_id(idea_id) {
         return Err(CmdError::invalid_input(format!(
@@ -4346,8 +4752,17 @@ fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<I
     if let Ok(panes) = layout.panes()
         && let Some(existing) = panes.iter().find(|p| p.idea == idea.id)
     {
-        if existing.dead {
-            crate::commands::restart(&mut layout, &existing.id, workspace, config);
+        let ended_chat = orch.cli == "claude"
+            && chat_has_ended(&store, &idea.id)
+            && is_chat_pane(&layout, &existing.id);
+        if existing.dead || ended_chat {
+            crate::commands::relaunch_pane(
+                &mut layout,
+                &existing.id,
+                workspace,
+                config,
+                !existing.dead,
+            );
             let _ = layout.show_pane(&existing.id);
             let coord_dir = crate::commands::coord_dir_for(workspace, config);
             if let Ok(refreshed_panes) = layout.panes()

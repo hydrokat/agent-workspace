@@ -6,8 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Factory, Save } from "lucide-react";
+import { useAuthRisk } from "@/hooks/use-auth-risk";
+import { ClaudeAuthSettings, type ClaudeAuthDraft } from "./claude-auth-settings";
 import { ProviderLoginCard } from "./provider-login";
 import {
+  isValidKeychainService,
+  isValidKeyEnvName,
   isValidModelId,
   isValidWorkflowName,
   type FactorySettings,
@@ -21,7 +25,7 @@ interface FactorySettingsCardProps {
   onOpenTerminal?: (paneId?: string) => void;
 }
 
-interface DraftState {
+interface DraftState extends ClaudeAuthDraft {
   max_parallel_agents: string;
   default_temperature: string;
   max_review_rounds: string;
@@ -33,6 +37,14 @@ interface DraftState {
   max_duration_mins: string;
   max_retries: string;
   model_tiers: Record<string, ProviderModelTiers>;
+}
+
+function savedSignIn(s: FactorySettings): ClaudeAuthDraft {
+  return {
+    claude_auth_mode: s.claude_auth_mode ?? "subscription",
+    claude_api_key_env: s.claude_api_key_env ?? "ANTHROPIC_API_KEY",
+    claude_api_key_keychain_service: s.claude_api_key_keychain_service ?? "tandem-anthropic-api-key",
+  };
 }
 
 function settingsToDraft(s: FactorySettings): DraftState {
@@ -53,12 +65,13 @@ function settingsToDraft(s: FactorySettings): DraftState {
     max_retries:
       s.default_budget.max_retries != null ? String(s.default_budget.max_retries) : "",
     model_tiers: structuredClone(s.model_tiers ?? {}),
+    ...savedSignIn(s),
   };
 }
 
 function validateDraft(draft: DraftState): {
   error: string | null;
-  parsed?: {
+  parsed?: ClaudeAuthDraft & {
     max_parallel_agents: number;
     default_temperature: number;
     max_review_rounds: number;
@@ -133,9 +146,19 @@ function validateDraft(draft: DraftState): {
     }
   }
 
+  if (!isValidKeyEnvName(draft.claude_api_key_env)) {
+    return { error: "Key environment variable must be capital letters, digits, and underscores." };
+  }
+  if (!isValidKeychainService(draft.claude_api_key_keychain_service)) {
+    return { error: "Keychain service name has characters that are not allowed." };
+  }
+
   return {
     error: null,
     parsed: {
+      claude_auth_mode: draft.claude_auth_mode,
+      claude_api_key_env: draft.claude_api_key_env,
+      claude_api_key_keychain_service: draft.claude_api_key_keychain_service,
       max_parallel_agents: maxParallel,
       default_temperature: temp,
       max_review_rounds: rounds,
@@ -201,12 +224,17 @@ export function FactorySettingsCard({
     };
   }, [workspaceId, initialData]);
 
+  const { refresh: refreshRisk } = useAuthRisk();
   const validation = useMemo(() => (draft ? validateDraft(draft) : { error: null }), [draft]);
 
   const isDirty = useMemo(() => {
     if (!saved || !draft || !validation.parsed) return false;
     const p = validation.parsed;
+    const signIn = savedSignIn(saved);
     return (
+      p.claude_auth_mode !== signIn.claude_auth_mode ||
+      p.claude_api_key_env !== signIn.claude_api_key_env ||
+      p.claude_api_key_keychain_service !== signIn.claude_api_key_keychain_service ||
       p.max_parallel_agents !== saved.max_parallel_agents ||
       p.default_temperature !== saved.default_temperature ||
       p.max_review_rounds !== saved.max_review_rounds ||
@@ -242,6 +270,7 @@ export function FactorySettingsCard({
       setSaved(body.settings);
       setDraft(settingsToDraft(body.settings));
       setSaveSuccess("Factory settings saved and recorded in the audit timeline.");
+      void refreshRisk();
     } catch (err: unknown) {
       setSaveError(err instanceof Error ? err.message : "Failed to save factory settings");
     } finally {
@@ -422,6 +451,16 @@ export function FactorySettingsCard({
           />
         </div>
       </div>
+
+      <ClaudeAuthSettings
+        workspaceId={workspaceId}
+        draft={draft}
+        savedKey={JSON.stringify(savedSignIn(saved))}
+        onChange={(change) => {
+          setSaveSuccess(null);
+          setDraft((prev) => prev && { ...prev, ...change });
+        }}
+      />
 
       <div className="flex flex-col gap-2">
         <span className="text-xs font-semibold text-foreground uppercase tracking-wider">

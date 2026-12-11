@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::session::{AgentEvent, AgentSession, SdkError, SessionConfig};
+use super::session::{AgentEvent, AgentSession, PermissionReply, SdkError, SessionConfig};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FakeLog {
@@ -10,6 +10,7 @@ pub struct FakeLog {
     pub interrupts: u32,
     pub closed: bool,
     pub started_with: Option<String>,
+    pub replies: Vec<(String, PermissionReply)>,
 }
 
 /// Scripted session for tests: replays steps in order (`None` is an idle poll), then
@@ -65,7 +66,9 @@ impl AgentSession for FakeSession {
         let model = config.model.clone();
         self.with_log(|l| {
             l.started_with = Some(model);
-            l.prompts.push(prompt.to_string());
+            if !prompt.is_empty() {
+                l.prompts.push(prompt.to_string());
+            }
         });
         Ok(())
     }
@@ -101,6 +104,16 @@ impl AgentSession for FakeSession {
 
     fn interrupt(&mut self) -> Result<(), SdkError> {
         self.with_log(|l| l.interrupts += 1);
+        Ok(())
+    }
+
+    fn respond_permission(
+        &mut self,
+        request_id: &str,
+        reply: PermissionReply,
+    ) -> Result<(), SdkError> {
+        let id = request_id.to_string();
+        self.with_log(|l| l.replies.push((id, reply)));
         Ok(())
     }
 

@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::adapters::base::Model;
 use crate::coordination::schema::Query;
-use crate::factory::auth_risk::{RiskItem, RiskViews};
+use crate::factory::auth_risk::RiskItem;
 use crate::factory::model::{IdeaState, Risk, validate_text, validate_title};
 use crate::factory::questions;
 use crate::sanitize::clean;
@@ -744,7 +744,6 @@ pub struct FactoryTab {
     pub return_to_agents: bool,
     pub new_idea: Option<NewIdeaModal>,
     pub risks: Vec<RiskItem>,
-    pub login_risks: Vec<RiskItem>,
     pub notice: String,
     pub platform: String,
     pub workspace: Option<PathBuf>,
@@ -797,7 +796,6 @@ impl FactoryTab {
             return_to_agents: false,
             new_idea: None,
             risks: Vec::new(),
-            login_risks: Vec::new(),
             notice: String::new(),
             platform: std::env::consts::OS.to_string(),
             workspace,
@@ -836,25 +834,15 @@ impl FactoryTab {
     pub fn open_new_idea(&mut self) {
         self.notice.clear();
         let mut modal = NewIdeaModal::new(self.installed.clone(), self.model_loader.clone());
-        modal.set_risks(self.login_risks.clone());
+        modal.set_risks(self.risks.clone());
         self.new_idea = Some(modal);
         self.view = FactoryView::NewIdea;
     }
 
-    /// Same risks for the Orchestrator and the workers.
     pub fn set_risks(&mut self, risks: Vec<RiskItem>) {
-        self.set_risk_views(&RiskViews {
-            login: risks.clone(),
-            workers: risks,
-        });
-    }
-
-    pub fn set_risk_views(&mut self, views: &RiskViews) {
-        self.login_risks = views.login.clone();
         if let Some(ref mut modal) = self.new_idea {
-            modal.set_risks(views.login.clone());
+            modal.set_risks(risks.clone());
         }
-        let risks = views.workers.clone();
         if let Some(ref mut detail) = self.detail {
             detail.risks = risks.clone();
         }
@@ -1346,6 +1334,9 @@ impl FactoryTab {
                     }
                     AgentsKeyOutcome::OpenWorkerPane { pane_id } => {
                         Some(FactoryAction::OpenWorkerPane { pane_id })
+                    }
+                    AgentsKeyOutcome::ResumeOrchestrator { idea_id } => {
+                        Some(FactoryAction::OpenOrResumeOrchestrator { idea_id })
                     }
                     AgentsKeyOutcome::Refresh => Some(FactoryAction::Refresh),
                     AgentsKeyOutcome::Consumed | AgentsKeyOutcome::Ignored => None,

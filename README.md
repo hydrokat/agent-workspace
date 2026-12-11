@@ -353,21 +353,47 @@ Factory Mode is an opt-in operating mode that takes a feature or fix **from idea
 
 #### Sign-in method & risk
 
-Every Factory Mode worker, and the Orchestrator, runs as an **interactive CLI in its own tmux pane** (`claude`, `agy`, `opencode`), using **whatever login each CLI already holds on your machine** (`tandem` reads no secrets and handles no credentials). tandem never runs an AI CLI headless or non-interactively; without a tandem tmux session a run pauses instead. Before choosing how to sign in:
+Factory Mode agents use your own sign-ins. Claude agents use the **Claude auth mode** you choose below; `opencode` uses whatever you configured inside it. Before choosing how to sign in:
 
 - **Subscription vs. API key**: Using a consumer subscription in an orchestrator-driven workflow may conflict with provider terms of service. Review the 2026-11-20 terms verdicts in [`factory-provider-terms.md`](../../knowledgebase/architecture-decisions/factory-provider-terms.md):
   - `claude`: API key / Claude Console commercial terms are `allowed-with-conditions`; consumer subscription automation is `not-allowed` (gray area for local end-user workflows).
-  - `agy`: Google AI Studio API key / Vertex AI / Gemini Enterprise are `allowed-with-conditions`; consumer OAuth wrapping is `unclear`. agy does not report how it is signed in, so tandem treats it as an unknown (risky) method.
   - `opencode`: uses whichever provider/API-key configuration you set inside opencode; no terms row is verified for it yet, so tandem treats it as risky until you confirm.
 - **Risky sign-ins are your decision, with a warning**: tandem checks each signed-in CLI's method against the terms table (`tandem factory login risk [--json]`). A method is *risky* when its verdict is `not-allowed` or `unclear`, there is no verified terms row, the method cannot be detected, or the terms are past their re-verify date. Selecting a risky CLI shows a warning with the verdict and consequences (your account may be limited or suspended; an API key is safer). You confirm by typing the CLI name in the TUI or web dialog, or run `tandem factory login acknowledge-risk <cli> --method <method> --confirm <cli>`. Only you can confirm (agents are refused, exit `3`). The confirmation is recorded once per CLI and method, and asked again if the terms are re-verified or expire or the method changes. Until you confirm, a run pauses at the stage that would use that CLI and `idea start` / `agent relaunch` refuse.
-- **API-key sign-in**: To sign in with an API key instead, open **Settings → Agents & sign-in** (in TUI or `tandem-web`) or run `tandem factory login open <cli>`, which opens the CLI's own sign-in screen in an isolated tmux pane.
+- **`opencode` sign-in**: open **Settings → Agents & sign-in** (in TUI or `tandem-web`) or run `tandem factory login open opencode`, which opens the CLI's own sign-in screen in an isolated tmux pane.
+
+#### How Factory agents run
+
+| Agent | How it runs | How you talk to it |
+|---|---|---|
+| Claude worker | `tandem factory agent-host` drives the official `claude` CLI (stream-json, the Claude Agent SDK protocol) in a detached tmux pane | Run Monitor and Agents view: message, interrupt, stop, relaunch |
+| Claude Orchestrator | tandem's own chat (`tandem factory orchestrator-chat`) in the Orchestrator pane | The chat pane, or the chat panel on the idea page in `tandem-web` |
+| `opencode` worker or Orchestrator | The interactive CLI in its own tmux pane | In the pane |
+
+Gemini (`agy`) is **disabled in Factory Mode for now**. It is shown as disabled and refused with a reason; saved settings are left as they are. Tandem mode still runs it. Re-enabling it is a source change (`FACTORY_ENABLED_CLIS` in `tandem/src/factory/providers.rs` and its copy in `tandem-web`).
+
+**Claude auth mode** (Settings → Factory, or `tandem factory settings set claude_auth_mode <subscription|api_key>`) applies to Claude workers and the Orchestrator:
+
+- `subscription` (default): Claude Code's own sign-in (`claude auth login`). tandem refuses to start if API key variables are set in the environment.
+- `api_key`: tandem reads the key when a session starts, from the first of these that has it: the environment variable named by `claude_api_key_env` (default `ANTHROPIC_API_KEY`), the same variable in the tandem tmux session, or the macOS keychain service named by `claude_api_key_keychain_service`. To store it in the keychain:
+
+  ```bash
+  security add-generic-password -s tandem-anthropic-api-key -a "$USER" -w   # prompts for the key
+  ```
+
+  The key is never saved by tandem, shown, or passed on a command line. `tandem factory settings key-status` says whether one can be found and where.
+
+In both modes a session stops if the CLI reports a different key source from the one you chose.
+
+**Orchestrator chat keys:** `Enter` send, `Ctrl-J` new line, `Esc` interrupt, `PgUp`/`PgDn` scroll, `Tab` move to the transcript, `Ctrl-C` twice to close. Reading files inside the workspace and a short list of workspace scripts run without asking. Everything else waits for you: `a` allow once, `A` always for this session, `d` or `Esc` deny. "Always" covers the same tool (for shell commands, the exact same command) and never covers writes to `.agents`, `.claude`, `.agent-workspace`, `.git`, or `.mcp.json`, or commands run outside the sandbox. In `tandem-web` the same request appears as a card with **Allow once**, **Always for this session**, and **Deny**.
+
+**From the shell:** `tandem factory agent status [--run <run-id>] [--idea <idea-id>] [--json]` lists agents with their state and cost, and `tandem factory orchestrator transcript --idea <idea-id> [--json]` prints an Orchestrator conversation with secrets redacted. Only you can control agents or answer permission requests; agent sessions are refused.
 
 #### Before you start
 
 Make sure these four prerequisites are in place before starting a run:
 
 1. **A Factory Mode session**: Launch with `./run.sh --factory` (or `tandem --factory`). Normal and Factory Mode sessions cannot share the same workspace at the same time; if the other mode is active on an interactive terminal, tandem asks whether to save and terminate it before switching modes or attach to it so you can terminate it manually (non-TTY invocations exit `2`).
-2. **At least one signed-in AI CLI**: Verify `claude`, `agy`, or `opencode` is installed and signed in via **Settings → Agents & sign-in** or `tandem factory login status --json` (and `tandem factory login open <cli>`). If its sign-in method is risky, confirm it there or with `tandem factory login acknowledge-risk` (see above).
+2. **At least one signed-in AI CLI**: Verify `claude` or `opencode` is installed and signed in via **Settings → Agents & sign-in** or `tandem factory login status --json` (and `tandem factory login open <cli>`). If its sign-in method is risky, confirm it there or with `tandem factory login acknowledge-risk` (see above).
 3. **`gh` authenticated by you**: Run `gh auth login` on your machine so tandem can open a pull request on GitHub using your existing CLI session.
 4. **Confirmed check commands**: Inspect proposed `test` and `lint` commands with `tandem factory checks discover` and confirm them as the user with `tandem factory checks set --target <name> --test "<cmd>" --lint "<cmd>" --confirm <name>`.
 
@@ -375,13 +401,13 @@ Make sure these four prerequisites are in place before starting a run:
 
 Using the example idea *"Export team activity as CSV for the last 90 days"*:
 
-1. **Start an idea**: Open the **Factory** tab (`Alt+f` / `Opt+f`, or in `tandem-web`) and create an idea, picking the Orchestrator CLI (`claude`, `agy`, or `opencode`) and model, or run `tandem factory idea start --cli claude --model opus --title "Export team activity as CSV for the last 90 days"`. You see a bound Orchestrator pane open for the idea.
+1. **Start an idea**: Open the **Factory** tab (`Alt+f` / `Opt+f`, or in `tandem-web`) and create an idea, picking the Orchestrator CLI (`claude` or `opencode`) and model, or run `tandem factory idea start --cli claude --model opus --title "Export team activity as CSV for the last 90 days"`. You see a bound Orchestrator pane open for the idea: tandem's chat for `claude`, the CLI itself for `opencode`.
 2. **Talk to the Orchestrator (or run `/idea <idea text>`)**: Describe the idea directly in the Orchestrator pane, or invoke `/idea <idea text>` from chat. In Factory Mode, `/idea` automatically reuses a bound blank `Inbox` idea (or creates and binds a new Factory idea via `factory.py ensure-idea`), runs `/feasibility --save`, stores the feasibility study (`artifact put --kind feasibility`), logs assumptions (`idea assume`), advances past Gate 1 (`idea select-direction`), and stores the 5-section Factory plan (`artifact put --kind plan`), stopping at Gate 2 (`Planning`) for your review.
 3. **Answer decision-relevant questions**: Open questions tagged `idea:<id>` surface on the ideas board (`Needs you` / `Blockers`) and are answered in the **Queries** tab or `tandem-web` Queries inbox. You decide any scope or product trade-offs before planning finishes.
 4. **Review and mark `ready-for-development` (Gate 2)**: Inspect the feasibility study, versioned plan, and assumptions in the **Factory** detail view (TUI or `tandem-web`). In multi-repo workspaces (2+ linked git repositories under `codebase-symlinks/`), the Orchestrator recommends one target repository with its reasons—and recommends splitting work that spans repositories into one idea per repo (one repo per run)—and only you can confirm the target when marking ready (required in the TUI and `tandem-web` pickers; optional via `--target <name>` or `--accept-recommended-target` in CLI). Only the user can mark an idea ready (`tandem factory idea ready <id> --confirm <id> [--workflow NAME] [--target NAME | --accept-recommended-target] [--deploy]` or the UI confirmation dialog), which freezes `plan-snapshot.md` with its SHA-256 hash and creates a **queued** run (`runs/<run-id>/workflow.yaml` + `run.json`). During the `approval_grace_secs` undo window, you can undo via the banner, or withdraw a queued run (`tandem factory run withdraw <run-id> --confirm <run-id>`) and revoke `ready-for-development` (`tandem factory idea revoke-ready <id>`) before any stage starts.
-5. **Dry-run a workflow & assign stage models (optional)**: Preview what a workflow would do with `tandem factory run simulate --workflow default-delivery`. Optionally override any stage's CLI or model in **Run Monitor → Assignments** (`a` in TUI or Assignment Editor in `tandem-web`) or via `tandem factory agent assign --run <run-id> --stage <stage> --cli <cli> --model <model> --by user`; user assignments always override the Orchestrator's choices. When neither chose, the default is the cheapest capable model among your signed-in CLIs (`tandem factory models recommend --run <run-id> --stage <stage> [--complexity low|medium|high]`), and the team view shows the tier, cost basis, and number of candidates.
+5. **Dry-run a workflow & assign stage models (optional)**: Preview what a workflow would do with `tandem factory run simulate --workflow default-delivery`. Optionally override any stage's CLI or model in **Run Monitor → Assignments** (`a` in TUI or Assignment Editor in `tandem-web`) or via `tandem factory agent assign <run-id> <stage> --cli <cli> --model <model> --by user`; user assignments always override the Orchestrator's choices. When neither chose, the default is the cheapest capable model among your signed-in CLIs (`tandem factory models recommend --run <run-id> --stage <stage> [--complexity low|medium|high]`), and the team view shows the tier, cost basis, and number of candidates.
 6. **Confirm check commands**: Before `create-tests`/`develop`/`test` run, confirm `test` / `lint` commands (`tandem factory checks set --target <name> --test "<cmd>" --lint "<cmd>" --confirm <name>`).
-7. **Run through the interactive team & quality path to PR**: When the run starts, tandem prepares an isolated git worktree (`worktrees/factory-<run-id>` on `feat/<idea-id>-<slug>` — use `tandem factory run target <run-id> <repo>` if multiple repos exist) and launches an interactive tmux worker pane per stage. Monitor workers in the **Run Monitor Team** panel (`[v]iew`, `[m]essage`, `[s]top`, `[relaunch]`; interactive cost displays `cost: not tracked`):
+7. **Run through the team & quality path to PR**: When the run starts, tandem prepares an isolated git worktree (`worktrees/factory-<run-id>` on `feat/<idea-id>-<slug>` — use `tandem factory run target <run-id> <repo>` if multiple repos exist) and starts one worker per stage in its own tmux pane. Monitor workers in the **Run Monitor Team** panel (`[v]iew`, `[m]essage`, `[s]top`, `[relaunch]`; Claude workers report measured cost, `opencode` shows `cost: not tracked`):
    - `plan`: decomposes work into `slices.json` and slice task files.
    - `create-tests`: writes failing tests for the CSV export acceptance criteria inside the slice paths.
    - `develop`: implements the CSV export while preserving the tests from `create-tests`.
@@ -411,7 +437,7 @@ Queued, In development, Review, and Delivered are driven by the Factory and are 
 | `g` | Agents view (all workers across ideas) |
 | `f`, `n`, `Enter` | Filter, new idea, open (unchanged) |
 
-Below 110 columns the board shows one column at a time as a list with a `Planning (3) h/l` indicator. In the Agents view: `f` Running/All, `Enter` the run's monitor, `v` view the pane, `m` message, `s` stop (type the job id), `r` relaunch, `Esc` back. In `tandem-web`, the board supports drag-and-drop to legal columns and a keyboard `Move to...` menu on every card, a `Board | List` toggle, and an `Ideas | Agents` switch with a running-agent count.
+Below 110 columns the board shows one column at a time as a list with a `Planning (3) h/l` indicator. In the Agents view: `f` Running/All, `Enter` the run's monitor, `v` view the pane, `m` message, `i` interrupt a Claude agent (`y` confirms), `s` stop (type the job id), `r` relaunch, `Esc` back. Claude rows show session state and cost, and Orchestrator chats are listed beside workers. In `tandem-web`, the board supports drag-and-drop to legal columns and a keyboard `Move to...` menu on every card, a `Board | List` toggle, and an `Ideas | Agents` switch with a running-agent count.
 
 #### The three gates
 
@@ -447,7 +473,9 @@ Below 110 columns the board shows one column at a time as a list with a `Plannin
 #### Troubleshooting
 
 - **Mode mismatch (`exit 2`)**: Normal and Factory Mode cannot run in the same workspace simultaneously. Quit the active session (`Settings → Quit`) before switching between `./run.sh` and `./run.sh --factory`.
-- **CLI not signed in**: Run `tandem factory login status --json` or open **Settings → Agents & sign-in** to launch the CLI's native sign-in pane (`claude auth login`, `opencode auth login`, or sign in from `agy`'s own TUI), then resume the run.
+- **CLI not signed in**: Run `tandem factory login status --json` or open **Settings → Agents & sign-in** to launch the CLI's native sign-in pane (`claude auth login` or `opencode auth login`), then resume the run.
+- **No Claude API key found**: Run `tandem factory settings key-status`, then export the variable in the environment tandem starts from or add the keychain item above.
+- **Claude key source mismatch**: In `subscription` mode unset `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, or switch to `api_key` mode, then relaunch the agent.
 - **`gh` not authenticated**: Run `gh auth login` in your terminal and verify `gh auth status` succeeds before resuming the run.
 - **Check commands missing**: Run `tandem factory checks discover` to inspect detected commands, then confirm them with `tandem factory checks set --target <name> --test "<cmd>" --lint "<cmd>" --confirm <name>`.
 - **Checks failing on the base branch**: The `test` stage checks the base branch before running work so pre-existing failures are not blamed on the run. Fix the base branch first, then `tandem factory run resume <run-id>`.

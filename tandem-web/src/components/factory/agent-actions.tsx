@@ -11,15 +11,21 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import type { AgentSummary } from "@/domain/models/factory";
+import {
+  isSdkSessionLive,
+  orchestratorIdeaId,
+  type AgentControlRequest,
+  type AgentSummary,
+} from "@/domain/models/factory";
 
 export interface AgentActionsProps {
-  agent: Pick<AgentSummary, "job_id" | "pane_id" | "pane_alive">;
+  agent: Pick<AgentSummary, "job_id" | "pane_id" | "pane_alive" | "sdk">;
   busy: boolean;
   onViewPane?: (paneId: string) => void;
   onSendMessage: (jobId: string, message: string) => Promise<void>;
   onTerminate: (jobId: string, confirm: string) => Promise<void>;
   onRelaunch: (jobId: string) => Promise<void>;
+  onControl?: (request: AgentControlRequest) => Promise<void>;
 }
 
 export function AgentActions({
@@ -29,17 +35,23 @@ export function AgentActions({
   onSendMessage,
   onTerminate,
   onRelaunch,
+  onControl,
 }: AgentActionsProps) {
   const [messageOpen, setMessageOpen] = useState(false);
   const [messageText, setMessageText] = useState("");
   const [stopOpen, setStopOpen] = useState(false);
   const [stopConfirm, setStopConfirm] = useState("");
+  const [interruptOpen, setInterruptOpen] = useState(false);
   const jobId = agent.job_id;
+  const isChat = orchestratorIdeaId(jobId) !== null;
+  const live = isSdkSessionLive(agent.sdk);
+  const reachable = !isChat || live;
 
   const handleMessageSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!messageText.trim()) return;
-    await onSendMessage(jobId, messageText);
+    if (isChat) await onControl?.({ action: "message", message: messageText });
+    else await onSendMessage(jobId, messageText);
     setMessageOpen(false);
     setMessageText("");
   };
@@ -47,7 +59,8 @@ export function AgentActions({
   const handleStopSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (stopConfirm.trim() !== jobId) return;
-    await onTerminate(jobId, jobId);
+    if (isChat) await onControl?.({ action: "stop" });
+    else await onTerminate(jobId, jobId);
     setStopOpen(false);
     setStopConfirm("");
   };
@@ -67,51 +80,94 @@ export function AgentActions({
             View
           </Button>
         )}
+        {reachable && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setMessageText("");
+                setMessageOpen(true);
+              }}
+              className="min-h-9"
+            >
+              Message
+            </Button>
+            {live && onControl && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => setInterruptOpen(true)}
+                className="min-h-9"
+              >
+                Interrupt
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setStopConfirm("");
+                setStopOpen(true);
+              }}
+              className="min-h-9"
+            >
+              Stop
+            </Button>
+          </>
+        )}
         <Button
           type="button"
           variant="outline"
           size="sm"
           disabled={busy}
-          onClick={() => {
-            setMessageText("");
-            setMessageOpen(true);
-          }}
-          className="min-h-9"
-        >
-          Message
-        </Button>
-        <Button
-          type="button"
-          variant="destructive"
-          size="sm"
-          disabled={busy}
-          onClick={() => {
-            setStopConfirm("");
-            setStopOpen(true);
-          }}
-          className="min-h-9"
-        >
-          Stop
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => void onRelaunch(jobId)}
+          onClick={() =>
+            void (isChat ? onControl?.({ action: "relaunch" }) : onRelaunch(jobId))
+          }
           className="min-h-9"
         >
           Relaunch
         </Button>
       </div>
 
+      <Dialog open={interruptOpen} onOpenChange={setInterruptOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Interrupt the current turn</DialogTitle>
+            <DialogDescription>
+              The session stays open and waits for your next message.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setInterruptOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setInterruptOpen(false);
+                void onControl?.({ action: "interrupt" });
+              }}
+            >
+              Confirm interrupt
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={messageOpen} onOpenChange={setMessageOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Message worker</DialogTitle>
+            <DialogTitle>{isChat ? "Message Orchestrator" : "Message worker"}</DialogTitle>
             <DialogDescription>
-              Deliver an instruction to <span className="font-mono">{jobId}</span> via tmux
-              paste-buffer.
+              Deliver an instruction to <span className="font-mono">{jobId}</span>.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void handleMessageSubmit(e)} className="flex flex-col gap-3">
@@ -141,9 +197,11 @@ export function AgentActions({
       <Dialog open={stopOpen} onOpenChange={setStopOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Stop worker</DialogTitle>
+            <DialogTitle>{isChat ? "Stop Orchestrator" : "Stop worker"}</DialogTitle>
             <DialogDescription>
-              This kills the worker pane and marks the attempt interrupted.
+              {isChat
+                ? "This ends the Orchestrator session. Relaunch resumes it."
+                : "This kills the worker pane and marks the attempt interrupted."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => void handleStopSubmit(e)} className="flex flex-col gap-3">

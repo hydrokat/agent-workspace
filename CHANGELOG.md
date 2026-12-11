@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- **tandem's own Claude Orchestrator chat (`p-037`, Version impact: Minor)**: the Claude Orchestrator now runs in `tandem factory orchestrator-chat`, with a transcript, token and cost totals, and resume. Reading inside the workspace and a short list of workspace scripts run without asking; every other tool waits for you to allow once, allow for the session, or deny. Only a user can answer, and "always" never covers writes to workspace configuration or commands outside the sandbox.
+- **Web parity for Claude agents**: `tandem-web` shows agent state and cost, sends message, interrupt, stop, and relaunch, answers Orchestrator permission requests from a chat panel on the idea page, and sets the Claude auth mode. It shows where an API key is found, never the key.
+- **Commands**: `tandem factory agent status`, `tandem factory agent control`, `tandem factory orchestrator transcript`, and `tandem factory settings key-status`.
+
+### Changed
+
+- **Claude Orchestrators are no longer the interactive `claude` CLI**: they run in tandem's chat, so CLI slash commands and its permission screens are not available there. `/idea` and other workspace skills still work. `opencode` is unchanged.
+- **Claude auth mode covers the Orchestrator too**: it uses the same setting as workers, so every sign-in risk check judges that setting rather than the CLI's own login.
+
+### Known limitations
+
+- Starting a second idea from inside an Orchestrator chat keeps that chat listed under the first idea.
+
 ## [1.31.1] — 2026-12-11
 
 ### Fixed

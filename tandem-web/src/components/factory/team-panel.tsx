@@ -1,7 +1,7 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
-import type { AgentSummary, AssignmentSource } from "@/domain/models/factory";
+import type { AgentControlRequest, AgentSummary, AssignmentSource } from "@/domain/models/factory";
 import { AgentActions } from "./agent-actions";
 import { describeSelection, formatShortTime } from "./format";
 
@@ -13,6 +13,7 @@ interface TeamPanelProps {
   onSendMessage: (jobId: string, message: string) => Promise<void>;
   onTerminate: (jobId: string, confirm: string) => Promise<void>;
   onRelaunch: (jobId: string) => Promise<void>;
+  onControl?: (jobId: string, request: AgentControlRequest) => Promise<void>;
 }
 
 function sourceLabel(source: AssignmentSource): string {
@@ -27,6 +28,7 @@ export function TeamPanel({
   onSendMessage,
   onTerminate,
   onRelaunch,
+  onControl,
 }: TeamPanelProps) {
   return (
     <div className="rounded-md border p-3">
@@ -50,7 +52,7 @@ export function TeamPanel({
       ) : (
         <ul className="flex flex-col gap-2">
           {agents.map((agent) => {
-            const state = agent.activity?.state || agent.job_state;
+            const state = agent.sdk?.state || agent.activity?.state || agent.job_state;
             const lastStop = agent.activity?.last_stop_at;
             return (
               <li
@@ -70,6 +72,9 @@ export function TeamPanel({
                       {sourceLabel(agent.source)}
                     </Badge>
                   </div>
+                  {agent.sdk?.cost_usd != null && (
+                    <span className="font-mono">${agent.sdk.cost_usd.toFixed(2)}</span>
+                  )}
                   {lastStop != null && (
                     <span className="text-muted-foreground">{formatShortTime(lastStop)}</span>
                   )}
@@ -92,6 +97,7 @@ export function TeamPanel({
                   onSendMessage={onSendMessage}
                   onTerminate={onTerminate}
                   onRelaunch={onRelaunch}
+                  onControl={onControl && ((request) => onControl(agent.job_id, request))}
                 />
               </li>
             );

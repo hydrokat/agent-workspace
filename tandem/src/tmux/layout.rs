@@ -178,7 +178,13 @@ impl Layout {
             ("name", launch.name.as_str()),
             ("idea", launch.idea.as_str()),
         ];
-        let mut batch = Vec::with_capacity(tags.len());
+        let runtime = if launch.argv.iter().any(|a| a == "orchestrator-chat") {
+            crate::factory::worker::RUNTIME_SDK
+        } else {
+            ""
+        };
+        let tags = tags.into_iter().chain([("runtime", runtime)]);
+        let mut batch = Vec::new();
         for (name, val) in tags {
             batch.push(vec![
                 "set-option".to_string(),

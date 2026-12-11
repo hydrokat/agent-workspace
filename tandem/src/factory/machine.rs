@@ -361,6 +361,37 @@ pub enum EventData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
     },
+    #[serde(rename = "orchestrator.control")]
+    OrchestratorControl {
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chars: Option<usize>,
+    },
+    #[serde(rename = "orchestrator.session")]
+    OrchestratorSession {
+        phase: String,
+        state: String,
+        auth_mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+    #[serde(rename = "orchestrator.permission_requested")]
+    OrchestratorPermissionRequested {
+        request: String,
+        tool: String,
+        input_digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
+    #[serde(rename = "orchestrator.permission_decided")]
+    OrchestratorPermissionDecided {
+        request: String,
+        tool: String,
+        input_digest: String,
+        decision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+    },
     #[serde(rename = "approval.granted")]
     ApprovalGranted {
         gate: u8,

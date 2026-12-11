@@ -336,6 +336,7 @@ export type FactoryErrorCode =
   | "invalid_input"
   | "forbidden"
   | "factory_disabled"
+  | "rate_limited"
   | "gate_not_met"
   | "internal_error";
 
@@ -361,6 +362,9 @@ export interface FactorySettings {
   default_budget: FactoryBudget;
   default_worker_cli?: "auto" | FactoryCli;
   orchestrator_may_choose?: boolean;
+  claude_auth_mode?: "subscription" | "api_key";
+  claude_api_key_env?: string;
+  claude_api_key_keychain_service?: string;
   model_tiers: Record<string, ProviderModelTiers>;
   checks: Record<string, unknown>;
   deploy_commands: Record<string, unknown>;
@@ -690,6 +694,95 @@ export interface AgentSummary {
   activity?: WorkerActivity | null;
   has_result: boolean;
   result_status?: string | null;
+  runtime?: string;
+  sdk?: SdkAgentInfo | null;
+}
+
+export interface PendingPermission {
+  request_id: string;
+  tool: string;
+  summary: string;
+}
+
+/** What an agent host or Orchestrator chat last reported. */
+export interface SdkAgentInfo {
+  state: string;
+  stale: boolean;
+  auth_mode: string;
+  turns?: number;
+  cost_usd?: number | null;
+  last_tool?: string | null;
+  error?: string | null;
+  pending_permission?: PendingPermission | null;
+}
+
+export interface TranscriptEntry {
+  seq: number;
+  ts: number;
+  kind: string;
+  detail: string;
+}
+
+export interface TranscriptPage {
+  idea_id: string;
+  entries: TranscriptEntry[];
+  last_seq: number;
+  agent: SdkAgentInfo | null;
+}
+
+export type AgentControlAction = "message" | "interrupt" | "stop" | "permission" | "relaunch";
+export type PermissionDecision = "allow" | "always" | "deny";
+
+export interface AgentControlRequest {
+  action: AgentControlAction;
+  message?: string;
+  requestId?: string;
+  decision?: PermissionDecision;
+}
+
+export interface ClaudeKeyStatus {
+  mode: "subscription" | "api_key";
+  env_name: string;
+  keychain_service: string;
+  found: boolean;
+  source: string | null;
+  error: string | null;
+}
+
+const ORCHESTRATOR_PREFIX = "orchestrator:";
+
+export function orchestratorIdeaId(agentId: string): string | null {
+  if (!agentId.startsWith(ORCHESTRATOR_PREFIX)) return null;
+  const ideaId = agentId.slice(ORCHESTRATOR_PREFIX.length);
+  return isValidIdeaId(ideaId) ? ideaId : null;
+}
+
+export function isValidAgentTarget(agentId: string): boolean {
+  return (
+    orchestratorIdeaId(agentId) !== null ||
+    (/^r-[a-z0-9]{8}\./.test(agentId) && isValidAgentJobId(agentId))
+  );
+}
+
+/** Whether a session can still take a message, interrupt, or stop. */
+export function isSdkSessionLive(info: SdkAgentInfo | null | undefined): boolean {
+  return (
+    !!info &&
+    !info.stale &&
+    ["starting", "running", "idle", "awaiting input", "interrupted"].includes(info.state)
+  );
+}
+
+export function isValidKeyEnvName(name: string): boolean {
+  return /^[A-Z_][A-Z0-9_]{0,63}$/.test(name);
+}
+
+export function isValidKeychainService(service: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service) && !service.includes("..");
+}
+
+export function isValidPermissionRequestId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 }
 
 export interface GlobalAgentSummary extends AgentSummary {
@@ -709,6 +802,9 @@ export interface AllAgentsPayload {
 export function isListableGlobalAgent(value: unknown): value is GlobalAgentSummary {
   if (value === null || typeof value !== "object") return false;
   const agent = value as Partial<GlobalAgentSummary>;
+  if (typeof agent.job_id === "string" && orchestratorIdeaId(agent.job_id) !== null) {
+    return agent.run_id === "" && orchestratorIdeaId(agent.job_id) === agent.idea_id;
+  }
   return (
     typeof agent.idea_id === "string" &&
     isValidIdeaId(agent.idea_id) &&

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isValidAgentJobId,
   isValidRunId,
+  isValidAgentTarget,
+  type AgentControlRequest,
   type GlobalAgentSummary,
 } from "@/domain/models/factory";
 
@@ -119,5 +121,46 @@ export function useFactoryAgents({
     [act]
   );
 
-  return { agents, loading, error, busy, actionError, refresh, sendMessage, terminate, relaunch };
+  const control = useCallback(
+    async (agentId: string, request: AgentControlRequest) => {
+      if (!workspaceId) return;
+      if (!isValidAgentTarget(agentId)) {
+        setActionError("Invalid agent id.");
+        return;
+      }
+      setBusy(true);
+      setActionError(null);
+      const failed = `Could not ${request.action} the agent`;
+      try {
+        const res = await fetch(
+          `/api/workspaces/${workspaceId}/factory/agents/${encodeURIComponent(agentId)}/control`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(request),
+          }
+        );
+        if (!res.ok) setActionError(await messageOf(res, failed));
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : failed);
+      } finally {
+        setBusy(false);
+      }
+      await refresh();
+    },
+    [workspaceId, refresh]
+  );
+
+  return {
+    agents,
+    loading,
+    error,
+    busy,
+    actionError,
+    refresh,
+    sendMessage,
+    terminate,
+    relaunch,
+    control,
+  };
 }
