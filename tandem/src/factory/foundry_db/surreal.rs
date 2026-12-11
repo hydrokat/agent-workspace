@@ -14,12 +14,12 @@ use surrealdb_types::{Action, RecordIdKey, Value as DbValue};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use super::SCHEMA;
 use super::{
     CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table,
     guard_symlink, private_dir, private_file, storable, validate_id,
 };
 
-pub const SCHEMA: &str = include_str!("schema.surql");
 const ENGINE_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct SurrealKvDb {

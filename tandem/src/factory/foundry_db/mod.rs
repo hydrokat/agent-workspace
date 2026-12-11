@@ -10,6 +10,7 @@ mod markdown;
 pub mod migrate;
 pub mod models;
 pub mod repo;
+mod schema;
 mod surreal;
 pub mod sync;
 
@@ -23,7 +24,8 @@ use tokio::task::JoinSet;
 use crate::factory::events::{reject_if_symlink, set_private_dir_mode, set_private_file_mode};
 
 pub use fake::FakeFoundryDb;
-pub use surreal::{SCHEMA, SurrealKvDb};
+pub use schema::SCHEMA;
+pub use surreal::SurrealKvDb;
 
 pub(crate) const CHANGE_BUFFER: usize = 1024;
 pub const MAX_RECORD_ID_BYTES: usize = 256;

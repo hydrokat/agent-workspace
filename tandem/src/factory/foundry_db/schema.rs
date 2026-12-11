@@ -1,4 +1,7 @@
--- Canonical Foundry schema. tandem applies it on every open.
+//! Canonical Foundry schema. It lives in a `.rs` file because only those ship with
+//! the package; `bootstrap` writes a copy to `.factory/schema.surql` for reading.
+
+pub const SCHEMA: &str = r#"-- Canonical Foundry schema. tandem applies it on every open.
 
 DEFINE TABLE OVERWRITE factory_state SCHEMAFULL;
 DEFINE FIELD OVERWRITE status ON factory_state TYPE string;
@@ -125,3 +128,4 @@ DEFINE FIELD OVERWRITE actor ON audit_log TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE action ON audit_log TYPE string;
 DEFINE FIELD OVERWRITE subject ON audit_log TYPE string;
 DEFINE FIELD OVERWRITE details ON audit_log TYPE object FLEXIBLE;
+"#;
