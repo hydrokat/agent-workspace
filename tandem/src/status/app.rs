@@ -233,7 +233,8 @@ pub struct StatusApp {
     pub factory_tab: crate::status::factory_tab::FactoryTab,
     pub risks: Vec<crate::factory::auth_risk::RiskItem>,
     pub risk_confirm: Option<crate::status::risk_confirm::RiskConfirm>,
-    risk_rx: Option<Receiver<Vec<crate::factory::auth_risk::RiskItem>>>,
+    risk_views: crate::factory::auth_risk::RiskViews,
+    risk_rx: Option<Receiver<crate::factory::auth_risk::RiskViews>>,
     pub model_report: Option<crate::factory::model_catalog::ModelVerificationReport>,
     pub model_picker: Option<crate::status::model_picker::ModelUpdatePicker>,
     model_rx: Option<Receiver<crate::factory::model_catalog::ModelVerificationReport>>,
@@ -322,6 +323,7 @@ impl StatusApp {
             settings_tab: crate::status::settings_tab::SettingsTab::default(),
             risks: Vec::new(),
             risk_confirm: None,
+            risk_views: Default::default(),
             risk_rx: None,
             model_report: None,
             model_picker: None,
@@ -756,10 +758,19 @@ impl StatusApp {
             .unwrap_or(false)
     }
 
+    /// Same risks for the Orchestrator and the workers.
     pub fn set_risks(&mut self, risks: Vec<crate::factory::auth_risk::RiskItem>) {
-        self.settings_tab.set_risks(risks.clone());
-        self.factory_tab.set_risks(risks.clone());
-        self.risks = risks;
+        self.set_risk_views(crate::factory::auth_risk::RiskViews {
+            login: risks.clone(),
+            workers: risks,
+        });
+    }
+
+    pub fn set_risk_views(&mut self, views: crate::factory::auth_risk::RiskViews) {
+        self.risks = views.unconfirmed_first();
+        self.settings_tab.set_risks(self.risks.clone());
+        self.factory_tab.set_risk_views(&views);
+        self.risk_views = views;
         self.dirty = true;
     }
 
@@ -774,13 +785,13 @@ impl StatusApp {
             let probe = crate::factory::login::HostLoginProbe;
             let items = crate::factory::login::all_statuses(&probe);
             let store = crate::factory::store::FactoryStore::new(&workspace);
-            let risks = crate::factory::auth_risk::risk_report(
+            let views = crate::factory::auth_risk::risk_views(
                 &store,
                 &items,
                 &crate::factory::dates::today_iso_date(),
                 crate::factory::broker::terms::PROVIDER_TERMS,
             );
-            let _ = tx.send(risks);
+            let _ = tx.send(views);
         });
     }
 
@@ -981,9 +992,9 @@ impl StatusApp {
             return;
         };
         match rx.try_recv() {
-            Ok(risks) => {
+            Ok(views) => {
                 self.risk_rx = None;
-                self.set_risks(risks);
+                self.set_risk_views(views);
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.risk_rx = None;
@@ -992,14 +1003,10 @@ impl StatusApp {
         }
     }
 
-    fn mark_risk_acknowledged(&mut self, cli: &str) {
-        let mut risks = self.risks.clone();
-        for item in risks.iter_mut().filter(|r| r.cli == cli) {
-            item.risk = Some("acknowledged".to_string());
-            item.acknowledge_command = None;
-            item.reason = None;
-        }
-        self.set_risks(risks);
+    fn mark_risk_acknowledged(&mut self, cli: &str, method: &str) {
+        let mut views = self.risk_views.clone();
+        views.mark_acknowledged(cli, method);
+        self.set_risk_views(views);
     }
 
     pub fn open_risk_confirm(&mut self, cli: &str) {
@@ -1036,7 +1043,7 @@ impl StatusApp {
                         self.risk_confirm = None;
                         self.factory_tab.notice =
                             format!("Acknowledged {} sign-in risk ({}).", item.cli, item.method);
-                        self.mark_risk_acknowledged(&item.cli);
+                        self.mark_risk_acknowledged(&item.cli, &item.method);
                     }
                     Err(err) => {
                         if let Some(ref mut c) = self.risk_confirm {
@@ -1089,7 +1096,7 @@ impl StatusApp {
                 text,
             } => {
                 if let Some(msg) =
-                    crate::status::risk_confirm::risk_block_message(&self.risks, &cli)
+                    crate::status::risk_confirm::risk_block_message(&self.risk_views.login, &cli)
                 {
                     self.factory_tab.notice = msg;
                     self.open_risk_confirm(&cli);

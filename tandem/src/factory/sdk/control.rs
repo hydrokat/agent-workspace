@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::factory::events::{reject_if_symlink, set_private_file_mode};
+use crate::factory::events::reject_if_symlink;
 use crate::factory::store::write_atomic;
 
 pub const CONTROL_DIR: &str = "control";
@@ -96,6 +96,17 @@ fn pending_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Drops everything queued, so a command meant for one session never reaches the next.
+pub fn clear(job_dir: &Path) {
+    let dir = control_dir(job_dir);
+    if reject_if_symlink(&dir).is_err() {
+        return;
+    }
+    for path in pending_files(&dir) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 pub fn enqueue(job_dir: &Path, command: &ControlCommand) -> Result<PathBuf, ControlError> {
     command.validate()?;
     let dir = control_dir(job_dir);
@@ -115,7 +126,6 @@ pub fn enqueue(job_dir: &Path, command: &ControlCommand) -> Result<PathBuf, Cont
     ));
     let raw = serde_json::to_vec(command).map_err(io_err)?;
     write_atomic(&path, &raw).map_err(io_err)?;
-    set_private_file_mode(&path).map_err(io_err)?;
     Ok(path)
 }
 

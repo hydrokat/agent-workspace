@@ -8,7 +8,6 @@ use std::time::Duration;
 use common::TempDir;
 use common::factory_fixture::user_caller;
 use tandem::factory::broker::job::job_dir;
-use tandem::factory::sdk::AgentEvent;
 use tandem::factory::sdk::auth::SecretLookup;
 use tandem::factory::sdk::control::{self, ControlCommand};
 use tandem::factory::sdk::fake::FakeSession;
@@ -17,6 +16,7 @@ use tandem::factory::sdk::host::{
     append_transcript, load_host_config, run, write_host_config,
 };
 use tandem::factory::sdk::status::{AgentState, AgentStatus, read_status};
+use tandem::factory::sdk::{AgentEvent, AgentSession, SdkError, SessionConfig};
 use tandem::factory::settings;
 use tandem::factory::store::FactoryStore;
 
@@ -596,4 +596,235 @@ fn rendered_text_is_sanitized_and_redacted() {
     assert!(!out.contains(KEY), "{out}");
     let transcript = std::fs::read_to_string(f.job.join(TRANSCRIPT_FILE)).unwrap();
     assert!(!transcript.contains(KEY));
+}
+
+fn result_with_cost(cost: f64) -> AgentEvent {
+    match result_ok() {
+        AgentEvent::Result {
+            session_id,
+            subtype,
+            is_error,
+            num_turns,
+            input_tokens,
+            output_tokens,
+            ..
+        } => AgentEvent::Result {
+            session_id,
+            subtype,
+            is_error,
+            num_turns,
+            cost_usd: Some(cost),
+            input_tokens,
+            output_tokens,
+        },
+        other => other,
+    }
+}
+
+fn queue_message(f: &Fixture, text: &str) {
+    control::enqueue(
+        &f.job,
+        &ControlCommand::Message {
+            text: text.to_string(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_message_queued_behind_the_current_turn_gets_its_own_turn() {
+    let f = fixture();
+    queue_message(&f, "also add tests");
+    let mut session = FakeSession::with_steps(vec![
+        Some(init(None)),
+        Some(result_with_cost(0.84)),
+        None,
+        Some(init(None)),
+        Some(AgentEvent::AssistantText("adding tests".to_string())),
+        Some(result_with_cost(1.10)),
+    ]);
+    let (exit, out) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        BTreeMap::new(),
+        &StepClock::new(100),
+    );
+    assert_eq!(exit, HostExit::Completed, "{out}");
+    assert!(out.contains("adding tests"), "{out}");
+    let status = read_status(&f.job).unwrap();
+    assert_eq!(status.state, AgentState::Completed);
+    assert_eq!(
+        status.cost_usd,
+        Some(1.10),
+        "the CLI reports a running total, not a per-turn price"
+    );
+    assert_eq!(status.turns, 24);
+    let events = std::fs::read_to_string(f.store.root.join("events.jsonl")).unwrap();
+    assert_eq!(
+        events.matches("\"phase\":\"started\"").count(),
+        1,
+        "init repeats every turn but the session starts once: {events}"
+    );
+}
+
+#[test]
+fn a_message_folded_into_the_turn_still_ends_the_session() {
+    let f = fixture();
+    queue_message(&f, "also add tests");
+    let mut session = FakeSession::new(vec![init(None), result_ok()]).hold_open();
+    let (exit, out) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        BTreeMap::new(),
+        &StepClock::new(500),
+    );
+    assert_eq!(exit, HostExit::Completed, "{out}");
+    assert_eq!(read_status(&f.job).unwrap().state, AgentState::Completed);
+}
+
+#[test]
+fn an_interrupt_with_no_turn_running_does_not_taint_the_next_turn() {
+    let f = fixture();
+    control::enqueue(&f.job, &ControlCommand::Interrupt).unwrap();
+    let mut steps = vec![Some(init(None)), Some(result_ok())];
+    steps.extend(std::iter::repeat_n(None, 200));
+    steps.push(Some(result_ok()));
+    let mut session = FakeSession::with_steps(steps);
+    let log = session.shared_log();
+    let job = f.job.clone();
+    let driver = std::thread::spawn(move || {
+        for _ in 0..200 {
+            if read_status(&job).is_some_and(|s| s.state == AgentState::AwaitingInput) {
+                control::enqueue(&job, &ControlCommand::Interrupt).unwrap();
+                control::enqueue(
+                    &job,
+                    &ControlCommand::Message {
+                        text: "carry on".to_string(),
+                    },
+                )
+                .unwrap();
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    });
+    let clock = SystemClock::default();
+    let (exit, out) = run_with(&f, &mut session, &Keys::default(), BTreeMap::new(), &clock);
+    assert!(driver.join().unwrap(), "never awaited input: {out}");
+    assert_eq!(exit, HostExit::Completed, "{out}");
+    assert_eq!(log.lock().unwrap().interrupts, 1, "{out}");
+}
+
+#[test]
+fn a_finished_host_discards_what_is_still_queued() {
+    let f = fixture();
+    control::enqueue(&f.job, &ControlCommand::Stop).unwrap();
+    queue_message(&f, "for the old session");
+    let mut leaked = BTreeMap::new();
+    leaked.insert("ANTHROPIC_API_KEY".to_string(), KEY.to_string());
+    let mut session = FakeSession::new(vec![]);
+    let (exit, _) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        leaked,
+        &StepClock::new(10),
+    );
+    assert_eq!(exit, HostExit::Failed);
+    assert!(control::drain(&f.job).is_empty());
+}
+
+struct MessageAfterFirstResult {
+    inner: FakeSession,
+    job: PathBuf,
+    sent: bool,
+}
+
+impl AgentSession for MessageAfterFirstResult {
+    fn start(&mut self, config: &SessionConfig, prompt: &str) -> Result<(), SdkError> {
+        self.inner.start(config, prompt)
+    }
+    fn send(&mut self, text: &str) -> Result<(), SdkError> {
+        self.inner.send(text)
+    }
+    fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, SdkError> {
+        let event = self.inner.next_event(timeout)?;
+        if !self.sent && matches!(event, Some(AgentEvent::Result { .. })) {
+            self.sent = true;
+            control::enqueue(
+                &self.job,
+                &ControlCommand::Message {
+                    text: "one more".to_string(),
+                },
+            )
+            .unwrap();
+        }
+        Ok(event)
+    }
+    fn interrupt(&mut self) -> Result<(), SdkError> {
+        self.inner.interrupt()
+    }
+    fn close(&mut self) -> Result<(), SdkError> {
+        self.inner.close()
+    }
+}
+
+#[test]
+fn a_message_sent_while_waiting_for_a_queued_turn_gets_one_too() {
+    let f = fixture();
+    queue_message(&f, "also add tests");
+    let mut steps = vec![Some(init(None)), Some(result_with_cost(0.84))];
+    steps.extend(std::iter::repeat_n(None, 12));
+    steps.push(Some(AgentEvent::AssistantText("one more done".to_string())));
+    steps.push(Some(result_with_cost(1.10)));
+    let mut session = MessageAfterFirstResult {
+        inner: FakeSession::with_steps(steps),
+        job: f.job.clone(),
+        sent: false,
+    };
+    let clock = StepClock::new(500);
+    let mut out = Vec::new();
+    let exit = run(
+        &f.store,
+        &f.ws,
+        &f.job,
+        &mut HostDeps {
+            session: &mut session,
+            lookup: &Keys::default(),
+            host_env: BTreeMap::new(),
+            out: &mut out,
+            clock: &clock,
+            poll: Duration::from_millis(5),
+        },
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(exit, HostExit::Completed, "{out}");
+    assert!(out.contains("one more done"), "{out}");
+    assert_eq!(read_status(&f.job).unwrap().cost_usd, Some(1.10));
+}
+
+#[test]
+fn queuing_reports_success_when_the_host_takes_the_command_at_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = fixture();
+    let done = AtomicBool::new(false);
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    control::clear(&f.job);
+                }
+            });
+        }
+        let failures = (0..300)
+            .filter_map(|_| control::enqueue(&f.job, &ControlCommand::Interrupt).err())
+            .map(|e| e.to_string())
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        failures
+    });
+    assert!(failures.is_empty(), "{failures:?}");
 }

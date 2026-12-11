@@ -32,6 +32,8 @@ pub const MAX_TIME_LIMIT_SECS: u64 = 24 * 60 * 60;
 const MAX_HOST_FILE_BYTES: u64 = 64 * 1024;
 const MAX_PROMPT_FILE_BYTES: u64 = 1024 * 1024;
 const INTERRUPT_GRACE: Duration = Duration::from_secs(10);
+/// How long a finished turn waits for the next one when a message was sent during it.
+const QUEUED_TURN_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostExit {
@@ -315,6 +317,7 @@ impl Host<'_, '_> {
 
     fn finish(&mut self, state: AgentState, error: Option<String>) -> HostExit {
         let _ = self.deps.session.close();
+        super::control::clear(&self.job_dir);
         if let Some(e) = &error {
             let e = self.clean(e);
             self.line("✗", &format!("{}: {e}", state.label()));
@@ -413,6 +416,9 @@ pub fn run(
     let limit = Duration::from_secs(config.time_limit_secs);
     let mut interrupt_pending = false;
     let mut deadline_hit_at: Option<Duration> = None;
+    let mut turn_active = true;
+    let mut message_in_turn = false;
+    let mut settling: Option<(Duration, AgentState, Option<String>)> = None;
     loop {
         for cmd in drain(&host.job_dir) {
             match cmd {
@@ -424,7 +430,7 @@ pub fn run(
                 ControlCommand::Interrupt => {
                     host.line("‖", "interrupt requested");
                     host.record("control", "interrupt");
-                    if host.deps.session.interrupt().is_ok() {
+                    if turn_active && host.deps.session.interrupt().is_ok() {
                         interrupt_pending = true;
                         host.set_state(AgentState::Interrupted);
                     }
@@ -438,12 +444,20 @@ pub fn run(
                     if let Err(e) = host.deps.session.send(&text) {
                         return host.finish(AgentState::Failed, Some(e.to_string()));
                     }
+                    message_in_turn |= settling.take().is_some() || turn_active;
+                    turn_active = true;
                     host.set_state(AgentState::Running);
                 }
             }
         }
 
         let elapsed = host.deps.clock.elapsed();
+        if let Some((since, state, error)) = &settling
+            && elapsed.saturating_sub(*since) >= QUEUED_TURN_GRACE
+        {
+            let (state, error) = (*state, error.clone());
+            return host.finish(state, error);
+        }
         match deadline_hit_at {
             None if elapsed >= limit => {
                 deadline_hit_at = Some(elapsed);
@@ -466,6 +480,9 @@ pub fn run(
                 continue;
             }
             Err(SdkError::Closed) => {
+                if let Some((_, state, error)) = settling.take() {
+                    return host.finish(state, error);
+                }
                 return match host.status.state {
                     AgentState::Completed => host.finish(AgentState::Completed, None),
                     AgentState::AwaitingInput | AgentState::Interrupted => {
@@ -504,12 +521,16 @@ pub fn run(
                         model.as_deref().unwrap_or(&config.model)
                     ),
                 );
-                host.record("init", &session_id);
-                host.status.session_id = Some(session_id);
-                host.save();
-                host.audit_session("started");
+                (turn_active, settling) = (true, None);
+                if host.status.session_id.as_deref() != Some(session_id.as_str()) {
+                    host.record("init", &session_id);
+                    host.status.session_id = Some(session_id);
+                    host.save();
+                    host.audit_session("started");
+                }
             }
             AgentEvent::AssistantText(text) => {
+                (turn_active, settling) = (true, None);
                 host.line("◆", &clip(&text, 400));
                 host.record("assistant", &text);
                 host.status.last_text = Some(host.clean(&clip(&text, MAX_STATUS_TEXT_CHARS)));
@@ -517,6 +538,7 @@ pub fn run(
                 host.heartbeat();
             }
             AgentEvent::ToolUse { name, summary } => {
+                (turn_active, settling) = (true, None);
                 let label = format!("{name} {summary}");
                 host.line("⚙", &format!("tool {label}"));
                 host.record("tool", &label);
@@ -541,10 +563,7 @@ pub fn run(
             } => {
                 host.status.session_id = Some(session_id);
                 host.status.turns = host.status.turns.saturating_add(num_turns);
-                host.status.cost_usd = match (host.status.cost_usd, cost_usd) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    (a, b) => a.or(b),
-                };
+                host.status.cost_usd = cost_usd.or(host.status.cost_usd);
                 host.status.input_tokens = sum(host.status.input_tokens, input_tokens);
                 host.status.output_tokens = sum(host.status.output_tokens, output_tokens);
                 host.record("result", &subtype);
@@ -558,6 +577,8 @@ pub fn run(
                     host.status.input_tokens.unwrap_or(0),
                     host.status.output_tokens.unwrap_or(0)
                 );
+                turn_active = false;
+                let queued = std::mem::take(&mut message_in_turn);
                 if interrupt_pending && deadline_hit_at.is_none() {
                     interrupt_pending = false;
                     host.line(
@@ -570,16 +591,23 @@ pub fn run(
                         AgentState::Stopped,
                         Some(format!("time limit of {}s reached", config.time_limit_secs)),
                     );
-                } else if is_error {
-                    return host.finish(AgentState::Failed, Some(summary));
                 } else {
-                    host.line("✓", &format!("completed · {summary}"));
-                    return host.finish(AgentState::Completed, None);
+                    let (state, error) = if is_error {
+                        (AgentState::Failed, Some(summary))
+                    } else {
+                        host.line("✓", &format!("completed · {summary}"));
+                        (AgentState::Completed, None)
+                    };
+                    if !queued {
+                        return host.finish(state, error);
+                    }
+                    settling = Some((host.deps.clock.elapsed(), state, error));
                 }
             }
             AgentEvent::Error(e) => {
                 host.record("error", &e);
                 host.line("!", &e);
+                host.heartbeat();
             }
             AgentEvent::Other { .. } => host.heartbeat(),
         }

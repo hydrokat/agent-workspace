@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Claude workers could fail during a quiet stretch (Version impact: Patch)**: the `claude-agent-sdk` crate ended the session after 30 s without output from the CLI. tandem now speaks stream-json to the `claude` CLI itself (`factory/sdk/claude_sdk.rs`), and the `claude-agent-sdk` and `tokio` dependencies are removed.
+- **Interrupt did nothing**: it was sent in a shape the CLI ignores, so it also never enforced the time limit gracefully. An interrupt with no turn running is now ignored.
+- **A message sent during a turn could be lost**: the agent host now waits briefly for a queued follow-up turn before finishing, and no longer adds the CLI's running cost total once per turn.
+- **Commands could reach the wrong session**: the control inbox is cleared at launch and when a session ends, and messages or interrupts for a finished or unresponsive agent are refused with a prompt to relaunch.
+- **Stop could lose the final status**: closing a session now takes at most 1.5 s, inside the 3 s that Stop waits.
+- **Sign-in risk was judged on the wrong login**: starting an idea is judged on the CLI's own sign-in, which the Orchestrator uses; worker screens are judged on the Claude auth mode; Settings and `factory login risk` show whichever still needs confirming.
+
 ## [1.31.0] — 2026-12-10
 
 ### Added
