@@ -298,9 +298,22 @@ fn stub_session(dir: &Path, body: &str) -> ClaudeSdkSession {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     let mut cfg = config(dir);
     cfg.cli_path = Some(path);
-    let mut session = ClaudeSdkSession::new();
-    session.start(&cfg, "hello").unwrap();
-    session
+    start_stub(&cfg)
+}
+
+/// Linux can refuse to run a just-written script while another test's fork still holds it.
+fn start_stub(cfg: &SessionConfig) -> ClaudeSdkSession {
+    for _ in 0..50 {
+        let mut session = ClaudeSdkSession::new();
+        match session.start(cfg, "hello") {
+            Ok(()) => return session,
+            Err(e) if e.to_string().contains("Text file busy") => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    panic!("stub stayed busy");
 }
 
 fn next(session: &mut ClaudeSdkSession) -> AgentEvent {
@@ -411,8 +424,7 @@ fn an_oversized_line_is_skipped_and_the_stream_continues() {
     let mut cfg = config(&dir);
     cfg.cli_path = Some(path);
     cfg.max_buffer_bytes = 1024;
-    let mut session = ClaudeSdkSession::new();
-    session.start(&cfg, "hello").unwrap();
+    let mut session = start_stub(&cfg);
 
     assert!(matches!(next(&mut session), AgentEvent::Error(e) if e.contains("size limit")));
     assert!(matches!(next(&mut session), AgentEvent::Result { .. }));
@@ -450,4 +462,43 @@ fn cli_lookup_skips_relative_path_entries() {
         find_cli(Some(absolute.as_os_str()), None),
         Some(absolute.join("claude"))
     );
+}
+
+#[test]
+fn a_cli_that_dies_is_noticed_even_if_a_child_keeps_its_output_open() {
+    let dir = tempdir();
+    let mut session = stub_session(&dir, "read -r _l; sleep 20 & echo 'crashed' >&2; exit 3");
+    let started = std::time::Instant::now();
+    loop {
+        match session.next_event(Duration::from_millis(200)).unwrap() {
+            Some(AgentEvent::Error(e)) => {
+                assert!(e.contains("crashed"), "{e}");
+                break;
+            }
+            Some(other) => panic!("unexpected {other:?}"),
+            None => assert!(
+                started.elapsed() < Duration::from_secs(8),
+                "the exit went unnoticed"
+            ),
+        }
+    }
+    assert!(matches!(
+        session.next_event(Duration::from_millis(200)),
+        Err(tandem::factory::sdk::SdkError::Closed)
+    ));
+}
+
+#[test]
+fn cli_lookup_skips_a_file_that_cannot_be_run() {
+    use tandem::factory::sdk::claude_sdk::find_cli;
+    let dir = tempdir();
+    let plain = dir.join("plain");
+    let runnable = dir.join("runnable");
+    for (folder, mode) in [(&plain, 0o644), (&runnable, 0o755)] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("claude"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(folder.join("claude"), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let path = std::env::join_paths([&plain, &runnable]).unwrap();
+    assert_eq!(find_cli(Some(&path), None), Some(runnable.join("claude")));
 }

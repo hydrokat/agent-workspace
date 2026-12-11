@@ -36,6 +36,7 @@ pub struct ClaudeSdkSession {
     stderr_reader: Option<JoinHandle<()>>,
     pending: VecDeque<AgentEvent>,
     turn_active: bool,
+    ended: bool,
     interrupts: u64,
 }
 
@@ -55,6 +56,7 @@ impl ClaudeSdkSession {
             stderr_reader: None,
             pending: VecDeque::new(),
             turn_active: false,
+            ended: false,
             interrupts: 0,
         }
     }
@@ -72,7 +74,21 @@ impl ClaudeSdkSession {
             .map_err(|e| SdkError::Transport(e.to_string()))
     }
 
-    /// Describes a failed exit once, after the CLI has closed its output.
+    fn has_exited(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
+    /// Ends the stream, reporting a failed exit first.
+    fn end(&mut self) -> Result<Option<AgentEvent>, SdkError> {
+        self.ended = true;
+        match self.exit_error() {
+            Some(error) => Ok(Some(AgentEvent::Error(error))),
+            None => Err(SdkError::Closed),
+        }
+    }
+
     fn exit_error(&mut self) -> Option<String> {
         let status = wait_for(self.child.as_mut()?, CLOSE_GRACE)?;
         self.child = None;
@@ -128,7 +144,19 @@ pub fn find_cli(path: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
         .chain([PathBuf::from("/usr/local/bin")])
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("claude"))
-        .find(|p| p.is_file())
+        .find(|p| is_runnable(p))
+}
+
+fn is_runnable(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            m.is_file() && m.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        m.is_file()
+    })
 }
 
 fn command_for(cli: PathBuf, config: &SessionConfig) -> Command {
@@ -267,6 +295,9 @@ impl AgentSession for ClaudeSdkSession {
         if let Some(ev) = self.pending.pop_front() {
             return Ok(Some(ev));
         }
+        if self.ended {
+            return Err(SdkError::Closed);
+        }
         let lines = self.lines.as_ref().ok_or(SdkError::NotStarted)?;
         let raw = match lines.recv_timeout(timeout) {
             Ok(Line::Text(raw)) => raw,
@@ -275,13 +306,10 @@ impl AgentSession for ClaudeSdkSession {
                     "claude sent a message over the size limit; skipped".to_string(),
                 )));
             }
+            // A child of the CLI can keep its output open after the CLI has died.
+            Err(RecvTimeoutError::Timeout) if self.has_exited() => return self.end(),
             Err(RecvTimeoutError::Timeout) => return Ok(None),
-            Err(RecvTimeoutError::Disconnected) => {
-                return match self.exit_error() {
-                    Some(error) => Ok(Some(AgentEvent::Error(error))),
-                    None => Err(SdkError::Closed),
-                };
-            }
+            Err(RecvTimeoutError::Disconnected) => return self.end(),
         };
         let Ok(value) = serde_json::from_slice::<Value>(&raw) else {
             return Ok(Some(AgentEvent::Other {
