@@ -362,6 +362,9 @@ export interface FactorySettings {
   default_budget: FactoryBudget;
   default_worker_cli?: "auto" | FactoryCli;
   orchestrator_may_choose?: boolean;
+  claude_auth_mode?: "subscription" | "api_key";
+  claude_api_key_env?: string;
+  claude_api_key_keychain_service?: string;
   model_tiers: Record<string, ProviderModelTiers>;
   checks: Record<string, unknown>;
   deploy_commands: Record<string, unknown>;
@@ -768,6 +771,14 @@ export function isSdkSessionLive(info: SdkAgentInfo | null | undefined): boolean
     !info.stale &&
     ["starting", "running", "idle", "awaiting input", "interrupted"].includes(info.state)
   );
+}
+
+export function isValidKeyEnvName(name: string): boolean {
+  return /^[A-Z_][A-Z0-9_]{0,63}$/.test(name);
+}
+
+export function isValidKeychainService(service: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service) && !service.includes("..");
 }
 
 export function isValidPermissionRequestId(id: string): boolean {

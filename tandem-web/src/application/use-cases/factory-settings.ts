@@ -3,6 +3,8 @@ import {
   FactoryGatewayError,
   factoryCliDisabledReason,
   isFactoryCliEnabled,
+  isValidKeychainService,
+  isValidKeyEnvName,
   isValidModelId,
   isValidWorkflowName,
   type FactoryBudget,
@@ -35,6 +37,9 @@ const PLAIN_KEYS = new Set([
   "orchestrator_may_choose",
   "default_budget",
   "model_tiers",
+  "claude_auth_mode",
+  "claude_api_key_env",
+  "claude_api_key_keychain_service",
 ]);
 
 async function requireWorkspace(registry: IWorkspaceRegistry, workspaceId: string) {
@@ -55,6 +60,9 @@ export interface PlainFactorySettingsUpdate {
   orchestrator_may_choose?: boolean;
   default_budget?: FactoryBudget;
   model_tiers?: Record<string, ProviderModelTiers>;
+  claude_auth_mode?: "subscription" | "api_key";
+  claude_api_key_env?: string;
+  claude_api_key_keychain_service?: string;
 }
 
 function validateBudget(budget: unknown): asserts budget is FactoryBudget {
@@ -198,6 +206,21 @@ function validatePlainUpdate(payload: unknown): PlainFactorySettingsUpdate {
   if (obj.orchestrator_may_choose !== undefined && typeof obj.orchestrator_may_choose !== "boolean") {
     throw new FactoryGatewayError("invalid_input", "orchestrator_may_choose must be a boolean");
   }
+  if (
+    obj.claude_auth_mode !== undefined &&
+    obj.claude_auth_mode !== "subscription" &&
+    obj.claude_auth_mode !== "api_key"
+  ) {
+    throw new FactoryGatewayError("invalid_input", "claude_auth_mode must be subscription or api_key");
+  }
+  const env = obj.claude_api_key_env;
+  if (env !== undefined && !(typeof env === "string" && isValidKeyEnvName(env))) {
+    throw new FactoryGatewayError("invalid_input", "claude_api_key_env must be an environment variable name");
+  }
+  const service = obj.claude_api_key_keychain_service;
+  if (service !== undefined && !(typeof service === "string" && isValidKeychainService(service))) {
+    throw new FactoryGatewayError("invalid_input", "claude_api_key_keychain_service is not a valid name");
+  }
   if (obj.default_budget !== undefined) {
     validateBudget(obj.default_budget);
   }
@@ -300,6 +323,17 @@ export class UpdateFactorySettingsUseCase {
       JSON.stringify(updates.model_tiers) !== JSON.stringify(current.model_tiers)
     ) {
       pairs.push(["model_tiers", JSON.stringify(updates.model_tiers), true]);
+    }
+
+    for (const key of [
+      "claude_auth_mode",
+      "claude_api_key_env",
+      "claude_api_key_keychain_service",
+    ] as const) {
+      const value = updates[key];
+      if (value !== undefined && value !== current[key]) {
+        pairs.push([key, value, true]);
+      }
     }
 
     for (const [key, value] of pairs) {
