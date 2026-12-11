@@ -4711,6 +4711,15 @@ fn chat_has_ended(store: &FactoryStore, idea_id: &str) -> bool {
         .is_some_and(|s| s.state.is_terminal() || s.is_stale(super::store::current_time()))
 }
 
+/// A live pane may be replaced only when it is the chat itself: `idea bind-current` can tag
+/// an ordinary session with the same idea.
+fn is_chat_pane(layout: &crate::tmux::layout::Layout, pane_id: &str) -> bool {
+    layout
+        .client
+        .run_checked(&["display-message", "-p", "-t", pane_id, "#{@tandem_runtime}"])
+        .is_ok_and(|runtime| runtime.trim() == super::worker::RUNTIME_SDK)
+}
+
 fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<Idea, CmdError> {
     if !is_valid_idea_id(idea_id) {
         return Err(CmdError::invalid_input(format!(
@@ -4743,7 +4752,9 @@ fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<I
     if let Ok(panes) = layout.panes()
         && let Some(existing) = panes.iter().find(|p| p.idea == idea.id)
     {
-        let ended_chat = orch.cli == "claude" && chat_has_ended(&store, &idea.id);
+        let ended_chat = orch.cli == "claude"
+            && chat_has_ended(&store, &idea.id)
+            && is_chat_pane(&layout, &existing.id);
         if existing.dead || ended_chat {
             crate::commands::relaunch_pane(
                 &mut layout,

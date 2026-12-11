@@ -331,3 +331,34 @@ fn start_resume_and_relaunch_go_through_the_chat_host() {
         Some(SID)
     );
 }
+
+#[test]
+fn resume_leaves_a_live_pane_that_is_not_the_chat() {
+    if !common::require_tool("tmux") {
+        return;
+    }
+    let world = World::start();
+    world.acknowledge_risk();
+    let out = world.start_idea();
+    assert!(out.status.success(), "{}", text(&out));
+    let store = FactoryStore::new(&world.ws);
+    let idea = store.list_ideas().unwrap().remove(0);
+    world.wait_for("chat idle", || {
+        world.state(&idea.id) == Some(AgentState::Idle)
+    });
+    enqueue(&orchestrator_dir(&store, &idea.id), &ControlCommand::Stop).unwrap();
+    world.wait_for("chat stopped", || {
+        world.state(&idea.id) == Some(AgentState::Stopped)
+    });
+
+    // As after `idea bind-current` from an ordinary session: same idea, not the chat.
+    let pane = world.orchestrators()[0].0.clone();
+    world.tmux(&["respawn-pane", "-k", "-t", &pane, "sleep 300"]);
+    world.tmux(&["set-option", "-p", "-t", &pane, "@tandem_runtime", ""]);
+    let pid = || world.tmux(&["display-message", "-p", "-t", &pane, "#{pane_pid}"]);
+    let before = pid();
+
+    let out = world.tandem(&["factory", "idea", "resume", &idea.id, "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(pid(), before, "the live session was replaced");
+}
