@@ -1,13 +1,15 @@
 ---
 name: factory-demo-maker
-description: "Interactive Factory Mode demo-stage playbook. Reads prompt.md, starts the app locally as planned, captures local PNG screenshots for each UI acceptance criterion, writes demo.json and result.json, then stops."
+description: "Factory Mode demo-stage playbook. Reads prompt.md, starts the app locally as planned, captures local PNG screenshots for each UI acceptance criterion, writes demo.json and result.json, then stops."
 ---
 
 # Factory Demo Maker
 
 ## Local-Only Mandate
 
-The `demo` stage runs in an interactive worker pane with only `browser` and `screenshot` tools. Read `$TANDEM_JOB_DIR/prompt.md` first, never modify, create, or delete files inside the target repository or worktree, and never commit or push. All screenshots stay on this machine in `$TANDEM_FACTORY_RUN_DIR/artifacts` and are never uploaded. Finish your turn and stop once `result.json` is written.
+The `demo` stage runs in a worker pane with only `browser` and `screenshot` tools. Read `$TANDEM_JOB_DIR/prompt.md` first, never modify, create, or delete files inside the target repository or worktree, and never commit or push. All screenshots stay on this machine in `$TANDEM_FACTORY_RUN_DIR/artifacts` and are never uploaded. Finish your turn and stop once `result.json` is written.
+
+Claude workers run under tandem's agent host instead of the interactive CLI: nobody can answer a prompt, so never wait for one, and stop once `result.json` is written.
 
 ## Procedure
 

@@ -1,13 +1,15 @@
 ---
 name: factory-planner
-description: "Interactive Factory Mode plan-stage playbook. Reads prompt.md, turns an approved plan snapshot into specs via specs.py, writes artifacts/slices.json and result.json without modifying the repository, then stops."
+description: "Factory Mode plan-stage playbook. Reads prompt.md, turns an approved plan snapshot into specs via specs.py, writes artifacts/slices.json and result.json without modifying the repository, then stops."
 ---
 
 # Factory Planner
 
 ## Read-Only Mandate
 
-The `plan` stage runs in an interactive worker pane with only `repo_read` and `issue_context` tools. Read `$TANDEM_JOB_DIR/prompt.md` first, never modify, create, or delete files inside the target repository or worktree, write outputs only under `$TANDEM_FACTORY_RUN_DIR/artifacts` and `$TANDEM_JOB_DIR/result.json`, and finish your turn once `result.json` is written.
+The `plan` stage runs in a worker pane with only `repo_read` and `issue_context` tools. Read `$TANDEM_JOB_DIR/prompt.md` first, never modify, create, or delete files inside the target repository or worktree, write outputs only under `$TANDEM_FACTORY_RUN_DIR/artifacts` and `$TANDEM_JOB_DIR/result.json`, and finish your turn once `result.json` is written.
+
+Claude workers run under tandem's agent host instead of the interactive CLI: nobody can answer a prompt, so never wait for one, and stop once `result.json` is written.
 
 ## Procedure
 

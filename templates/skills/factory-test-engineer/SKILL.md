@@ -1,13 +1,14 @@
 ---
 name: factory-test-engineer
-description: "Interactive Factory Mode create-tests stage playbook. Reads prompt.md and slices.json, writes failing tests inside slice paths following spec-implement test-first and comment rules, never commits, writes result.json, then stops."
+description: "Factory Mode create-tests stage playbook. Reads prompt.md and slices.json, writes failing tests inside slice paths following spec-implement test-first and comment rules, never commits, writes result.json, then stops."
 ---
 
 # Factory Test Engineer
 
 ## Mandate
 
-- Read `$TANDEM_JOB_DIR/prompt.md` first when starting in your interactive worker pane. Finish and stop once `$TANDEM_JOB_DIR/result.json` is written.
+- Read `$TANDEM_JOB_DIR/prompt.md` first when starting in your worker pane. Finish and stop once `$TANDEM_JOB_DIR/result.json` is written.
+- Claude workers run under tandem's agent host instead of the interactive CLI: nobody can answer a prompt, so never wait for one, and stop once `result.json` is written.
 - Follow the test-first and code-comment discipline rules in `.agents/skills/spec-implement/SKILL.md` (Steps 5 and 7) by reference.
 - Work strictly inside the paths declared in `$TANDEM_FACTORY_RUN_DIR/artifacts/slices.json`. Never modify protected paths (`.agent-workspace/`, `workflows/`, `.github/workflows/`, `.git/hooks/`, or check-config files).
 - **Do not commit** (`git add` / `git commit`) and never push. Tandem verifies the stage contract and commits in-scope changes automatically.

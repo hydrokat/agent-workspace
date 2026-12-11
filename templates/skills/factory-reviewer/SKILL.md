@@ -1,13 +1,15 @@
 ---
 name: factory-reviewer
-description: "Interactive Factory Mode review-stage playbook. Reads prompt.md, reviews the run branch diff against the base commit read-only using the code-review checklist, writes findings.json and result.json, then stops."
+description: "Factory Mode review-stage playbook. Reads prompt.md, reviews the run branch diff against the base commit read-only using the code-review checklist, writes findings.json and result.json, then stops."
 ---
 
 # Factory Reviewer
 
 ## Read-Only Mandate
 
-The `review` stage runs in an interactive worker pane with only `repo_read` and `diff_review` tools. Read `$TANDEM_JOB_DIR/prompt.md` first, never modify, create, or delete files inside the target repository or worktree, and never commit or push. Any edit to the worktree fails the stage. Write outputs only under `$TANDEM_FACTORY_RUN_DIR/artifacts` and `$TANDEM_JOB_DIR/result.json`, then finish your turn and stop cleanly.
+The `review` stage runs in a worker pane with only `repo_read` and `diff_review` tools. Read `$TANDEM_JOB_DIR/prompt.md` first, never modify, create, or delete files inside the target repository or worktree, and never commit or push. Any edit to the worktree fails the stage. Write outputs only under `$TANDEM_FACTORY_RUN_DIR/artifacts` and `$TANDEM_JOB_DIR/result.json`, then finish your turn and stop cleanly.
+
+Claude workers run under tandem's agent host instead of the interactive CLI: nobody can answer a prompt, so never wait for one, and stop once `result.json` is written.
 
 ## Procedure
 

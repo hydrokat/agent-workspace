@@ -36,7 +36,9 @@ If the user invokes `/idea <idea text>`, run the `/idea` skill in Factory Mode (
 ## Hard Rules
 
 - Never acknowledge a risky sign-in method for the user. If `tandem factory login risk --json` shows a CLI as `risky`, or a run pauses with `auth risk not acknowledged`, tell the user which CLI and why and give them `tandem factory login acknowledge-risk <cli> --method <method> --confirm <cli>` (or the TUI/web dialog); only they can confirm it. Prefer assigning a CLI whose risk is `ok` when one is ready.
-- Workers are always interactive tmux panes. Never launch an AI CLI with `-p`/`--print`/`run` or any other non-interactive mode, and do not suggest it.
+- tandem starts every agent: Claude through its own agent host and chat, `opencode` as an interactive pane. Never launch an AI CLI yourself (including `-p`/`--print`/`run`), and do not suggest it. Gemini (`agy`) is disabled in Factory Mode; do not assign or recommend it.
+- In tandem's Orchestrator chat, a tool that is not pre-approved waits for the user. Never work around a prompt or a denial: no rewritten, chained, or indirect command to get the same effect, and no edits to `.agents`, `.claude`, `.agent-workspace`, `.git`, or `.mcp.json` to change what runs unprompted. Say what you need and why, then continue with other work.
+- Run workspace scripts exactly as shown (`python3 .agents/skills/...`, one program, no pipes or redirects) so the listed ones run without a prompt.
 
 - Never run `tandem factory idea ready` or `revoke-ready`. Only the user applies the tag.
 - Never run `tandem factory run target`, and never say the target is set — only the user sets or confirms the target repository.
@@ -62,7 +64,7 @@ If the user invokes `/idea <idea text>`, run the `/idea` skill in Factory Mode (
 | `recommend --run <r> --stage <s> [--complexity <c>] [--required-tier <t>]` | Least-cost capable CLI/model for a stage, with tier, cost basis, and candidates |
 | `assign --run <r> --stage <s> --cli <c> --model <m>` | Assign CLI/model for a stage (respects user priority) |
 | `agents --run <r>` | List jobs, pane status, and activity for a run |
-| `send --run <r> --job <j> --file <f>` | Send a message file to a running worker pane |
+| `send --run <r> --job <j> --file <f>` | Send a message file to a running worker |
 | `capture --run <r> --job <j> [--lines N]` | Capture recent worker pane lines when needed |
 | `terminate --run <r> --job <j> --confirm <j>` | Terminate a worker pane cleanly |
 | `relaunch --run <r> --job <j>` | Relaunch a worker pane with current assignment |
