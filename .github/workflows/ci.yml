@@ -101,6 +101,9 @@ jobs:
         working-directory: tandem
         env:
           TANDEM_TEST_STRICT: "1"
+          # An instrumented build with debuginfo fills the runner's disk.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: cargo llvm-cov --fail-under-lines 78 --summary-only
       - name: Node Installer Coverage
         run: |
