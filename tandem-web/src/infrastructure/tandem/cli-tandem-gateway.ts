@@ -28,6 +28,7 @@ import {
   type AuditTimelinePayload,
   type EvidenceItemContent,
   type AgentControlRequest,
+  orchestratorIdeaId,
   type ClaudeKeyStatus,
   type TranscriptPage,
   type FactoryCli,
@@ -877,6 +878,14 @@ export class CliTandemGateway implements ITandemGateway {
     agentId: string,
     request: AgentControlRequest
   ): Promise<void> {
+    if (request.action === "relaunch") {
+      await this.runFactory(
+        workspacePath,
+        ["factory", "idea", "resume", orchestratorIdeaId(agentId) ?? "", "--json"],
+        AGENT_COMMAND_TIMEOUT_MS
+      );
+      return;
+    }
     const args = ["factory", "agent", "control", agentId, request.action];
     let messageDir: string | undefined;
     try {

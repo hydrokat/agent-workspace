@@ -49,3 +49,17 @@ describe("web agent control", () => {
     expect(isListableGlobalAgent({ ...row, job_id: "orchestrator:i-other000" })).toBe(false);
   });
 });
+
+describe("relaunching an Orchestrator", () => {
+  it("resumes the idea's chat", async () => {
+    const calls: string[][] = [];
+    const exec = (async (_bin: string, args: string[]) => {
+      calls.push(args);
+      return { stdout: "{}", stderr: "" };
+    }) as never;
+    await new CliTandemGateway("/bin/tandem", exec).factoryAgentControl("/tmp", `orchestrator:${IDEA}`, {
+      action: "relaunch",
+    });
+    expect(calls).toEqual([["factory", "idea", "resume", IDEA, "--json"]]);
+  });
+});

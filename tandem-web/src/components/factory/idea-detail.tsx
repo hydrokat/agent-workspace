@@ -29,7 +29,9 @@ import {
 import { AuditTimeline } from "./audit-timeline";
 import { EvidencePanel } from "./evidence-panel";
 import { ReadyDialog } from "./ready-dialog";
+import { OrchestratorChat } from "./orchestrator-chat";
 import { RunMonitor } from "./run-monitor";
+import type { AgentControlRequest } from "@/domain/models/factory";
 import { useFactoryRun } from "@/hooks/use-factory-run";
 
 interface IdeaDetailViewProps {
@@ -389,6 +391,31 @@ export function IdeaDetailView({
       await loadRunAgents();
     } catch (err: unknown) {
       setTeamError(err instanceof Error ? err.message : "Failed to relaunch worker.");
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const handleControlAgent = async (jobId: string, request: AgentControlRequest) => {
+    if (!workspaceId) return;
+    setTeamBusy(true);
+    setTeamError(null);
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(workspaceId)}/factory/agents/${encodeURIComponent(jobId)}/control`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(request),
+        }
+      );
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(body?.error?.message || `Failed to ${request.action} (${res.status})`);
+      }
+      await loadRunAgents();
+    } catch (err: unknown) {
+      setTeamError(err instanceof Error ? err.message : `Failed to ${request.action}.`);
     } finally {
       setTeamBusy(false);
     }
@@ -820,6 +847,8 @@ export function IdeaDetailView({
             </CardContent>
           </Card>
 
+          {workspaceId && <OrchestratorChat workspaceId={workspaceId} ideaId={idea.id} />}
+
           {activeRun && (
             <RunMonitor
               run={activeRun}
@@ -846,6 +875,7 @@ export function IdeaDetailView({
               onSendMessage={handleSendAgentMessage}
               onTerminateAgent={handleTerminateAgent}
               onRelaunchAgent={handleRelaunchAgent}
+              onControlAgent={handleControlAgent}
               onAssignStage={handleAssignStage}
             />
           )}

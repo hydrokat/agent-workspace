@@ -13,7 +13,7 @@ import type { ITandemGateway } from "@/domain/ports/tandem-gateway";
 import type { IWorkspaceRegistry } from "@/domain/ports/workspace-registry";
 import { agentControlLimiter, type RateLimiter } from "@/infrastructure/tandem/rate-limiter";
 
-const ACTIONS = ["message", "interrupt", "stop", "permission"];
+const ACTIONS = ["message", "interrupt", "stop", "permission", "relaunch"];
 const DECISIONS = ["allow", "always", "deny"];
 
 async function requireWorkspace(registry: IWorkspaceRegistry, workspaceId: string) {
@@ -35,6 +35,9 @@ function checkRequest(agentId: string, request: AgentControlRequest): void {
     if (typeof request.message !== "string" || !isValidAgentMessage(request.message)) {
       invalid("Message must be non-empty and at most 64 KiB");
     }
+  }
+  if (request.action === "relaunch" && orchestratorIdeaId(agentId) === null) {
+    invalid("Relaunch a worker from its run");
   }
   if (request.action === "permission") {
     if (orchestratorIdeaId(agentId) === null) invalid("Only an Orchestrator asks for permission");

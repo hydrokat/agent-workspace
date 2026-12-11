@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { GlobalAgentSummary } from "@/domain/models/factory";
+import type { AgentControlRequest, GlobalAgentSummary } from "@/domain/models/factory";
 import { AgentActions } from "./agent-actions";
 import { TIER_LABELS, formatShortTime } from "./format";
 
@@ -22,6 +22,7 @@ interface AgentsViewProps {
   onSendMessage: (runId: string, jobId: string, message: string) => Promise<void>;
   onTerminate: (runId: string, jobId: string, confirm: string) => Promise<void>;
   onRelaunch: (runId: string, jobId: string) => Promise<void>;
+  onControl?: (agentId: string, request: AgentControlRequest) => Promise<void>;
 }
 
 function isRunning(agent: GlobalAgentSummary): boolean {
@@ -30,7 +31,7 @@ function isRunning(agent: GlobalAgentSummary): boolean {
 
 function stateLabel(agent: GlobalAgentSummary): string {
   if (isRunning(agent) && !agent.pane_alive) return "pane gone";
-  return agent.activity?.state || agent.job_state;
+  return agent.sdk?.state || agent.activity?.state || agent.job_state;
 }
 
 function tierLabel(agent: GlobalAgentSummary): string {
@@ -41,6 +42,11 @@ function tierLabel(agent: GlobalAgentSummary): string {
 function ageLabel(agent: GlobalAgentSummary): string {
   const at = agent.activity?.last_stop_at;
   return at != null ? formatShortTime(at) : "-";
+}
+
+function costLabel(agent: GlobalAgentSummary): string {
+  const cost = agent.sdk?.cost_usd;
+  return cost != null ? `$${cost.toFixed(2)}` : "-";
 }
 
 function sortAgents(agents: GlobalAgentSummary[]): GlobalAgentSummary[] {
@@ -62,6 +68,7 @@ export function AgentsView({
   onSendMessage,
   onTerminate,
   onRelaunch,
+  onControl,
 }: AgentsViewProps) {
   const [stateFilter, setStateFilter] = useState<"running" | "all">("running");
   const [ideaFilter, setIdeaFilter] = useState("all");
@@ -95,6 +102,7 @@ export function AgentsView({
       onSendMessage={(jobId, message) => onSendMessage(agent.run_id, jobId, message)}
       onTerminate={(jobId, confirm) => onTerminate(agent.run_id, jobId, confirm)}
       onRelaunch={(jobId) => onRelaunch(agent.run_id, jobId)}
+      onControl={onControl && ((request) => onControl(agent.job_id, request))}
     />
   );
 
@@ -185,7 +193,7 @@ export function AgentsView({
         <>
           <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-xs">
-              <caption className="sr-only">Worker agents across all ideas</caption>
+              <caption className="sr-only">Agents across all ideas</caption>
               <thead className="text-muted-foreground">
                 <tr>
                   <th scope="col" className="px-2 py-1.5 font-medium">Idea</th>
@@ -193,6 +201,7 @@ export function AgentsView({
                   <th scope="col" className="px-2 py-1.5 font-medium">CLI / model</th>
                   <th scope="col" className="px-2 py-1.5 font-medium">Tier</th>
                   <th scope="col" className="px-2 py-1.5 font-medium">State</th>
+                  <th scope="col" className="px-2 py-1.5 font-medium">Cost</th>
                   <th scope="col" className="px-2 py-1.5 font-medium">Age</th>
                   <th scope="col" className="px-2 py-1.5 font-medium">Actions</th>
                 </tr>
@@ -211,6 +220,7 @@ export function AgentsView({
                         {stateLabel(agent)}
                       </Badge>
                     </td>
+                    <td className="px-2 py-1.5 font-mono">{costLabel(agent)}</td>
                     <td className="px-2 py-1.5 text-muted-foreground">{ageLabel(agent)}</td>
                     <td className="px-2 py-1.5">{actionsFor(agent)}</td>
                   </tr>
@@ -230,6 +240,7 @@ export function AgentsView({
                 </div>
                 <p className="text-muted-foreground">
                   {agent.stage} · {agent.cli} / {agent.model} · {tierLabel(agent)} · {ageLabel(agent)}
+                  {agent.sdk?.cost_usd != null && <span> · {costLabel(agent)}</span>}
                 </p>
                 {actionsFor(agent)}
               </li>

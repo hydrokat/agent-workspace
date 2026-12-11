@@ -32,6 +32,7 @@ import { AssignmentEditor } from "./assignment-editor";
 import { DataHandlingPanel } from "./data-handling";
 import { formatShortTime } from "./format";
 import { TeamPanel } from "./team-panel";
+import type { AgentControlRequest } from "@/domain/models/factory";
 
 interface RunMonitorProps {
   run: RunSummary;
@@ -58,6 +59,7 @@ interface RunMonitorProps {
   onSendMessage?: (jobId: string, message: string) => Promise<void>;
   onTerminateAgent?: (jobId: string, confirm: string) => Promise<void>;
   onRelaunchAgent?: (jobId: string) => Promise<void>;
+  onControlAgent?: (jobId: string, request: AgentControlRequest) => Promise<void>;
   onAssignStage?: (params: { stage: string; cli: string; model: string }) => Promise<void>;
 }
 
@@ -121,6 +123,7 @@ export function RunMonitor({
   onSendMessage,
   onTerminateAgent,
   onRelaunchAgent,
+  onControlAgent,
   onAssignStage,
 }: RunMonitorProps) {
   const [selectedStageName, setSelectedStageName] = useState<string>(() =>
@@ -451,6 +454,7 @@ export function RunMonitor({
             onRelaunch={
               onRelaunchAgent ?? (async () => {})
             }
+            onControl={onControlAgent}
           />
           {onAssignStage && (
             <AssignmentEditor

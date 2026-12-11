@@ -103,6 +103,7 @@ export default function DashboardPage() {
     sendMessage: sendAgentMessage,
     terminate: terminateAgent,
     relaunch: relaunchAgent,
+    control: controlAgent,
   } = useFactoryAgents({
     workspaceId: activeWorkspace?.id ?? null,
     enabled: factoryEnabled && factorySection === "agents" && selectedIdeaId === null,
@@ -673,6 +674,7 @@ export default function DashboardPage() {
                   onSendMessage={sendAgentMessage}
                   onTerminate={terminateAgent}
                   onRelaunch={relaunchAgent}
+                  onControl={controlAgent}
                 />
               ) : (
                 <IdeasBoard

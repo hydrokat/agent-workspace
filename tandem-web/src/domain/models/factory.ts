@@ -727,7 +727,7 @@ export interface TranscriptPage {
   agent: SdkAgentInfo | null;
 }
 
-export type AgentControlAction = "message" | "interrupt" | "stop" | "permission";
+export type AgentControlAction = "message" | "interrupt" | "stop" | "permission" | "relaunch";
 export type PermissionDecision = "allow" | "always" | "deny";
 
 export interface AgentControlRequest {
@@ -758,6 +758,15 @@ export function isValidAgentTarget(agentId: string): boolean {
   return (
     orchestratorIdeaId(agentId) !== null ||
     (/^r-[a-z0-9]{8}\./.test(agentId) && isValidAgentJobId(agentId))
+  );
+}
+
+/** Whether a session can still take a message, interrupt, or stop. */
+export function isSdkSessionLive(info: SdkAgentInfo | null | undefined): boolean {
+  return (
+    !!info &&
+    !info.stale &&
+    ["starting", "running", "idle", "awaiting input", "interrupted"].includes(info.state)
   );
 }
 
