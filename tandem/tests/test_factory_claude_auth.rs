@@ -414,26 +414,20 @@ fn worker_env_never_carries_key_vars() {
 }
 
 #[test]
-fn risk_covers_both_the_orchestrator_login_and_the_worker_mode() {
-    use tandem::factory::auth_risk::{risk_report, risk_views};
+fn risk_follows_the_configured_claude_auth_mode_not_the_cli_login() {
+    use tandem::factory::auth_risk::risk_report;
     use tandem::factory::broker::terms::PROVIDER_TERMS;
 
     let ws = TempDir::new();
     let store = FactoryStore::new(ws.path());
     let cases = [
-        ("api_key", "claude.ai", "risky", "ok"),
-        ("subscription", "apiKey", "ok", "risky"),
+        ("api_key", "claude.ai", "ok"),
+        ("subscription", "apiKey", "risky"),
     ];
-    for (mode, login, orchestrator, workers) in cases {
+    for (mode, login, expected) in cases {
         settings::set(&store, "claude_auth_mode", mode, "alice", &user_caller()).unwrap();
         let items = [claude_item(true, Some(login))];
-        let views = risk_views(&store, &items, "2026-12-10", PROVIDER_TERMS);
-        assert_eq!(views.login[0].risk.as_deref(), Some(orchestrator), "{mode}");
-        assert_eq!(views.workers[0].risk.as_deref(), Some(workers), "{mode}");
-
         let rows = risk_report(&store, &items, "2026-12-10", PROVIDER_TERMS);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].risk.as_deref(), Some("risky"), "{mode}");
-        assert_eq!(rows[0].method, "subscription", "{mode}");
+        assert_eq!(rows[0].risk.as_deref(), Some(expected), "{mode}");
     }
 }

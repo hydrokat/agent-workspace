@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Claude sign-in risk follows the Factory auth setting**: the Orchestrator now uses the same setting as workers, so every risk check judges that setting rather than the CLI's own login.
+
 ## [1.31.1] — 2026-12-11
 
 ### Fixed
