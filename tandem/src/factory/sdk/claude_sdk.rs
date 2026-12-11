@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::session::{
-    AgentEvent, AgentSession, SdkError, SessionConfig, SettingSource, normalize_json,
+    AgentEvent, AgentSession, PermissionReply, SdkError, SessionConfig, SettingSource,
+    normalize_json,
 };
 
 const MAX_EVENTS_PER_MESSAGE: usize = 1024;
@@ -190,6 +191,9 @@ fn command_for(cli: PathBuf, config: &SessionConfig) -> Command {
     if !config.disallowed_tools.is_empty() {
         cmd.args(["--disallowedTools", &config.disallowed_tools.join(",")]);
     }
+    if config.permission_prompts {
+        cmd.args(["--permission-prompt-tool", "stdio"]);
+    }
     if let Some(id) = &config.resume_session_id {
         cmd.args(["--resume", id]);
     }
@@ -199,6 +203,7 @@ fn command_for(cli: PathBuf, config: &SessionConfig) -> Command {
     cmd.current_dir(&config.cwd)
         .env("PWD", &config.cwd)
         .envs(&config.env)
+        .envs(&config.tandem_env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -290,6 +295,9 @@ impl AgentSession for ClaudeSdkSession {
         self.stdin = child.stdin.take();
         self.lines = Some(rx);
         self.child = Some(child);
+        if prompt.is_empty() {
+            return Ok(());
+        }
         self.send(prompt)
     }
 
@@ -323,7 +331,10 @@ impl AgentSession for ClaudeSdkSession {
                 kind: "unparsable".to_string(),
             }));
         };
-        if value["type"] == "control_request" {
+        let events = normalize_json(&value);
+        if value["type"] == "control_request"
+            && !matches!(events.first(), Some(AgentEvent::PermissionRequest { .. }))
+        {
             self.write(&json!({"type": "control_response", "response": {
                 "subtype": "error",
                 "request_id": value["request_id"],
@@ -333,11 +344,8 @@ impl AgentSession for ClaudeSdkSession {
         if value["type"] == "result" {
             self.turn_active = false;
         }
-        self.pending.extend(
-            normalize_json(&value)
-                .into_iter()
-                .take(MAX_EVENTS_PER_MESSAGE),
-        );
+        self.pending
+            .extend(events.into_iter().take(MAX_EVENTS_PER_MESSAGE));
         Ok(Some(self.pending.pop_front().unwrap_or(
             AgentEvent::Other {
                 kind: "empty".to_string(),
@@ -352,6 +360,22 @@ impl AgentSession for ClaudeSdkSession {
             "request_id": format!("tandem-interrupt-{}", self.interrupts),
             "request": {"subtype": "interrupt"},
         }))
+    }
+
+    fn respond_permission(
+        &mut self,
+        request_id: &str,
+        reply: PermissionReply,
+    ) -> Result<(), SdkError> {
+        let response = match reply {
+            PermissionReply::Allow { input } => json!({"behavior": "allow", "updatedInput": input}),
+            PermissionReply::Deny { message } => json!({"behavior": "deny", "message": message}),
+        };
+        self.write(&json!({"type": "control_response", "response": {
+            "subtype": "success",
+            "request_id": request_id,
+            "response": response,
+        }}))
     }
 
     fn close(&mut self) -> Result<(), SdkError> {

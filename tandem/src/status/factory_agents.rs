@@ -6,10 +6,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::factory::sdk::control::ControlCommand;
 use crate::factory::store::{FactoryStore, write_atomic};
 use crate::factory::team::{
-    GlobalAgentSummary, interrupt_agent, list_all_agents, relaunch_agent, send_agent_message,
-    terminate_agent,
+    GlobalAgentSummary, control_orchestrator, interrupt_agent, list_all_agents, orchestrator_idea,
+    relaunch_agent, send_agent_message, terminate_agent,
 };
 use crate::sanitize::clean;
 use crate::status::factory_run::{agent_age_text, agent_state_text};
@@ -93,6 +94,7 @@ pub enum AgentsKeyOutcome {
     Refresh,
     OpenRun { idea_id: String, run_id: String },
     OpenWorkerPane { pane_id: String },
+    ResumeOrchestrator { idea_id: String },
 }
 
 enum AgentsSub {
@@ -244,6 +246,19 @@ impl FactoryAgents {
                             return AgentsKeyOutcome::Consumed;
                         }
                         let store = FactoryStore::new(&self.workspace);
+                        if let Some(idea) = orchestrator_idea(job_id) {
+                            let command = ControlCommand::Message { text: msg };
+                            match control_orchestrator(&store, idea, &command, &tui_actor()) {
+                                Ok(()) => {
+                                    self.sub = AgentsSub::Main;
+                                    self.notice = "Sent message to the Orchestrator.".to_string();
+                                    self.reload();
+                                    return AgentsKeyOutcome::Refresh;
+                                }
+                                Err(err) => *error = Some(clean(&err.to_string())),
+                            }
+                            return AgentsKeyOutcome::Consumed;
+                        }
                         let path = store.run_dir(run_id).join("tui-message.txt");
                         if let Err(err) = write_atomic(&path, msg.as_bytes()) {
                             *error = Some(clean(&err.to_string()));
@@ -286,7 +301,18 @@ impl FactoryAgents {
                         }
                         let store = FactoryStore::new(&self.workspace);
                         let tmux = TmuxClient::new(socket_for(&self.workspace), None);
-                        match terminate_agent(&store, &tmux, run_id, job_id, &typed, &tui_actor()) {
+                        let stopped = match orchestrator_idea(job_id) {
+                            Some(idea) => control_orchestrator(
+                                &store,
+                                idea,
+                                &ControlCommand::Stop,
+                                &tui_actor(),
+                            ),
+                            None => {
+                                terminate_agent(&store, &tmux, run_id, job_id, &typed, &tui_actor())
+                            }
+                        };
+                        match stopped {
                             Ok(()) => {
                                 let job = job_id.clone();
                                 self.sub = AgentsSub::Main;
@@ -311,7 +337,13 @@ impl FactoryAgents {
                     return AgentsKeyOutcome::Consumed;
                 }
                 let store = FactoryStore::new(&self.workspace);
-                match interrupt_agent(&store, &run_id, &job_id, &tui_actor()) {
+                let interrupted = match orchestrator_idea(&job_id) {
+                    Some(idea) => {
+                        control_orchestrator(&store, idea, &ControlCommand::Interrupt, &tui_actor())
+                    }
+                    None => interrupt_agent(&store, &run_id, &job_id, &tui_actor()),
+                };
+                match interrupted {
                     Ok(()) => {
                         self.notice = format!("Asked {job_id} to interrupt its current turn.");
                         self.reload();
@@ -353,6 +385,12 @@ impl FactoryAgents {
                 AgentsKeyOutcome::Consumed
             }
             KeyCode::Enter => match self.selected_agent() {
+                // An Orchestrator has no run to open, so Enter shows its chat.
+                Some(a) if a.agent.run_id.is_empty() => match (a.agent.pane_id, a.agent.pane_alive)
+                {
+                    (Some(pane_id), true) => AgentsKeyOutcome::OpenWorkerPane { pane_id },
+                    _ => AgentsKeyOutcome::ResumeOrchestrator { idea_id: a.idea_id },
+                },
                 Some(a) => AgentsKeyOutcome::OpenRun {
                     idea_id: a.idea_id,
                     run_id: a.agent.run_id,
@@ -430,6 +468,15 @@ impl FactoryAgents {
                     return AgentsKeyOutcome::Ignored;
                 };
                 let store = FactoryStore::new(&self.workspace);
+                if orchestrator_idea(&a.agent.job_id).is_some() {
+                    if let Some(msg) =
+                        crate::status::risk_confirm::risk_block_message(&self.risks, "claude")
+                    {
+                        self.notice = msg;
+                        return AgentsKeyOutcome::Consumed;
+                    }
+                    return AgentsKeyOutcome::ResumeOrchestrator { idea_id: a.idea_id };
+                }
                 if let Ok(target) = crate::factory::team::relaunch_target_cli(
                     &store,
                     &a.agent.run_id,

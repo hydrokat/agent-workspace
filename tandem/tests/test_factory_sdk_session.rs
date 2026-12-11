@@ -9,7 +9,8 @@ use serde_json::json;
 use tandem::factory::sdk::claude_sdk::ClaudeSdkSession;
 use tandem::factory::sdk::fake::FakeSession;
 use tandem::factory::sdk::{
-    AgentEvent, AgentSession, PermissionPolicy, SdkError, SessionConfig, normalize_json,
+    AgentEvent, AgentSession, PermissionPolicy, PermissionReply, SdkError, SessionConfig,
+    normalize_json,
 };
 
 fn config(cwd: &Path) -> SessionConfig {
@@ -253,6 +254,127 @@ fn claude_sdk_session_against_stub_cli() {
     assert!(!argv.contains("--system-prompt"), "{argv}");
 }
 
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn next_matching(session: &mut ClaudeSdkSession, want: impl Fn(&AgentEvent) -> bool) -> AgentEvent {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        match session.next_event(Duration::from_millis(200)) {
+            Ok(Some(ev)) if want(&ev) => return ev,
+            Ok(_) => {}
+            Err(e) => panic!("session error: {e}"),
+        }
+    }
+    panic!("expected event never arrived");
+}
+
+#[test]
+fn permission_request_is_surfaced_and_the_reply_reaches_the_cli() {
+    let dir = tempdir();
+    let log = dir.join("stdin.log");
+    let argv = dir.join("argv.log");
+    let stub = script(
+        &dir,
+        "claude-perm",
+        &format!(
+            r#"echo "$@" > '{argv}'
+read -r line; printf '%s\n' "$line" >> '{log}'
+printf '%s\n' '{{"type":"control_request","request_id":"cli-1","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"touch x"}}}}}}'
+read -r line; printf '%s\n' "$line" >> '{log}'
+printf '%s\n' '{{"type":"control_request","request_id":"cli-2","request":{{"subtype":"hook_callback"}}}}'
+read -r line; printf '%s\n' "$line" >> '{log}'
+while read -r line; do :; done
+"#,
+            argv = argv.display(),
+            log = log.display()
+        ),
+    );
+    let mut cfg = config(&dir);
+    cfg.cli_path = Some(stub);
+    cfg.permission_prompts = true;
+    let mut session = start_stub(&cfg, "go");
+
+    let ev = next_matching(&mut session, |e| {
+        matches!(e, AgentEvent::PermissionRequest { .. })
+    });
+    assert_eq!(
+        ev,
+        AgentEvent::PermissionRequest {
+            request_id: "cli-1".to_string(),
+            tool: "Bash".to_string(),
+            input: json!({"command": "touch x"}),
+        }
+    );
+    session
+        .respond_permission(
+            "cli-1",
+            PermissionReply::Deny {
+                message: "no".to_string(),
+            },
+        )
+        .unwrap();
+    next_matching(&mut session, |e| matches!(e, AgentEvent::Other { .. }));
+
+    let sent = wait_for_lines(&log, 3);
+    assert_eq!(sent[1]["type"], "control_response");
+    assert_eq!(sent[1]["response"]["request_id"], "cli-1");
+    assert_eq!(sent[1]["response"]["response"]["behavior"], "deny");
+    assert_eq!(sent[2]["response"]["subtype"], "error");
+    assert_eq!(sent[2]["response"]["request_id"], "cli-2");
+    let argv = fs::read_to_string(argv).unwrap();
+    assert!(argv.contains("--permission-prompt-tool stdio"), "{argv}");
+}
+
+#[test]
+fn no_prompt_tool_and_no_message_unless_asked() {
+    let dir = tempdir();
+    let argv = dir.join("argv.log");
+    let log = dir.join("stdin.log");
+    let stub = script(
+        &dir,
+        "claude-idle",
+        &format!(
+            "echo \"$@\" > '{}'\nwhile read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
+            argv.display(),
+            log.display()
+        ),
+    );
+    let mut cfg = config(&dir);
+    cfg.cli_path = Some(stub);
+    let mut session = start_stub(&cfg, "");
+    assert_eq!(
+        session.next_event(Duration::from_millis(300)).unwrap(),
+        None
+    );
+    session.close().unwrap();
+    assert!(!log.exists(), "an empty prompt must not be sent");
+    assert!(
+        !fs::read_to_string(argv)
+            .unwrap()
+            .contains("--permission-prompt-tool")
+    );
+}
+
+#[test]
+fn only_tandem_may_set_tandem_env_names() {
+    let dir = tempdir();
+    let mut cfg = config(&dir);
+    cfg.env.insert("TANDEM_ROLE".to_string(), "x".to_string());
+    assert!(cfg.validate().is_err());
+    cfg.env.clear();
+    cfg.tandem_env
+        .insert("TANDEM_ROLE".to_string(), "orchestrator".to_string());
+    cfg.validate().unwrap();
+    cfg.tandem_env
+        .insert("PATH".to_string(), "/tmp".to_string());
+    assert!(cfg.validate().is_err());
+}
+
 fn write_stub(dir: &Path) -> PathBuf {
     let path = dir.join("claude-sdk-stub");
     let script = format!(
@@ -298,14 +420,14 @@ fn stub_session(dir: &Path, body: &str) -> ClaudeSdkSession {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     let mut cfg = config(dir);
     cfg.cli_path = Some(path);
-    start_stub(&cfg)
+    start_stub(&cfg, "hello")
 }
 
 /// Linux can refuse to run a just-written script while another test's fork still holds it.
-fn start_stub(cfg: &SessionConfig) -> ClaudeSdkSession {
+fn start_stub(cfg: &SessionConfig, prompt: &str) -> ClaudeSdkSession {
     for _ in 0..50 {
         let mut session = ClaudeSdkSession::new();
-        match session.start(cfg, "hello") {
+        match session.start(cfg, prompt) {
             Ok(()) => return session,
             Err(e) if e.to_string().contains("Text file busy") => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -424,7 +546,7 @@ fn an_oversized_line_is_skipped_and_the_stream_continues() {
     let mut cfg = config(&dir);
     cfg.cli_path = Some(path);
     cfg.max_buffer_bytes = 1024;
-    let mut session = start_stub(&cfg);
+    let mut session = start_stub(&cfg, "hello");
 
     assert!(matches!(next(&mut session), AgentEvent::Error(e) if e.contains("size limit")));
     assert!(matches!(next(&mut session), AgentEvent::Result { .. }));

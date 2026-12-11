@@ -19,6 +19,8 @@ pub const MAX_STATUS_TEXT_CHARS: usize = 200;
 pub enum AgentState {
     Starting,
     Running,
+    /// A chat session waiting for the user's next message.
+    Idle,
     AwaitingInput,
     Completed,
     Failed,
@@ -35,6 +37,7 @@ impl AgentState {
         match self {
             Self::Starting => "starting",
             Self::Running => "running",
+            Self::Idle => "idle",
             Self::AwaitingInput => "awaiting input",
             Self::Completed => "completed",
             Self::Failed => "failed",
@@ -42,6 +45,14 @@ impl AgentState {
             Self::Stopped => "stopped",
         }
     }
+}
+
+/// The request an Orchestrator chat is waiting on, so other viewers can answer it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPermission {
+    pub request_id: String,
+    pub tool: String,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +77,8 @@ pub struct AgentStatus {
     pub last_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_permission: Option<PendingPermission>,
     pub started_at: f64,
     pub updated_at: f64,
 }
@@ -85,6 +98,7 @@ impl AgentStatus {
             last_tool: None,
             last_text: None,
             error: None,
+            pending_permission: None,
             started_at: now,
             updated_at: now,
         }

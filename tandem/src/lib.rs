@@ -8,6 +8,7 @@ pub mod factory;
 pub mod gridbar;
 pub mod net_interfaces;
 pub mod notice;
+pub mod orchestrator_chat;
 pub mod prs;
 pub mod prs_view;
 pub mod quota;

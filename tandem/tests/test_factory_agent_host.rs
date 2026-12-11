@@ -15,8 +15,9 @@ use tandem::factory::sdk::host::{
     Clock, HOST_CONFIG_VERSION, HostConfig, HostDeps, HostExit, SystemClock, TRANSCRIPT_FILE,
     append_transcript, load_host_config, run, write_host_config,
 };
+use tandem::factory::sdk::permission::Decision;
 use tandem::factory::sdk::status::{AgentState, AgentStatus, read_status};
-use tandem::factory::sdk::{AgentEvent, AgentSession, SdkError, SessionConfig};
+use tandem::factory::sdk::{AgentEvent, AgentSession, PermissionReply, SdkError, SessionConfig};
 use tandem::factory::settings;
 use tandem::factory::store::FactoryStore;
 
@@ -530,6 +531,130 @@ fn stop_message_and_interrupt_drive_the_session() {
     assert_eq!(read_status(&f.job).unwrap().state, AgentState::Stopped);
 }
 
+fn message(f: &Fixture, text: &str) {
+    control::enqueue(
+        &f.job,
+        &ControlCommand::Message {
+            text: text.to_string(),
+        },
+    )
+    .unwrap();
+}
+
+fn turn_result(subtype: &str, is_error: bool, cost: f64) -> AgentEvent {
+    AgentEvent::Result {
+        session_id: "7f3c0000-0000-4000-8000-000000000001".to_string(),
+        subtype: subtype.to_string(),
+        is_error,
+        num_turns: 1,
+        cost_usd: Some(cost),
+        input_tokens: Some(10),
+        output_tokens: Some(5),
+    }
+}
+
+#[test]
+fn a_message_queued_behind_the_turn_is_not_dropped() {
+    let f = fixture();
+    message(&f, "one more thing");
+    let mut session = FakeSession::new(vec![
+        init(None),
+        turn_result("success", false, 0.10),
+        init(None),
+        AgentEvent::AssistantText("did the extra thing".to_string()),
+        turn_result("success", false, 0.15),
+    ]);
+    let (exit, out) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        BTreeMap::new(),
+        &StepClock::new(10),
+    );
+    assert_eq!(exit, HostExit::Completed, "{out}");
+    assert!(out.contains("did the extra thing"), "{out}");
+    let status = read_status(&f.job).unwrap();
+    assert_eq!(
+        status.cost_usd,
+        Some(0.15),
+        "cost is cumulative per session"
+    );
+    assert_eq!(status.turns, 2);
+    let events = std::fs::read_to_string(f.store.root.join("events.jsonl")).unwrap();
+    assert_eq!(
+        events.matches("\"phase\":\"started\"").count(),
+        1,
+        "{events}"
+    );
+}
+
+#[test]
+fn a_message_folded_into_the_turn_still_completes() {
+    let f = fixture();
+    message(&f, "also this");
+    let mut session =
+        FakeSession::new(vec![init(None), turn_result("success", false, 0.1)]).hold_open();
+    let (exit, out) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        BTreeMap::new(),
+        &StepClock::new(500),
+    );
+    assert_eq!(exit, HostExit::Completed, "{out}");
+}
+
+#[test]
+fn workers_deny_permission_prompts_and_ignore_decisions() {
+    let f = fixture();
+    control::enqueue(
+        &f.job,
+        &ControlCommand::Permission {
+            request_id: "3f1c0000-0000-4000-8000-000000000009".to_string(),
+            decision: Decision::AllowOnce,
+            actor: "web:alice".to_string(),
+        },
+    )
+    .unwrap();
+    let mut session = FakeSession::new(vec![
+        init(None),
+        AgentEvent::PermissionRequest {
+            request_id: "cli-1".to_string(),
+            tool: "Bash".to_string(),
+            input: serde_json::json!({"command": "curl x"}),
+        },
+        turn_result("success", false, 0.1),
+    ]);
+    let (exit, out) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        BTreeMap::new(),
+        &StepClock::new(10),
+    );
+    assert_eq!(exit, HostExit::Completed, "{out}");
+    let replies = session.log().replies;
+    assert_eq!(replies.len(), 1);
+    assert!(matches!(replies[0].1, PermissionReply::Deny { .. }));
+}
+
+#[test]
+fn a_finished_host_leaves_no_queued_commands_behind() {
+    let f = fixture();
+    control::enqueue(&f.job, &ControlCommand::Stop).unwrap();
+    message(&f, "for the old run only");
+    let mut session = FakeSession::new(vec![init(None)]).hold_open();
+    let (exit, _) = run_with(
+        &f,
+        &mut session,
+        &Keys::default(),
+        BTreeMap::new(),
+        &StepClock::new(10),
+    );
+    assert_eq!(exit, HostExit::Stopped);
+    assert!(control::drain(&f.job).is_empty());
+}
+
 #[test]
 fn time_limit_interrupts_then_stops() {
     let f = fixture();
@@ -764,6 +889,14 @@ impl AgentSession for MessageAfterFirstResult {
         }
         Ok(event)
     }
+    fn respond_permission(
+        &mut self,
+        request_id: &str,
+        reply: PermissionReply,
+    ) -> Result<(), SdkError> {
+        self.inner.respond_permission(request_id, reply)
+    }
+
     fn interrupt(&mut self) -> Result<(), SdkError> {
         self.inner.interrupt()
     }

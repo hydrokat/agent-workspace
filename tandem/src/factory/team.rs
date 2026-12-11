@@ -10,8 +10,8 @@ use super::broker::job::{
     JobInput, JobState, correlation_id, job_dir, jobs_dir, read_job_state, set_job_state,
 };
 use super::broker::result::{JobResult, JobResultStatus};
-use super::events::{append, redact_event, reject_if_symlink, set_private_file_mode};
-use super::ids::is_valid_run_id;
+use super::events::{Event, append, redact_event, reject_if_symlink, set_private_file_mode};
+use super::ids::{is_valid_idea_id, is_valid_run_id};
 use super::machine::EventData;
 use super::model::{Actor, ActorKind, FactorySettings, KNOWN_PROVIDERS, Run};
 use super::permissions::ToolGrant;
@@ -21,6 +21,9 @@ use super::routing::{
     interactive_map_tool, map_agent_definition, route_interactive_selected,
 };
 use super::run::{RunError, get_run, list_runs};
+use super::sdk::chat::orchestrator_dir;
+use super::sdk::control::{ControlCommand, enqueue};
+use super::sdk::status::read_status;
 use super::store::{FactoryStore, current_time, write_atomic};
 use super::worker::{LaunchedWorker, WorkerAssignment, WorkerError, WorkerLaunchSpec, launch};
 use super::workflow::parse::load_workflow_file;
@@ -1073,7 +1076,145 @@ pub fn list_all_agents(
             });
         }
     }
+    out.extend(orchestrator_agents(store, tmux, active_only)?);
     Ok(out)
+}
+
+/// Job id of an idea's Orchestrator chat in agent lists and control commands.
+pub const ORCHESTRATOR_JOB_PREFIX: &str = "orchestrator:";
+
+pub fn orchestrator_idea(job_id: &str) -> Option<&str> {
+    job_id
+        .strip_prefix(ORCHESTRATOR_JOB_PREFIX)
+        .filter(|id| is_valid_idea_id(id))
+}
+
+fn orchestrator_panes(tmux: &TmuxClient) -> HashMap<String, (String, bool)> {
+    let Ok(output) = tmux.run(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_id}|#{pane_dead}|#{@tandem_role}|#{@tandem_idea}",
+    ]) else {
+        return HashMap::new();
+    };
+    output
+        .out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, '|');
+            let (id, dead, role, idea) =
+                (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            (role == "orchestrator").then(|| (idea.to_string(), (id.to_string(), dead != "1")))
+        })
+        .collect()
+}
+
+/// Claude Orchestrator chats, shaped like worker rows so the same views can manage them.
+pub fn orchestrator_agents(
+    store: &FactoryStore,
+    tmux: &TmuxClient,
+    active_only: bool,
+) -> Result<Vec<GlobalAgentSummary>, TeamError> {
+    let now = current_time();
+    let mut panes = None;
+    let mut out = Vec::new();
+    for idea in store.list_ideas()? {
+        let dir = orchestrator_dir(store, &idea.id);
+        let Some(status) = read_status(&dir) else {
+            continue;
+        };
+        let live = !status.state.is_terminal() && !status.is_stale(now);
+        if active_only && !live {
+            continue;
+        }
+        let pane = panes
+            .get_or_insert_with(|| orchestrator_panes(tmux))
+            .get(&idea.id)
+            .cloned();
+        out.push(GlobalAgentSummary {
+            idea_id: idea.id.clone(),
+            idea_title: idea.title,
+            tier: None,
+            agent: AgentSummary {
+                job_id: format!("{ORCHESTRATOR_JOB_PREFIX}{}", idea.id),
+                run_id: String::new(),
+                stage: "orchestrator".to_string(),
+                attempt: 1,
+                cli: "claude".to_string(),
+                model: status.model.clone(),
+                role: "orchestrator".to_string(),
+                source: AssignmentSource::User,
+                selection: None,
+                job_state: if live {
+                    JobState::Running.as_str().to_string()
+                } else {
+                    status.state.label().to_string()
+                },
+                pane_id: pane.as_ref().map(|(id, _)| id.clone()),
+                pane_alive: pane.is_some_and(|(_, alive)| alive),
+                activity: None,
+                has_result: false,
+                result_status: None,
+                runtime: crate::factory::worker::RUNTIME_SDK.to_string(),
+                sdk: Some(SdkAgentInfo::from_status(&status, now)),
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// Queues a user's command for a running Orchestrator chat. Agents are refused, so a
+/// session can never message, steer, or approve itself.
+pub fn control_orchestrator(
+    store: &FactoryStore,
+    idea_id: &str,
+    command: &ControlCommand,
+    actor: &Actor,
+) -> Result<(), TeamError> {
+    if actor.kind != ActorKind::User {
+        return Err(TeamError::Forbidden(
+            "only a user may control the Orchestrator chat".to_string(),
+        ));
+    }
+    if !is_valid_idea_id(idea_id) {
+        return Err(TeamError::InvalidInput(format!(
+            "invalid idea id: {idea_id}"
+        )));
+    }
+    let dir = orchestrator_dir(store, idea_id);
+    let running =
+        read_status(&dir).is_some_and(|s| !s.state.is_terminal() && !s.is_stale(current_time()));
+    if !running {
+        return Err(TeamError::InvalidInput(format!(
+            "the Orchestrator for {idea_id} is not running; relaunch it first"
+        )));
+    }
+    enqueue(&dir, command).map_err(|e| TeamError::InvalidInput(e.to_string()))?;
+    // A permission decision is audited by the chat once it is applied.
+    if !matches!(command, ControlCommand::Permission { .. }) {
+        let chars = match command {
+            ControlCommand::Message { text } => Some(text.chars().count()),
+            _ => None,
+        };
+        let data = EventData::OrchestratorControl {
+            action: command.label().to_string(),
+            chars,
+        };
+        let event = Event::from_data(
+            current_time(),
+            actor.clone(),
+            idea_id.to_string(),
+            None,
+            &data,
+        )?;
+        append(
+            &store.events_path(),
+            &store.lock_path(),
+            &[redact_event(event, &RedactContext::from_env())],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn send_agent_message(
@@ -1177,8 +1318,6 @@ fn record_control(
 }
 
 fn stop_agent_host(store: &FactoryStore, run_id: &str, job_id: &str, jdir: &Path, actor: &Actor) {
-    use crate::factory::sdk::control::{ControlCommand, enqueue};
-    use crate::factory::sdk::status::read_status;
     if crate::factory::worker::job_runtime(jdir) != crate::factory::worker::RUNTIME_SDK
         || host_is_gone(jdir)
         || enqueue(jdir, &ControlCommand::Stop).is_err()

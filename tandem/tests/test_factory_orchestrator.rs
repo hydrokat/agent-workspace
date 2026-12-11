@@ -187,3 +187,20 @@ fn test_factory_store_cancel_on_launch_failure() {
     assert_eq!(cancelled.state, IdeaState::Cancelled);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn opencode_orchestrator_launch_characterization() {
+    let ws = PathBuf::from("/nonexistent-workspace");
+    let mut spec = AgentSpec::new("opencode", "orchestrator", "opencode/big-pickle");
+    spec.idea = Some(tandem::factory::ids::new_idea_id());
+
+    let launch = tandem::commands::agent_launch(&spec, "coord", &ws, false, Some(&ws));
+
+    assert_eq!(launch.argv, ["opencode"]);
+    assert_eq!(launch.env["TANDEM_ROLE"], "orchestrator");
+    assert!(
+        launch.env["OPENCODE_CONFIG_CONTENT"].contains("opencode/big-pickle"),
+        "{:?}",
+        launch.env
+    );
+}

@@ -1347,6 +1347,9 @@ impl FactoryTab {
                     AgentsKeyOutcome::OpenWorkerPane { pane_id } => {
                         Some(FactoryAction::OpenWorkerPane { pane_id })
                     }
+                    AgentsKeyOutcome::ResumeOrchestrator { idea_id } => {
+                        Some(FactoryAction::OpenOrResumeOrchestrator { idea_id })
+                    }
                     AgentsKeyOutcome::Refresh => Some(FactoryAction::Refresh),
                     AgentsKeyOutcome::Consumed | AgentsKeyOutcome::Ignored => None,
                 }

@@ -559,7 +559,7 @@ fn tmux_installed() -> bool {
 }
 
 #[test]
-fn test_resume_idea_uses_resume_flag_and_rotates_on_rebound_live_pane_collision() {
+fn test_resume_idea_resumes_and_never_reuses_a_session_a_live_pane_holds() {
     if !tmux_installed() {
         return;
     }
@@ -569,6 +569,9 @@ fn test_resume_idea_uses_resume_flag_and_rotates_on_rebound_live_pane_collision(
     use tandem::factory::commands::resume_idea;
     use tandem::factory::machine::Command as FactoryCommand;
     use tandem::factory::model::{Actor, ActorKind};
+    use tandem::factory::sdk::auth::ClaudeAuthMode;
+    use tandem::factory::sdk::chat::orchestrator_dir;
+    use tandem::factory::sdk::status::{AgentStatus, write_status};
     use tandem::factory::store::FactoryStore;
     use tandem::tmux::layout::Launch;
 
@@ -706,45 +709,35 @@ fn test_resume_idea_uses_resume_flag_and_rotates_on_rebound_live_pane_collision(
         ])
         .unwrap();
 
+    // Idea A's own chat reported CONV before its pane moved to idea B.
+    let chat_dir = orchestrator_dir(&store, &idea_a.id);
+    fs::create_dir_all(&chat_dir).unwrap();
+    let mut status = AgentStatus::new("opus", ClaudeAuthMode::Subscription, 0.0);
+    status.session_id = Some(CONV.to_string());
+    write_status(&chat_dir, &status).unwrap();
+
+    let chat_argv_a = || -> (String, Vec<String>) {
+        let panes = layout.panes().unwrap();
+        let pane = panes
+            .iter()
+            .find(|p| p.kind == "agent" && p.idea == idea_a.id)
+            .expect("pane for idea A");
+        let raw = layout
+            .client
+            .run_checked(&["display-message", "-p", "-t", &pane.id, "#{@tandem_argv}"])
+            .unwrap();
+        (pane.id.clone(), serde_json::from_str(raw.trim()).unwrap())
+    };
+
     let reopened_a = resume_idea(&ws.root, &cfg, &idea_a.id)
         .expect("reopen idea A after its pane was rebound to idea B");
-    let new_conv = reopened_a
-        .orchestrator
-        .as_ref()
-        .and_then(|o| o.conversation.as_deref())
-        .expect("idea A must record rotated conversation");
-    assert_ne!(
-        new_conv, CONV,
-        "resume_idea must sync the rotated conversation UUID onto idea A when another live pane holds {CONV}"
+    let (new_pane_a, argv) = chat_argv_a();
+    assert!(argv.contains(&"orchestrator-chat".to_string()), "{argv:?}");
+    assert!(
+        !argv.contains(&CONV.to_string()),
+        "a session another live pane holds must not be resumed: {argv:?}"
     );
-    let stored_a = store.get_idea(&idea_a.id).unwrap().unwrap();
-    assert_eq!(
-        stored_a
-            .orchestrator
-            .as_ref()
-            .and_then(|o| o.conversation.as_deref()),
-        Some(new_conv)
-    );
-    let panes_after = layout.panes().unwrap();
-    let new_pane_a = panes_after
-        .iter()
-        .find(|p| p.kind == "agent" && p.idea == idea_a.id)
-        .expect("new pane A launched");
-    let argv_new_a_raw = layout
-        .client
-        .run_checked(&[
-            "display-message",
-            "-p",
-            "-t",
-            &new_pane_a.id,
-            "#{@tandem_argv}",
-        ])
-        .unwrap();
-    let argv_new_a: Vec<String> = serde_json::from_str(argv_new_a_raw.trim()).unwrap();
-    assert_eq!(
-        &argv_new_a[argv_new_a.len() - 2..],
-        &["--session-id", new_conv]
-    );
+    assert_eq!(reopened_a.orchestrator.and_then(|o| o.conversation), None);
 
     layout
         .client
@@ -752,7 +745,7 @@ fn test_resume_idea_uses_resume_flag_and_rotates_on_rebound_live_pane_collision(
             "respawn-pane",
             "-k",
             "-t",
-            &new_pane_a.id,
+            &new_pane_a,
             "sh",
             "-c",
             "exit 1",
@@ -763,20 +756,13 @@ fn test_resume_idea_uses_resume_flag_and_rotates_on_rebound_live_pane_collision(
             .panes()
             .unwrap()
             .iter()
-            .any(|p| p.id == new_pane_a.id && p.dead)
+            .any(|p| p.id == new_pane_a && p.dead)
         {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let revived_a = resume_idea(&ws.root, &cfg, &idea_a.id).expect("revive dead idea A pane");
-    let revived_conv = revived_a
-        .orchestrator
-        .as_ref()
-        .and_then(|o| o.conversation.as_deref())
-        .expect("revived dead pane stores rotated conversation");
-    assert_ne!(
-        revived_conv, new_conv,
-        "reviving a dead unresumable pane must rotate to a fresh --session-id instead of reusing {new_conv}"
-    );
+    resume_idea(&ws.root, &cfg, &idea_a.id).expect("revive dead idea A pane");
+    let (_, argv) = chat_argv_a();
+    assert!(!argv.contains(&CONV.to_string()), "{argv:?}");
 }

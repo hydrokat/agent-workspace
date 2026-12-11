@@ -256,90 +256,119 @@ fn test_resume_specs_deduplicates_duplicate_conversation_ids() {
     assert!(notes[0].contains("duplicate"), "notes: {notes:?}");
 }
 
+struct ServerGuard(String);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .args(["-L", &self.0, "kill-server"])
+            .output();
+    }
+}
+
+/// A Factory layout on its own tmux server, with a saved Claude transcript for `CONV`.
+struct Collision {
+    _guard: ServerGuard,
+    _tmp: TempDir,
+    ws: std::path::PathBuf,
+    cfg: tandem::config::Config,
+    layout: tandem::tmux::layout::Layout,
+}
+
+impl Collision {
+    fn new() -> Self {
+        let tmp = TempDir::new();
+        let ws = tmp.path().join("ws");
+        let state_dir = tmp.path().join("state");
+        let claude_dir = tmp.path().join("claude");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let proj = claude_dir.join("projects").join("p");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join(format!("{CONV}.jsonl")), "{}\n").unwrap();
+
+        let _guard = ServerGuard(tandem::tmux::client::socket_for(&ws));
+
+        let cfg = tandem::config::Config {
+            coord_dir: None,
+            color: false,
+            tmux_pane: String::new(),
+            workspace: Some(ws.clone()),
+            state_dir,
+            update_spec: "hydrokat/agent-workspace".to_string(),
+            session_id: String::new(),
+            claude_dir,
+            update_interval: 14400,
+            update_check: false,
+            factory: true,
+        };
+
+        let layout = tandem::commands::make_layout(&ws, &cfg);
+        let ph_main = tandem::commands::placeholder_launch("orchestrator", None, Some(&ws));
+        let ph_sb = tandem::tmux::layout::Launch::new(
+            vec!["sleep".to_string(), "60".to_string()],
+            "sidebar",
+            0,
+            "sidebar",
+        );
+        let ph_st = tandem::tmux::layout::Launch::new(
+            vec!["sleep".to_string(), "60".to_string()],
+            "status",
+            0,
+            "status",
+        );
+        layout.build(160, 45, &ph_sb, &ph_main, &ph_st).unwrap();
+        Self {
+            _guard,
+            _tmp: tmp,
+            ws,
+            cfg,
+            layout,
+        }
+    }
+
+    fn argv(&self, idea: &str) -> Vec<String> {
+        let panes = self.layout.panes().unwrap();
+        let pane = panes
+            .iter()
+            .find(|p| p.kind == "agent" && p.idea == idea)
+            .expect("agent pane created");
+        let raw = self
+            .layout
+            .client
+            .run_checked(&["display-message", "-p", "-t", &pane.id, "#{@tandem_argv}"])
+            .unwrap();
+        serde_json::from_str(raw.trim()).unwrap()
+    }
+}
+
 #[test]
 fn test_add_agent_resumes_transcript_and_rotates_on_live_pane_collision() {
     if !common::require_tool("tmux") {
         return;
     }
-    let tmp = TempDir::new();
-    let ws = tmp.path().join("ws");
-    let state_dir = tmp.path().join("state");
-    let claude_dir = tmp.path().join("claude");
-    fs::create_dir_all(&ws).unwrap();
-    fs::create_dir_all(&state_dir).unwrap();
+    let c = Collision::new();
 
-    let proj = claude_dir.join("projects").join("p");
-    fs::create_dir_all(&proj).unwrap();
-    fs::write(proj.join(format!("{CONV}.jsonl")), "{}\n").unwrap();
-
-    struct ServerGuard(String);
-    impl Drop for ServerGuard {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("tmux")
-                .args(["-L", &self.0, "kill-server"])
-                .output();
-        }
-    }
-    let _guard = ServerGuard(tandem::tmux::client::socket_for(&ws));
-
-    let cfg = tandem::config::Config {
-        coord_dir: None,
-        color: false,
-        tmux_pane: String::new(),
-        workspace: Some(ws.clone()),
-        state_dir,
-        update_spec: "hydrokat/agent-workspace".to_string(),
-        session_id: String::new(),
-        claude_dir,
-        update_interval: 14400,
-        update_check: false,
-        factory: true,
-    };
-
-    let layout = tandem::commands::make_layout(&ws, &cfg);
-    let ph_main = tandem::commands::placeholder_launch("orchestrator", None, Some(&ws));
-    let ph_sb = tandem::tmux::layout::Launch::new(
-        vec!["sleep".to_string(), "60".to_string()],
-        "sidebar",
-        0,
-        "sidebar",
-    );
-    let ph_st = tandem::tmux::layout::Launch::new(
-        vec!["sleep".to_string(), "60".to_string()],
-        "status",
-        0,
-        "status",
-    );
-    layout.build(160, 45, &ph_sb, &ph_main, &ph_st).unwrap();
-
-    let mut spec1 = AgentSpec::new("claude", "orchestrator", "opus");
+    let mut spec1 = AgentSpec::new("claude", "planner", "opus");
     spec1.idea = Some("i-aaaaaaaa".to_string());
     spec1.conversation = Some(CONV.to_string());
 
-    let launched1 = tandem::commands::add_agent(&spec1, &ws, &cfg).expect("first add_agent");
+    let launched1 = tandem::commands::add_agent(&spec1, &c.ws, &c.cfg).expect("first add_agent");
     assert_eq!(launched1.conversation.as_deref(), Some(CONV));
 
-    let panes_after_1 = layout.panes().unwrap();
-    let pane1 = panes_after_1
-        .iter()
-        .find(|p| p.kind == "agent" && p.idea == "i-aaaaaaaa")
-        .expect("pane1 created");
-    let argv1_raw = layout
-        .client
-        .run_checked(&["display-message", "-p", "-t", &pane1.id, "#{@tandem_argv}"])
-        .unwrap();
-    let argv1: Vec<String> = serde_json::from_str(argv1_raw.trim()).unwrap();
+    let argv1 = c.argv("i-aaaaaaaa");
     assert_eq!(
         &argv1[argv1.len() - 2..],
         &["--resume", CONV],
         "add_agent with existing transcript must use --resume"
     );
 
-    let mut spec2 = AgentSpec::new("claude", "orchestrator", "opus");
+    let mut spec2 = AgentSpec::new("claude", "planner", "opus");
     spec2.idea = Some("i-bbbbbbbb".to_string());
     spec2.conversation = Some(CONV.to_string());
 
-    let launched2 = tandem::commands::add_agent(&spec2, &ws, &cfg).expect("second add_agent");
+    let launched2 = tandem::commands::add_agent(&spec2, &c.ws, &c.cfg).expect("second add_agent");
     let conv2 = launched2
         .conversation
         .as_deref()
@@ -349,19 +378,36 @@ fn test_add_agent_resumes_transcript_and_rotates_on_live_pane_collision() {
         "add_agent must rotate conversation UUID when a live pane already uses {CONV}"
     );
 
-    let panes_after_2 = layout.panes().unwrap();
-    let pane2 = panes_after_2
-        .iter()
-        .find(|p| p.kind == "agent" && p.idea == "i-bbbbbbbb")
-        .expect("pane2 created");
-    let argv2_raw = layout
-        .client
-        .run_checked(&["display-message", "-p", "-t", &pane2.id, "#{@tandem_argv}"])
-        .unwrap();
-    let argv2: Vec<String> = serde_json::from_str(argv2_raw.trim()).unwrap();
+    let argv2 = c.argv("i-bbbbbbbb");
     assert_eq!(
         &argv2[argv2.len() - 2..],
         &["--session-id", conv2],
         "add_agent colliding with a live pane must launch with fresh --session-id"
+    );
+}
+
+#[test]
+fn test_orchestrator_chat_never_shares_a_live_conversation() {
+    if !common::require_tool("tmux") {
+        return;
+    }
+    let c = Collision::new();
+    let launch = |idea: &str| {
+        let mut spec = AgentSpec::new("claude", "orchestrator", "opus");
+        spec.idea = Some(idea.to_string());
+        spec.conversation = Some(CONV.to_string());
+        tandem::commands::add_agent(&spec, &c.ws, &c.cfg).expect("add_agent")
+    };
+
+    assert_eq!(launch("i-aaaaaaaa").conversation.as_deref(), Some(CONV));
+    assert_eq!(launch("i-bbbbbbbb").conversation, None);
+
+    let argv = c.argv("i-bbbbbbbb");
+    assert!(argv.iter().any(|a| a == "orchestrator-chat"), "{argv:?}");
+    assert!(
+        !argv
+            .iter()
+            .any(|a| a == CONV || a == "--resume" || a == "--session-id"),
+        "{argv:?}"
     );
 }

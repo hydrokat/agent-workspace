@@ -93,6 +93,23 @@ pub enum FactoryCommand {
         about = "host one Claude Agent SDK session for a Factory job (launched by tandem)"
     )]
     AgentHost(FactoryAgentHostArgs),
+
+    #[command(
+        name = "orchestrator-chat",
+        hide = true,
+        about = "chat with an idea's Claude Orchestrator (launched by tandem in its pane)"
+    )]
+    OrchestratorChat(FactoryOrchestratorChatArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct FactoryOrchestratorChatArgs {
+    #[arg(long)]
+    pub idea: String,
+    #[arg(long)]
+    pub model: String,
+    #[arg(long)]
+    pub resume: Option<String>,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -1316,7 +1333,9 @@ fn json_flag(args: &FactoryArgs) -> bool {
             FactoryPermissionsCommand::Allow(a) | FactoryPermissionsCommand::Deny(a) => a.json,
             FactoryPermissionsCommand::Show(a) => a.json,
         },
-        FactoryCommand::Runner | FactoryCommand::AgentHost(_) => false,
+        FactoryCommand::Runner
+        | FactoryCommand::AgentHost(_)
+        | FactoryCommand::OrchestratorChat(_) => false,
         FactoryCommand::Events(a) => a.json,
         FactoryCommand::Rebuild(a) => a.json,
         FactoryCommand::Redact(r_args) => match &r_args.command {
@@ -1754,6 +1773,59 @@ fn run_agent_host(
     run(&store, workspace, &args.job, &mut deps).code()
 }
 
+fn run_orchestrator_chat(
+    args: &FactoryOrchestratorChatArgs,
+    workspace: &Path,
+    config: &Config,
+    probe: &dyn super::login::LoginProbe,
+    stderr: &mut dyn Write,
+) -> i32 {
+    use super::sdk::chat::{Chat, ChatConfig};
+    use std::io::IsTerminal;
+    let mut refuse = |message: &str| {
+        let _ = writeln!(stderr, "{}", crate::sanitize::clean(message));
+        2
+    };
+    if !(config.factory || registry::factory_enabled(&config.state_dir, workspace)) {
+        return refuse(&CmdError::factory_disabled().message);
+    }
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return refuse("orchestrator-chat needs a terminal");
+    }
+    let store = FactoryStore::new(workspace);
+    let title = match store.get_idea(&args.idea) {
+        Ok(Some(idea)) => idea.title,
+        _ => return refuse(&format!("idea not found: {}", args.idea)),
+    };
+    let chat_config = ChatConfig {
+        workspace: workspace.to_path_buf(),
+        idea_id: args.idea.clone(),
+        model: args.model.clone(),
+        resume: args.resume.clone(),
+        cli_path: None,
+        coord_session: Some(config.session_id.clone()).filter(|s| !s.is_empty()),
+        coord_dir: Some(crate::commands::coord_dir_for(workspace, config)),
+        refusal: ensure_cli_risk_acknowledged(&store, "claude", probe, true)
+            .err()
+            .map(|e| e.message),
+    };
+    let lookup = super::sdk::auth::HostSecretLookup::for_workspace(workspace);
+    let chat = Chat::open(
+        &store,
+        chat_config,
+        Box::new(super::sdk::claude_sdk::ClaudeSdkSession::new()),
+        &lookup,
+        &std::env::vars().collect(),
+    );
+    match chat {
+        Ok(chat) => match crate::orchestrator_chat::run_chat(chat, title) {
+            Ok(()) => 0,
+            Err(e) => refuse(&e.to_string()),
+        },
+        Err(e) => refuse(&e.to_string()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_caller_io_and_probe(
     args: &FactoryArgs,
@@ -1773,6 +1845,9 @@ pub fn run_with_caller_io_and_probe(
     }
     if let FactoryCommand::AgentHost(h) = &args.command {
         return run_agent_host(h, workspace, config, stdout, stderr);
+    }
+    if let FactoryCommand::OrchestratorChat(c) = &args.command {
+        return run_orchestrator_chat(c, workspace, config, probe, stderr);
     }
     if let FactoryCommand::Doctor(doc_args) = &args.command {
         return run_doctor_command(doc_args, workspace, caller, stdin, stdout, stderr);
@@ -1969,7 +2044,7 @@ fn execute_with_probe(
                     Some(source) => read_text_input(None, Some(source), stdin)?,
                     None => String::new(),
                 };
-                ensure_cli_risk_acknowledged(&store, &a.cli, probe, false)?;
+                ensure_cli_risk_acknowledged(&store, &a.cli, probe, a.cli == "claude")?;
                 let bound = start_idea_cmd(
                     workspace,
                     config,
@@ -1989,7 +2064,7 @@ fn execute_with_probe(
                     .map_err(map_factory_error)?
                     .and_then(|i| i.orchestrator)
                 {
-                    ensure_cli_risk_acknowledged(&store, &orch.cli, probe, false)?;
+                    ensure_cli_risk_acknowledged(&store, &orch.cli, probe, orch.cli == "claude")?;
                 }
                 let idea = resume_idea_cmd(workspace, config, &a.id)?;
                 serialize_compact(&idea)
@@ -2839,9 +2914,9 @@ fn execute_with_probe(
             }
             handle_permissions_command(&p_args.command, &store, caller)
         }
-        FactoryCommand::AgentHost(_) => Err(CmdError::invalid_input(
-            "agent-host runs only as its own process".to_string(),
-        )),
+        FactoryCommand::AgentHost(_) | FactoryCommand::OrchestratorChat(_) => Err(
+            CmdError::invalid_input("this command runs only as its own process".to_string()),
+        ),
         FactoryCommand::Runner => {
             if !enabled {
                 return Err(CmdError::factory_disabled());
@@ -3173,18 +3248,18 @@ fn ensure_cli_risk_acknowledged(
     store: &FactoryStore,
     cli: &str,
     probe: &dyn super::login::LoginProbe,
-    for_worker: bool,
+    configured_mode: bool,
 ) -> Result<(), CmdError> {
     let item = super::login::check_status(cli, probe);
     let settings = store.settings().unwrap_or_default();
-    let api_key_worker = for_worker
+    let api_key_worker = configured_mode
         && cli == "claude"
         && settings.claude_auth_mode == super::sdk::auth::ClaudeAuthMode::ApiKey;
     if !(item.installed && (item.signed_in || api_key_worker)) {
         return Ok(());
     }
     let detected = super::auth_risk::detected_method(&item);
-    let method = if for_worker {
+    let method = if configured_mode {
         super::auth_risk::factory_worker_method(cli, detected, &settings)
     } else {
         detected
@@ -4314,6 +4389,12 @@ fn sync_orchestrator_conversation(
     Ok(latest)
 }
 
+fn chat_has_ended(store: &FactoryStore, idea_id: &str) -> bool {
+    let dir = super::sdk::chat::orchestrator_dir(store, idea_id);
+    super::sdk::status::read_status(&dir)
+        .is_some_and(|s| s.state.is_terminal() || s.is_stale(super::store::current_time()))
+}
+
 fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<Idea, CmdError> {
     if !is_valid_idea_id(idea_id) {
         return Err(CmdError::invalid_input(format!(
@@ -4346,8 +4427,15 @@ fn resume_idea_cmd(workspace: &Path, config: &Config, idea_id: &str) -> Result<I
     if let Ok(panes) = layout.panes()
         && let Some(existing) = panes.iter().find(|p| p.idea == idea.id)
     {
-        if existing.dead {
-            crate::commands::restart(&mut layout, &existing.id, workspace, config);
+        let ended_chat = orch.cli == "claude" && chat_has_ended(&store, &idea.id);
+        if existing.dead || ended_chat {
+            crate::commands::relaunch_pane(
+                &mut layout,
+                &existing.id,
+                workspace,
+                config,
+                !existing.dead,
+            );
             let _ = layout.show_pane(&existing.id);
             let coord_dir = crate::commands::coord_dir_for(workspace, config);
             if let Ok(refreshed_panes) = layout.panes()

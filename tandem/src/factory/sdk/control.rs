@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::factory::events::reject_if_symlink;
 use crate::factory::store::write_atomic;
 
+use super::permission::{Decision, is_user_actor_id};
+use super::session::is_session_id;
+
 pub const CONTROL_DIR: &str = "control";
 pub const MAX_MESSAGE_CHARS: usize = 16 * 1024;
 pub const MAX_QUEUED: usize = 32;
@@ -17,9 +20,17 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ControlCommand {
-    Message { text: String },
+    Message {
+        text: String,
+    },
     Interrupt,
     Stop,
+    /// A user's answer to one pending permission request.
+    Permission {
+        request_id: String,
+        decision: Decision,
+        actor: String,
+    },
 }
 
 impl ControlCommand {
@@ -28,10 +39,24 @@ impl ControlCommand {
             Self::Message { .. } => "message",
             Self::Interrupt => "interrupt",
             Self::Stop => "stop",
+            Self::Permission { .. } => "permission",
         }
     }
 
-    fn validate(&self) -> Result<(), ControlError> {
+    pub(crate) fn validate(&self) -> Result<(), ControlError> {
+        if let Self::Permission {
+            request_id, actor, ..
+        } = self
+        {
+            if !is_session_id(request_id) {
+                return Err(ControlError::Invalid("bad request id".to_string()));
+            }
+            if !is_user_actor_id(actor) {
+                return Err(ControlError::Invalid(
+                    "only a user may decide a permission request".to_string(),
+                ));
+            }
+        }
         if let Self::Message { text } = self {
             if text.trim().is_empty() {
                 return Err(ControlError::Invalid("message is empty".to_string()));
