@@ -19,7 +19,13 @@ const PATH_KEYS: [&str; 3] = ["file_path", "notebook_path", "path"];
 const READ_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "LS", "NotebookRead"];
 const WRITE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 /// Writing here could change what runs unprompted, so "always" never covers it.
-const PROTECTED_DIRS: [&str; 4] = [".agents", ".claude", ".agent-workspace", ".git"];
+const PROTECTED_NAMES: [&str; 5] = [
+    ".agents",
+    ".claude",
+    ".agent-workspace",
+    ".git",
+    ".mcp.json",
+];
 const ALLOWED_SCRIPTS: [&str; 8] = [
     ".agents/skills/factory-orchestrator/scripts/factory.py",
     ".agents/skills/agent-coordination/scripts/coord.py",
@@ -135,7 +141,7 @@ impl PermissionBroker {
             request_id: uuid::Uuid::new_v4().to_string(),
             cli_request_id: cli_request_id.to_string(),
             tool: tool.to_string(),
-            input_summary: summarize(&input),
+            input_summary: summarize(tool, &input),
             input_digest: format!("{:x}", Sha256::new().chain_update(&raw).finalize()),
             input,
         };
@@ -205,7 +211,8 @@ impl PermissionBroker {
             rewritten["command"] = Value::String(command);
             return Some((rewritten, "list"));
         }
-        let covered = self.always.contains(&always_key(tool, input))
+        let covered = !unsandboxed(input)
+            && self.always.contains(&always_key(tool, input))
             && (!WRITE_TOOLS.contains(&tool) || self.writes_unprotected(input));
         covered.then(|| (input.clone(), "always"))
     }
@@ -220,23 +227,27 @@ impl PermissionBroker {
         {
             return false;
         }
-        match PATH_KEYS.iter().find_map(|k| input.get(*k)) {
-            Some(path) => path.as_str().is_some_and(|p| self.resolve(p).is_some()),
-            None => !matches!(tool, "Read" | "NotebookRead"),
+        let mut paths = path_arguments(input).peekable();
+        if paths.peek().is_none() {
+            return !matches!(tool, "Read" | "NotebookRead");
         }
+        paths.all(|path| path.as_str().is_some_and(|p| self.resolve(p).is_some()))
     }
 
     fn writes_unprotected(&self, input: &Value) -> bool {
-        PATH_KEYS
-            .iter()
-            .find_map(|k| input.get(*k).and_then(Value::as_str))
-            .and_then(|p| self.resolve(p))
-            .is_some_and(|path| {
-                !path.components().any(|c| {
-                    PROTECTED_DIRS
-                        .iter()
-                        .any(|d| c.as_os_str().eq_ignore_ascii_case(d))
-                })
+        let unprotected = |path: PathBuf| {
+            !path.components().any(|c| {
+                PROTECTED_NAMES
+                    .iter()
+                    .any(|name| c.as_os_str().eq_ignore_ascii_case(name))
+            })
+        };
+        let mut paths = path_arguments(input).peekable();
+        paths.peek().is_some()
+            && paths.all(|path| {
+                path.as_str()
+                    .and_then(|p| self.resolve(p))
+                    .is_some_and(unprotected)
             })
     }
 
@@ -270,7 +281,7 @@ impl PermissionBroker {
     /// A pre-approved helper script call, rewritten to its absolute path so a changed
     /// shell directory cannot swap the script.
     fn listed_command(&self, input: &Value) -> Option<String> {
-        if input.get("dangerouslyDisableSandbox") == Some(&Value::Bool(true)) {
+        if unsandboxed(input) {
             return None;
         }
         let command = input.get("command")?.as_str()?.trim();
@@ -332,11 +343,31 @@ fn plain_words(command: &str) -> Option<Vec<String>> {
     quote.is_none().then_some(words)
 }
 
-fn summarize(input: &Value) -> String {
-    let full = ["command", "file_path", "notebook_path", "path", "url"]
+fn path_arguments(input: &Value) -> impl Iterator<Item = &Value> {
+    PATH_KEYS.iter().filter_map(|k| input.get(*k))
+}
+
+fn unsandboxed(input: &Value) -> bool {
+    input.get("dangerouslyDisableSandbox") == Some(&Value::Bool(true))
+}
+
+/// What the user is asked to approve. Only tools whose one argument says it all are
+/// shortened to that argument.
+fn summarize(tool: &str, input: &Value) -> String {
+    let keys: &[&str] = match tool {
+        "Bash" => &["command"],
+        "WebFetch" => &["url"],
+        "Read" | "NotebookRead" => &PATH_KEYS,
+        _ if WRITE_TOOLS.contains(&tool) => &PATH_KEYS,
+        _ => &[],
+    };
+    let mut full = keys
         .iter()
         .find_map(|k| input.get(*k).and_then(Value::as_str))
         .map_or_else(|| input.to_string(), str::to_string);
+    if unsandboxed(input) {
+        full = format!("[sandbox disabled]\n{full}");
+    }
     let total = full.chars().count();
     if total <= MAX_SUMMARY_CHARS {
         return full;

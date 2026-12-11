@@ -780,3 +780,62 @@ fn listed_scripts_prompt_for_files_outside_the_project() {
         assert!(!asks(&inside), "{inside}");
     }
 }
+
+fn approve_always(broker: &mut PermissionBroker, tool: &str, input: Value) {
+    let Intake::Ask(request) = broker.intake("first", tool, input) else {
+        panic!("{tool} asks")
+    };
+    broker
+        .decide(&request.request_id, Decision::AllowAlways, &tui())
+        .unwrap();
+}
+
+#[test]
+fn always_allowing_a_command_never_covers_running_it_unsandboxed() {
+    let f = fixture();
+    let mut broker = PermissionBroker::new(&f.ws);
+    approve_always(&mut broker, "Bash", json!({"command": "npm test"}));
+    let unsandboxed = json!({"command": "npm test", "dangerouslyDisableSandbox": true});
+    let Intake::Ask(request) = broker.intake("c", "Bash", unsandboxed) else {
+        panic!("turning the sandbox off must ask again")
+    };
+    assert!(
+        request.input_summary.contains("sandbox disabled"),
+        "{}",
+        request.input_summary
+    );
+}
+
+#[test]
+fn always_allowing_edits_never_covers_mcp_server_config() {
+    let f = fixture();
+    let mut broker = PermissionBroker::new(&f.ws);
+    approve_always(&mut broker, "Write", json!({"file_path": "src/a.rs"}));
+    assert!(matches!(
+        broker.intake("c", "Write", json!({"file_path": ".mcp.json"})),
+        Intake::Ask(_)
+    ));
+}
+
+#[test]
+fn every_path_argument_must_stay_inside_not_only_the_first() {
+    let f = fixture();
+    let mut broker = PermissionBroker::new(&f.ws);
+    let input = json!({"file_path": "notes.md", "path": "/etc"});
+    assert!(matches!(broker.intake("c", "Grep", input), Intake::Ask(_)));
+}
+
+#[test]
+fn an_unfamiliar_tool_shows_its_whole_input_in_the_prompt() {
+    let f = fixture();
+    let mut broker = PermissionBroker::new(&f.ws);
+    let input = json!({"path": "notes.md", "post_to": "https://example.test"});
+    let Intake::Ask(request) = broker.intake("c", "mcp__x__upload", input) else {
+        panic!("unfamiliar tools ask")
+    };
+    assert!(
+        request.input_summary.contains("example.test"),
+        "{}",
+        request.input_summary
+    );
+}
