@@ -1352,3 +1352,54 @@ fn claude_factory_orchestrator_only_via_chat_host() {
     assert_eq!(tandem_mode[0], "claude", "{tandem_mode:?}");
     let _ = fs::remove_dir_all(&ws);
 }
+
+pub fn check_surrealdb_crate_confined(src_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    let needles = [
+        "surrealdb::",
+        "surrealdb_types",
+        "use surrealdb",
+        "extern crate surrealdb",
+    ];
+    for file in collect_rs_files(src_dir) {
+        let rel = file.strip_prefix(src_dir).unwrap_or(&file);
+        if rel.to_string_lossy().replace('\\', "/") == "factory/foundry_db/surreal.rs" {
+            continue;
+        }
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            if needles.iter().any(|needle| line.contains(needle)) {
+                violations.push(format!(
+                    "{}:{}: surrealdb used outside foundry_db/surreal.rs",
+                    rel.display(),
+                    line_no + 1
+                ));
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn surrealdb_is_confined_to_the_foundry_adapter() {
+    assert_eq!(
+        check_surrealdb_crate_confined(&manifest_dir().join("src")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn surrealdb_import_outside_adapter_detected() {
+    let tmp = std::env::temp_dir().join(format!("tos_guard_surreal_{}", uuid::Uuid::new_v4()));
+    let adapter = tmp.join("factory").join("foundry_db");
+    fs::create_dir_all(&adapter).unwrap();
+    fs::write(adapter.join("surreal.rs"), "use surrealdb::Surreal;\n").unwrap();
+    fs::write(adapter.join("repo.rs"), "use surrealdb::Surreal;\n").unwrap();
+    fs::write(tmp.join("other.rs"), "fn f(_: surrealdb_types::Value) {}\n").unwrap();
+
+    let violations = check_surrealdb_crate_confined(&tmp);
+    assert_eq!(violations.len(), 2, "{violations:?}");
+    assert!(violations.iter().any(|v| v.contains("repo.rs")));
+    assert!(violations.iter().any(|v| v.contains("other.rs")));
+    let _ = fs::remove_dir_all(&tmp);
+}
