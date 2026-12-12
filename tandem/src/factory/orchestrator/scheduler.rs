@@ -143,7 +143,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
         Ok(ready_tasks(&tasks, sprint, limits))
     }
 
-    async fn running_task(&self, id: &str) -> Result<TaskRecord, OrchestratorError> {
+    pub(crate) async fn running_task(&self, id: &str) -> Result<TaskRecord, OrchestratorError> {
         match self.repo.get::<TaskRecord>(id).await.map_err(storage)? {
             Some(task) if task.status == TaskStatus::InProgress => Ok(task),
             _ => Err(OrchestratorError::NotReady(format!(
@@ -257,6 +257,21 @@ impl<D: FoundryDb> TaskScheduler<D> {
         prompt: &str,
         options: Vec<String>,
     ) -> Result<String, OrchestratorError> {
+        self.escalate_checked(task_id, kind, prompt, options, Vec::new(), None)
+            .await
+    }
+
+    /// Like `escalate_question`, for a question the knowledgebase could not answer:
+    /// the card shows which files were checked and why they did not settle it.
+    pub async fn escalate_checked(
+        &self,
+        task_id: &str,
+        kind: QuestionKind,
+        prompt: &str,
+        options: Vec<String>,
+        kb_checked_paths: Vec<String>,
+        kb_vagueness_reason: Option<String>,
+    ) -> Result<String, OrchestratorError> {
         let _writes = self.repo.write_guard().await;
         let mut task = self.running_task(task_id).await?;
         let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
@@ -275,8 +290,8 @@ impl<D: FoundryDb> TaskScheduler<D> {
                 prompt: prompt.to_string(),
                 options,
                 answer: None,
-                kb_checked_paths: Vec::new(),
-                kb_vagueness_reason: None,
+                kb_checked_paths,
+                kb_vagueness_reason,
                 status: QuestionStatus::Pending,
                 actor: Actor {
                     kind: ActorKind::Agent,

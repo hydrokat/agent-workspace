@@ -4,6 +4,7 @@
 pub mod act;
 pub mod cleanup;
 pub mod contract;
+pub mod kb_resolver;
 pub mod preempt;
 pub mod runner;
 pub mod scheduler;
