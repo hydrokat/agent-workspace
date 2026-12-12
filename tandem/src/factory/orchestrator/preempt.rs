@@ -289,56 +289,62 @@ impl<D: FoundryDb, G: GitRunner + 'static, C: WorkerControl> Preemptor<D, G, C> 
         &self,
         actor: Actor,
     ) -> Result<FactoryState, OrchestratorError> {
-        let top = self
-            .repo
-            .factory_state()
-            .await
-            .map_err(storage)?
-            .preempt_stack
-            .last()
-            .cloned();
-        let state = self
-            .orchestrator
-            .apply_with(
-                TransitionRequest {
-                    command: TransitionCommand::HotfixCompleted,
-                    actor: actor.clone(),
-                    correlation_id: top.as_ref().and_then(|frame| frame.hotfix_id.clone()),
-                },
-                StateEffect::Resume,
-            )
-            .await?;
-
-        let _writes = self.repo.write_guard().await;
-        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
-        for mut slot in slots {
-            if slot.status == SlotStatus::PausedHotfix {
-                slot.status = SlotStatus::IdlePub;
-                self.repo.put(slot).await.map_err(storage)?;
-            }
-        }
-        let frame = top.unwrap_or(PreemptFrame {
-            sprint_id: None,
-            spec_id: None,
-            paused_tasks: Vec::new(),
-            paused_at: 0.0,
-            phase: None,
-            hotfix_id: None,
-        });
-        self.repo
-            .audit(
-                actor,
-                "orchestrator.hotfix_resumed",
-                frame.hotfix_id.as_deref().unwrap_or("hotfix"),
-                json!({
-                    "phase": frame.phase,
-                    "sprint": frame.sprint_id,
-                    "spec": frame.spec_id,
-                    "paused_tasks": frame.paused_tasks,
-                }),
-            )
-            .await
-            .map_err(storage)?;
-        Ok(state)
+        resume_hotfix(&self.orchestrator, &self.repo, actor).await
     }
+}
+
+/// Pops the top preempt frame and frees the slots a hotfix paused.
+pub(crate) async fn resume_hotfix<D: FoundryDb>(
+    orchestrator: &Orchestrator<D>,
+    repo: &Repo<D>,
+    actor: Actor,
+) -> Result<FactoryState, OrchestratorError> {
+    let top = repo
+        .factory_state()
+        .await
+        .map_err(storage)?
+        .preempt_stack
+        .last()
+        .cloned();
+    let state = orchestrator
+        .apply_with(
+            TransitionRequest {
+                command: TransitionCommand::HotfixCompleted,
+                actor: actor.clone(),
+                correlation_id: top.as_ref().and_then(|frame| frame.hotfix_id.clone()),
+            },
+            StateEffect::Resume,
+        )
+        .await?;
+
+    let _writes = repo.write_guard().await;
+    let slots: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
+    for mut slot in slots {
+        if slot.status == SlotStatus::PausedHotfix {
+            slot.status = SlotStatus::IdlePub;
+            repo.put(slot).await.map_err(storage)?;
+        }
+    }
+    let frame = top.unwrap_or(PreemptFrame {
+        sprint_id: None,
+        spec_id: None,
+        paused_tasks: Vec::new(),
+        paused_at: 0.0,
+        phase: None,
+        hotfix_id: None,
+    });
+    repo.audit(
+        actor,
+        "orchestrator.hotfix_resumed",
+        frame.hotfix_id.as_deref().unwrap_or("hotfix"),
+        json!({
+            "phase": frame.phase,
+            "sprint": frame.sprint_id,
+            "spec": frame.spec_id,
+            "paused_tasks": frame.paused_tasks,
+        }),
+    )
+    .await
+    .map_err(storage)?;
+    Ok(state)
 }
