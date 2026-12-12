@@ -113,14 +113,23 @@ impl<G: GitRunner> WorktreeManager<G> {
         valid_ident(sprint)?;
         valid_ident(task)?;
         valid_ref(base_ref)?;
+        self.add(
+            format!("wt-sprint-{sprint}-task-{task}"),
+            format!("foundry/sprint-{sprint}-{task}"),
+            base_ref,
+        )
+    }
 
-        let path = self
-            .worktrees_root()?
-            .join(format!("wt-sprint-{sprint}-task-{task}"));
+    fn add(
+        &self,
+        name: String,
+        branch: String,
+        base_ref: &str,
+    ) -> Result<Worktree, OrchestratorError> {
+        let path = self.worktrees_root()?.join(name);
         if fs::symlink_metadata(&path).is_ok() {
             return Err(OrchestratorError::AlreadyExists(path.display().to_string()));
         }
-        let branch = format!("foundry/sprint-{sprint}-{task}");
         let path_arg = path
             .to_str()
             .ok_or_else(|| OrchestratorError::Unsafe("the worktree path is not UTF-8".into()))?;
@@ -132,5 +141,16 @@ impl<G: GitRunner> WorktreeManager<G> {
             )
             .map_err(|e| OrchestratorError::Git(e.to_string()))?;
         Ok(Worktree { path, branch })
+    }
+
+    /// Cuts `foundry/hotfix-<id>` from `base_ref` in `wt-hotfix-<id>`.
+    pub fn create_hotfix(&self, id: &str, base_ref: &str) -> Result<Worktree, OrchestratorError> {
+        valid_ident(id)?;
+        valid_ref(base_ref)?;
+        self.add(
+            format!("wt-hotfix-{id}"),
+            format!("foundry/hotfix-{id}"),
+            base_ref,
+        )
     }
 }

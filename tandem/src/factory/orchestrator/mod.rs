@@ -2,6 +2,7 @@
 //! one at a time, keeps the phase in `factory_state:main`, and records who did what.
 
 pub mod contract;
+pub mod preempt;
 pub mod scheduler;
 pub mod state_machine;
 pub mod worktrees;
@@ -34,14 +35,49 @@ pub struct TransitionRequest {
     pub correlation_id: Option<String>,
 }
 
+/// A change to the preempt stack made in the same write as the transition.
+#[derive(Debug, Clone)]
+pub(crate) enum StateEffect {
+    None,
+    /// With `TriggerHotfix`: push the frame and make the hotfix the current sprint.
+    Preempt {
+        frame: PreemptFrame,
+        hotfix_sprint: String,
+    },
+    /// With `HotfixCompleted`: pop the top frame and restore its spec and sprint.
+    Resume,
+}
+
+impl StateEffect {
+    fn fits(&self, command: &TransitionCommand) -> bool {
+        matches!(
+            (self, command),
+            (Self::None, _)
+                | (Self::Preempt { .. }, TransitionCommand::TriggerHotfix)
+                | (Self::Resume, TransitionCommand::HotfixCompleted)
+        )
+    }
+
+    fn label(&self) -> Value {
+        match self {
+            Self::None => Value::Null,
+            Self::Preempt { .. } => json!("preempt"),
+            Self::Resume => json!("resume"),
+        }
+    }
+}
+
 fn phase_name(phase: FoundryPhase) -> Value {
     serde_json::to_value(phase).unwrap_or(Value::Null)
 }
 
-/// The phase a hotfix interrupted, judged from the top of the preempt stack.
+/// The phase a hotfix interrupted, from the top of the preempt stack. A frame
+/// written without a phase is judged from what it paused.
 fn interrupted_phase(state: &FactoryState) -> Option<FoundryPhase> {
     let frame = state.preempt_stack.last()?;
-    if frame.sprint_id.is_some() {
+    if frame.phase.is_some() {
+        frame.phase
+    } else if frame.sprint_id.is_some() {
         Some(FoundryPhase::ExecutingSprint)
     } else if frame.spec_id.is_some() {
         Some(FoundryPhase::PlanReview)
@@ -95,6 +131,36 @@ impl<D: FoundryDb> Orchestrator<D> {
         &self,
         request: TransitionRequest,
     ) -> Result<FactoryState, OrchestratorError> {
+        self.apply_with(request, StateEffect::None).await
+    }
+
+    /// Whether `actor` may issue `command` in the current phase, without changing
+    /// anything. A refusal is audited like one from `apply`.
+    pub(crate) async fn check(
+        &self,
+        command: &TransitionCommand,
+        actor: &Actor,
+    ) -> Result<FactoryState, OrchestratorError> {
+        let _serial = self.serial.lock().await;
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        let facts = Facts {
+            preempt_depth: state.preempt_stack.len(),
+            resume_phase: interrupted_phase(&state),
+        };
+        if let Err(error) = transition(state.status, command, actor.kind, &facts) {
+            let correlation_id = uuid::Uuid::new_v4().to_string();
+            self.record_refusal(actor, command, &correlation_id, &error)
+                .await;
+            return Err(error);
+        }
+        Ok(state)
+    }
+
+    pub(crate) async fn apply_with(
+        &self,
+        request: TransitionRequest,
+        effect: StateEffect,
+    ) -> Result<FactoryState, OrchestratorError> {
         let _serial = self.serial.lock().await;
         let TransitionRequest {
             command,
@@ -108,7 +174,17 @@ impl<D: FoundryDb> Orchestrator<D> {
             preempt_depth: state.preempt_stack.len(),
             resume_phase: interrupted_phase(&state),
         };
-        let outcome = self.decide(&state, &command, actor.kind, &facts).await;
+        let outcome = if !effect.fits(&command) {
+            Err(OrchestratorError::PreconditionFailed(
+                "the stack change does not belong to this command",
+            ))
+        } else if matches!(effect, StateEffect::Resume) && state.preempt_stack.is_empty() {
+            Err(OrchestratorError::NotReady(
+                "no hotfix has interrupted anything".to_string(),
+            ))
+        } else {
+            self.decide(&state, &command, actor.kind, &facts).await
+        };
         let (next, sync) = match outcome {
             Ok(decided) => decided,
             Err(error) => {
@@ -134,6 +210,23 @@ impl<D: FoundryDb> Orchestrator<D> {
             }
             _ => {}
         }
+        match &effect {
+            StateEffect::None => {}
+            StateEffect::Preempt {
+                frame,
+                hotfix_sprint,
+            } => {
+                updated.preempt_stack.push(frame.clone());
+                updated.current_sprint = Some(hotfix_sprint.clone());
+                updated.current_spec = None;
+            }
+            StateEffect::Resume => {
+                if let Some(frame) = updated.preempt_stack.pop() {
+                    updated.current_spec = frame.spec_id;
+                    updated.current_sprint = frame.sprint_id;
+                }
+            }
+        }
 
         self.repo
             .audit(
@@ -147,6 +240,7 @@ impl<D: FoundryDb> Orchestrator<D> {
                     "spec": updated.current_spec,
                     "sprint": updated.current_sprint,
                     "correlation_id": correlation_id,
+                    "effect": effect.label(),
                     "sync": sync,
                 }),
             )

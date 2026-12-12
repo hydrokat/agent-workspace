@@ -172,6 +172,11 @@ pub struct PreemptFrame {
     pub spec_id: Option<String>,
     pub paused_tasks: Vec<String>,
     pub paused_at: f64,
+    /// The phase the hotfix interrupted, which resuming returns to.
+    #[serde(default)]
+    pub phase: Option<FactoryStatus>,
+    #[serde(default)]
+    pub hotfix_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
