@@ -810,3 +810,20 @@ async fn an_agents_tmux_pane_is_refused_even_with_its_variables_cleared() {
     assert!(failed(&replies), "{}", said(&replies));
     assert!(actions_of(&desk.repo).await.is_empty());
 }
+
+#[tokio::test]
+async fn waking_a_dwarf_that_was_not_dismissed_says_so() {
+    let desk = desk(&[]);
+    let dwarf =
+        tandem::foundry_tui::personas::assign_persona(1, "backend developer", &Default::default());
+    desk.repo.put(dwarf.new_slot(1)).await.unwrap();
+
+    let replies = desk.executor.execute(Action::Wake("@A1".into())).await;
+
+    assert!(
+        said(&replies).contains("not in Quarters"),
+        "{}",
+        said(&replies)
+    );
+    assert!(actions_of(&desk.repo).await.is_empty());
+}

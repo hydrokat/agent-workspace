@@ -75,6 +75,11 @@ impl Dwarf {
         !self.path.is_empty()
     }
 
+    /// Where it was sent, with nothing left of waking up.
+    pub fn arrived(&self) -> bool {
+        self.waking == Waking::Done && !self.walking()
+    }
+
     pub fn stretching(&self) -> bool {
         matches!(self.waking, Waking::Stretching(_))
     }

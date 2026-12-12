@@ -492,6 +492,12 @@ impl<D: FoundryDb> Executor<D> {
                     || name.split_whitespace().next() == Some(wanted.as_str())
             })
             .ok_or_else(|| format!("No dwarf answers to {dwarf}."))?;
+        if wake && slot.status != SlotStatus::TerminatedQuarters {
+            return Ok(Reply::Said(format!(
+                "{} is not in Quarters.",
+                slot.dwarf_name
+            )));
+        }
         let command = if wake { "wake" } else { "dismiss" };
         self.log(command, json!({ "slot": slot.slot_index }))
             .await?;

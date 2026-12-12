@@ -304,6 +304,11 @@ fn a_woken_dwarf_walks_out_of_quarters_through_the_hall_to_the_forges() {
         "{visited:?}"
     );
     assert_eq!(visited.last(), Some(&RoomId::Forges), "{visited:?}");
+    let arrived = read(&draw(&mut app, 160, 48));
+    assert!(
+        arrived.contains("[READY]") && !arrived.contains("[WAKING]"),
+        "no worker is started, so it waits at the forge: {arrived}"
+    );
 }
 
 #[test]

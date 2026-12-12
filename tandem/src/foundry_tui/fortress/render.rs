@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use super::map::{Map, RoomId};
-use super::sim::{SEAT_WIDTH, Sim, carried};
+use super::sim::{Dwarf, SEAT_WIDTH, Sim, carried};
 use crate::factory::foundry_db::models::{AgentSlot, FactoryStatus, SlotStatus, VcsProvider};
 use crate::foundry_tui::app::Snapshot;
 use crate::foundry_tui::chat_pane::wrap;
@@ -89,11 +89,19 @@ pub fn background(map: &Map) -> Buffer {
     buf
 }
 
-fn badge(slot: &AgentSlot, snapshot: &Snapshot) -> (&'static str, String) {
+fn badge(slot: &AgentSlot, snapshot: &Snapshot, sim: &Sim) -> (&'static str, String) {
     match slot.status {
         SlotStatus::BlockedUser => ("🧔", "💬❓ [BLOCKED]".to_string()),
         SlotStatus::PausedHotfix => ("🧔", "💤 [PAUSED]".to_string()),
-        SlotStatus::WakingUp => ("🧔", "☀ [WAKING]".to_string()),
+        // Waking ends at the forge; a worker starting is what changes the status.
+        SlotStatus::WakingUp => {
+            let arrived = sim
+                .dwarves
+                .get(&slot.slot_index)
+                .is_some_and(Dwarf::arrived);
+            let tag = if arrived { "[READY]" } else { "[WAKING]" };
+            ("🧔", format!("☀ {tag}"))
+        }
         SlotStatus::IdlePub => ("🧔", String::new()),
         SlotStatus::TerminatedQuarters => ("🧔", String::new()),
         SlotStatus::Working => {
@@ -130,7 +138,7 @@ pub fn labels(slot: &AgentSlot, snapshot: &Snapshot, sim: &Sim, width: usize) ->
         dwarf_role: plain_line(&slot.dwarf_role),
         tech_role: plain_line(&slot.tech_role),
     };
-    let (sprite, tag) = badge(slot, snapshot);
+    let (sprite, tag) = badge(slot, snapshot, sim);
     let sprite = sim
         .sprite(slot.slot_index)
         .map_or_else(|| sprite.to_string(), |s| plain_line(&s));
