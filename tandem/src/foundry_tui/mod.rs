@@ -6,6 +6,7 @@ pub mod activities;
 pub mod app;
 pub mod chat_pane;
 pub mod force_merge_modal;
+pub mod fortress;
 pub mod layout;
 pub mod personas;
 
@@ -333,6 +334,7 @@ async fn event_loop(
     events: &mut EventReceiver,
     executor: &Arc<Executor<SurrealKvDb>>,
     running: &mut JoinSet<()>,
+    libraries: &mut mpsc::Receiver<Library>,
 ) -> Result<(), FoundryTuiError> {
     let _guard = TerminalGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
@@ -368,7 +370,8 @@ async fn event_loop(
                 answered.into_iter().for_each(|reply| app.reply(reply));
             },
             _ = tokio::time::sleep(wait), if app.is_dirty() || resized => {},
-            _ = ticks.tick() => {},
+            Some(library) = libraries.recv() => app.set_activities(library),
+            _ = ticks.tick() => app.tick(),
         }
         // Commands run beside the loop: a merge or a hotfix can take a while.
         for action in app.take_actions() {
@@ -397,10 +400,19 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     runtime.start_polling();
     let executor = Arc::new(runtime.executor());
     let mut running = JoinSet::new();
-    let outcome = event_loop(&runtime, &mut app, &mut events, &executor, &mut running).await;
+    let mut libraries = runtime.watch_activities(ACTIVITIES_CHECK);
+    let outcome = event_loop(
+        &runtime,
+        &mut app,
+        &mut events,
+        &executor,
+        &mut running,
+        &mut libraries,
+    )
+    .await;
     // A merge already under way is finished and recorded before the database closes.
     while running.join_next().await.is_some() {}
-    drop((executor, events));
+    drop((executor, events, libraries));
     runtime.shutdown().await;
     outcome
 }

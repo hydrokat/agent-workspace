@@ -13,8 +13,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Widget};
 
 use super::actions::{Action, Reply};
+use super::activities::Library;
 use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command};
 use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
+use super::fortress::Fortress;
 use super::layout::{Regions, Tab, is_wide, regions};
 use crate::factory::foundry_db::Table;
 use crate::factory::foundry_db::live::FoundryEvent;
@@ -187,6 +189,7 @@ pub struct FoundryApp {
     chat: Chat,
     modal: Option<ForceMergeModal>,
     actions: Vec<Action>,
+    fortress: Fortress,
 }
 
 impl FoundryApp {
@@ -205,6 +208,7 @@ impl FoundryApp {
             chat: Chat::default(),
             modal: None,
             actions: Vec::new(),
+            fortress: Fortress::new(reduced_motion),
         }
     }
 
@@ -252,6 +256,26 @@ impl FoundryApp {
 
     fn touch_all(&mut self) {
         self.dirty = [true; 5];
+    }
+
+    pub fn fortress(&self) -> &Fortress {
+        &self.fortress
+    }
+
+    /// The idle activities, at start and whenever a script file changes.
+    pub fn set_activities(&mut self, library: Library) {
+        for warning in library.warnings() {
+            self.say(LineKind::Alert, warning);
+        }
+        self.fortress.set_library(library);
+        self.touch(&[Region::Canvas]);
+    }
+
+    /// One animation step.
+    pub fn tick(&mut self) {
+        if self.fortress.tick(&self.snapshot) {
+            self.touch(&[Region::Canvas]);
+        }
     }
 
     pub fn modal(&self) -> Option<&ForceMergeModal> {
@@ -421,11 +445,18 @@ impl FoundryApp {
             KeyCode::Esc if typing => self.set_focus(Focus::Stream),
             KeyCode::Enter if typing => self.submit(),
             _ if typing => self.edit(key),
+            KeyCode::Up | KeyCode::Left if self.focus == Focus::Fortress => self.step(false),
+            KeyCode::Down | KeyCode::Right if self.focus == Focus::Fortress => self.step(true),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('1') if !is_wide(self.width) => self.show(Tab::Chat),
             KeyCode::Char('2') if !is_wide(self.width) => self.show(Tab::Fortress),
             _ => {}
         }
+    }
+
+    fn step(&mut self, forward: bool) {
+        self.fortress.step_selection(forward);
+        self.touch(&[Region::Canvas]);
     }
 
     fn edit(&mut self, key: &KeyEvent) {
@@ -569,6 +600,10 @@ impl FoundryApp {
         match hit {
             Some(Hit::Cmd(1)) => self.show(Tab::Chat),
             Some(Hit::Cmd(2)) => self.show(Tab::Fortress),
+            Some(Hit::Row(slot)) => {
+                self.fortress.select(slot as u32);
+                self.set_focus(Focus::Fortress);
+            }
             _ => {}
         }
     }
@@ -622,7 +657,11 @@ impl FoundryApp {
             ),
             Region::Chat => self.paint_chat(area, &mut buffer),
             Region::Canvas => {
-                pane(self.header(), self.focus == Focus::Fortress).render(area, &mut buffer)
+                let block = pane(self.header(), self.focus == Focus::Fortress);
+                let inner = block.inner(area);
+                block.render(area, &mut buffer);
+                self.fortress
+                    .render(inner, &mut buffer, &mut hits, &self.snapshot);
             }
             Region::Strip => self.paint_strip(area, &mut buffer),
             Region::Footer => self.paint_footer(area, &mut buffer),
