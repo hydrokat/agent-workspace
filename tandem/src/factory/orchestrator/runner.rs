@@ -461,6 +461,33 @@ impl<D: FoundryDb> WorkerRunner<D> {
         if !started {
             return Err(RunnerError::SlotTerminated(spec.slot));
         }
+        let outcome = self.run_started(spec, task, cwd, control).await;
+        if outcome.is_err() {
+            if let Some(access) = &self.access {
+                access.revoke(spec.slot);
+            }
+            let _ = self
+                .repo
+                .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+                    slot.current_task = None;
+                    if slot.status == SlotStatus::Working {
+                        slot.status = SlotStatus::IdlePub;
+                    }
+                })
+                .await;
+        }
+        outcome
+    }
+
+    /// Everything after the slot is marked working; a failure here is cleaned up by
+    /// the caller.
+    async fn run_started(
+        &self,
+        spec: &WorkerSpec,
+        task: &TaskRecord,
+        cwd: PathBuf,
+        control: Arc<Control>,
+    ) -> Result<RunOutcome, RunnerError> {
         let worktree = cwd.display().to_string();
         self.repo
             .update::<TaskRecord>(&spec.task, |record| {

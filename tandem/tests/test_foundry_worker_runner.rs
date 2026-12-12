@@ -721,3 +721,20 @@ async fn a_missing_slot_or_task_is_refused_before_a_session_opens() {
     ));
     assert_eq!(fx.script.opened(), 0);
 }
+
+#[tokio::test]
+async fn a_setup_failure_frees_the_slot_and_revokes_its_token() {
+    let fx = fixture(Script::default(), config()).await;
+    let worktree = fx.worktree();
+    fs::remove_dir_all(fx.factory.join("logs")).unwrap();
+    fs::write(fx.factory.join("logs"), "not a directory").unwrap();
+
+    let error = fx.runner.run_worker(fx.spec(worktree)).await.unwrap_err();
+
+    assert!(matches!(error, RunnerError::Storage(_)), "{error:?}");
+    let slot = fx.slot().await;
+    assert_eq!(slot.status, SlotStatus::IdlePub);
+    assert_eq!(slot.current_task, None);
+    assert_eq!(fx.script.opened(), 0);
+    assert!(fx.runs().await.is_empty());
+}
