@@ -12,7 +12,7 @@ use super::gh::is_commit_sha;
 use super::model::{
     ChecksSummary, CiFailureKind, CiRunItem, CiStatus, PrItem, PrState, StateFilter, VcsProvider,
 };
-use super::remote::{Remote, is_safe_branch, is_safe_change_url};
+use super::remote::{Remote, is_run_url, is_safe_branch, is_safe_change_url};
 use super::runner::{CLI_TIMEOUT, CliRunner, MAX_OUTPUT_BYTES, RunError, command_runner};
 use crate::sanitize::clean;
 
@@ -94,6 +94,7 @@ struct GlMr {
     closed_at: Option<String>,
     merged_at: Option<String>,
     sha: Option<String>,
+    source_branch: Option<String>,
     head_pipeline: Option<GlPipelineRef>,
     pipeline: Option<GlPipelineRef>,
 }
@@ -133,6 +134,7 @@ fn to_item(mr: GlMr, remote: &Remote) -> Option<PrItem> {
     Some(PrItem {
         provider: VcsProvider::GitLab,
         head_sha: mr.sha.filter(|sha| is_commit_sha(sha)),
+        head_branch: mr.source_branch.filter(|b| is_safe_branch(b)),
         number: mr.iid,
         title: clean(&mr.title),
         author: clean(&mr.author.and_then(|a| a.username).unwrap_or_default()),
@@ -361,12 +363,4 @@ pub fn list_ci_runs(
         });
     }
     Ok(runs)
-}
-
-fn is_run_url(remote: &Remote, url: &str) -> bool {
-    url.strip_prefix("https://")
-        .and_then(|rest| rest.strip_prefix(remote.host.as_str()))
-        .is_some_and(|tail| {
-            tail.starts_with('/') && !tail.chars().any(|c| c.is_control() || c.is_whitespace())
-        })
 }

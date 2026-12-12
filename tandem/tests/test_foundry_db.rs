@@ -183,6 +183,7 @@ fn worker_run(id: &str, sprint: &str, tokens: u64, cost: f64) -> WorkerRunRecord
         tokens_used: tokens,
         cost_usd: cost,
         log_path: None,
+        failure_kind: None,
     }
 }
 

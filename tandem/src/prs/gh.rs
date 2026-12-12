@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::model::{ChecksSummary, PrItem, PrState, VcsProvider};
-use super::remote::is_valid_host;
+use super::model::{
+    ChecksSummary, CiFailureKind, CiRunItem, CiStatus, PrItem, PrState, VcsProvider,
+};
+use super::remote::{Remote, is_run_url, is_safe_branch, is_valid_host};
 pub use super::runner::{CliRun, CliRunner, MAX_OUTPUT_BYTES, RunError, command_runner};
 
 pub type GhRun = CliRun;
@@ -12,7 +14,7 @@ pub type GhRunner = CliRunner;
 
 pub const GH_TIMEOUT: Duration = super::runner::CLI_TIMEOUT;
 pub const PR_LIMIT: &str = "50";
-const JSON_FIELDS: &str = "number,title,author,state,isDraft,url,createdAt,closedAt,mergedAt,statusCheckRollup,headRefOid";
+const JSON_FIELDS: &str = "number,title,author,state,isDraft,url,createdAt,closedAt,mergedAt,statusCheckRollup,headRefOid,headRefName";
 
 pub fn default_runner() -> GhRunner {
     command_runner(PathBuf::from("gh"), GH_TIMEOUT, MAX_OUTPUT_BYTES)
@@ -82,6 +84,8 @@ struct GhPr {
     merged_at: Option<String>,
     #[serde(default)]
     head_ref_oid: Option<String>,
+    #[serde(default)]
+    head_ref_name: Option<String>,
     #[serde(default)]
     status_check_rollup: Option<Vec<serde_json::Value>>,
 }
@@ -189,6 +193,7 @@ pub fn parse_prs(stdout: &str, allowed_hosts: &[String]) -> Result<Vec<PrItem>, 
             PrItem {
                 provider: VcsProvider::GitHub,
                 head_sha: pr.head_ref_oid.filter(|sha| is_commit_sha(sha)),
+                head_branch: pr.head_ref_name.filter(|b| is_safe_branch(b)),
                 number: pr.number,
                 title: pr.title,
                 author: pr.author.and_then(|a| a.login).unwrap_or_default(),
@@ -203,6 +208,90 @@ pub fn parse_prs(stdout: &str, allowed_hosts: &[String]) -> Result<Vec<PrItem>, 
                     .as_deref()
                     .map(reduce_checks)
                     .unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
+const RUN_LIMIT: &str = "20";
+const RUN_FIELDS: &str = "databaseId,status,conclusion,url,headSha,headBranch";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhRunRow {
+    database_id: u64,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    head_sha: Option<String>,
+    #[serde(default)]
+    head_branch: String,
+}
+
+fn run_status(status: &str, conclusion: &str) -> CiStatus {
+    if status != "completed" {
+        return match status {
+            "in_progress" => CiStatus::Running,
+            _ => CiStatus::Pending,
+        };
+    }
+    match conclusion {
+        "success" | "neutral" => CiStatus::Passed,
+        "failure" | "timed_out" | "startup_failure" | "action_required" => CiStatus::Failed,
+        _ => CiStatus::Canceled,
+    }
+}
+
+pub fn failure_kind(conclusion: &str) -> CiFailureKind {
+    match conclusion {
+        "failure" => CiFailureKind::CodeDefect,
+        "startup_failure" | "timed_out" | "action_required" => CiFailureKind::RunnerInfra,
+        _ => CiFailureKind::Unknown,
+    }
+}
+
+pub fn list_ci_runs(
+    repo: &Path,
+    remote: &Remote,
+    branch: Option<&str>,
+    runner: &CliRunner,
+) -> Result<Vec<CiRunItem>, &'static str> {
+    if branch.is_some_and(|b| !is_safe_branch(b)) {
+        return Err("invalid_input");
+    }
+    let mut args = vec!["run", "list"];
+    if let Some(branch) = branch {
+        args.extend(["--branch", branch]);
+    }
+    args.extend(["--limit", RUN_LIMIT, "--json", RUN_FIELDS]);
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let run = runner(repo, &args).map_err(failure_reason)?;
+    if run.code != 0 {
+        return Err(exit_reason(&run.stderr));
+    }
+    let rows: Vec<GhRunRow> = serde_json::from_str(&run.stdout).map_err(|_| "invalid_output")?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let conclusion = row.conclusion.filter(|c| !c.is_empty());
+            let status = run_status(&row.status, conclusion.as_deref().unwrap_or(""));
+            CiRunItem {
+                provider: VcsProvider::GitHub,
+                external_run_id: row.database_id.to_string(),
+                branch: crate::sanitize::clean(&row.head_branch),
+                head_sha: row.head_sha.filter(|sha| is_commit_sha(sha)),
+                failure: (status == CiStatus::Failed)
+                    .then(|| failure_kind(conclusion.as_deref().unwrap_or(""))),
+                conclusion: conclusion.map(|c| crate::sanitize::clean(&c)),
+                status,
+                url: if is_run_url(remote, &row.url) {
+                    row.url
+                } else {
+                    String::new()
+                },
             }
         })
         .collect())

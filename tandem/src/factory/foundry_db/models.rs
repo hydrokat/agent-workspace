@@ -353,6 +353,9 @@ pub struct WorkerRunRecord {
     pub tokens_used: u64,
     pub cost_usd: f64,
     pub log_path: Option<String>,
+    /// Why a CI run failed (`CODE_DEFECT`, `RUNNER_INFRA`, `AUTH_OR_QUOTA`, `UNKNOWN`).
+    #[serde(default)]
+    pub failure_kind: Option<String>,
 }
 
 impl Record for WorkerRunRecord {

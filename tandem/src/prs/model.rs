@@ -96,6 +96,8 @@ pub struct PrItem {
     pub provider: VcsProvider,
     #[serde(default)]
     pub head_sha: Option<String>,
+    #[serde(default)]
+    pub head_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

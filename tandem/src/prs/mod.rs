@@ -76,14 +76,24 @@ fn fetch_github(
     Ok(prs)
 }
 
-fn fetch_repo(repo: &RepoRef, filter: StateFilter, runners: &Runners) -> RepoPrs {
-    let fetched = match remote::origin(&repo.path) {
+/// The pull or merge requests of one repository, through the CLI its origin needs.
+pub(crate) fn fetch_items(
+    repo: &RepoRef,
+    origin: Option<&remote::Remote>,
+    filter: StateFilter,
+    runners: &Runners,
+) -> Result<Vec<PrItem>, &'static str> {
+    match origin {
         Some(origin) if origin.provider == VcsProvider::GitLab => {
-            glab::list_mrs(&repo.path, &origin, filter, &runners.glab).map_err(|e| e.0)
+            glab::list_mrs(&repo.path, origin, filter, &runners.glab).map_err(|e| e.0)
         }
         _ => fetch_github(repo, filter, &runners.gh),
-    };
-    let mut prs = match fetched {
+    }
+}
+
+fn fetch_repo(repo: &RepoRef, filter: StateFilter, runners: &Runners) -> RepoPrs {
+    let origin = remote::origin(&repo.path);
+    let mut prs = match fetch_items(repo, origin.as_ref(), filter, runners) {
         Ok(prs) => prs,
         Err(reason) => return unavailable(&repo.name, reason),
     };

@@ -150,3 +150,17 @@ pub fn is_safe_branch(name: &str) -> bool {
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
 }
+
+/// A CI run page on the origin host (or `github.com` for a GitHub origin).
+pub fn is_run_url(remote: &Remote, url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    let on_origin = host.eq_ignore_ascii_case(&remote.host)
+        || (remote.provider == VcsProvider::GitHub && host.eq_ignore_ascii_case("github.com"));
+    on_origin
+        && is_valid_host(host)
+        && rest.len() > host.len()
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}

@@ -3,6 +3,7 @@ export const PR_EMPTY_MESSAGE =
 
 export type PrStateFilter = "open" | "closed";
 export type PrState = "open" | "closed" | "merged";
+export type VcsProvider = "github" | "gitlab";
 export type RepoPrStatus = "ok" | "unavailable";
 
 export interface PrChecks {
@@ -23,6 +24,7 @@ export interface PullRequestItem {
   closed_at: string | null;
   merged_at: string | null;
   checks: PrChecks;
+  provider: VcsProvider;
 }
 
 export interface RepoPullRequests {
@@ -61,7 +63,8 @@ export function parseStateFilter(value: string | null): PrStateFilter | null {
 }
 
 /**
- * True only for `https://<host>/<owner>/<repo>/pull/<number>` without
+ * True only for `https://<host>/<owner>/<repo>/pull/<number>` (GitHub) or
+ * `https://<host>/<group...>/<repo>/-/merge_requests/<iid>` (GitLab) without
  * credentials, query, or fragment. Hosts are validated by the core service.
  */
 export function isSafePrUrl(url: unknown): url is string {
@@ -78,7 +81,8 @@ export function isSafePrUrl(url: unknown): url is string {
     parsed.password === "" &&
     parsed.search === "" &&
     parsed.hash === "" &&
-    /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(parsed.pathname)
+    (/^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(parsed.pathname) ||
+      /^\/(?:[^/]+\/){2,}-\/merge_requests\/\d+\/?$/.test(parsed.pathname))
   );
 }
 
@@ -108,6 +112,7 @@ function parseItem(raw: unknown): PullRequestItem | null {
     created_at: typeof raw.created_at === "string" ? raw.created_at : "",
     closed_at: typeof raw.closed_at === "string" ? raw.closed_at : null,
     merged_at: typeof raw.merged_at === "string" ? raw.merged_at : null,
+    provider: raw.provider === "gitlab" ? "gitlab" : "github",
     checks: {
       passed: num(checks.passed),
       total: num(checks.total),
