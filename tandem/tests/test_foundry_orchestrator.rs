@@ -450,7 +450,7 @@ async fn a_broken_spec_elsewhere_does_not_block_this_sprint() {
     ws.write("specs/p-002-other/impl.md", IMPL);
     ws.write("specs/p-002-other/t-001.md", &task("t-001", "t-002"));
     ws.write("specs/p-002-other/t-002.md", &task("t-002", "t-001"));
-    let (orch, _) = orchestrator(&ws);
+    let (orch, repo) = orchestrator(&ws);
     for command in [
         ready_for_planning(),
         C::PlanningFinished,
@@ -458,6 +458,9 @@ async fn a_broken_spec_elsewhere_does_not_block_this_sprint() {
     ] {
         orch.apply(request(command, user_actor())).await.unwrap();
     }
+    let state = repo.factory_state().await.unwrap();
+    assert_eq!(state.status, ExecutingSprint);
+    assert_eq!(state.current_sprint.as_deref(), Some("s-001-demo"));
 }
 
 #[tokio::test]
