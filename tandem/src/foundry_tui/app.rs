@@ -648,6 +648,9 @@ impl FoundryApp {
     }
 
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) {
+        if self.modal.is_some() {
+            return;
+        }
         if let Some(overlay) = &mut self.inspect {
             match mouse.kind {
                 MouseEventKind::ScrollUp => overlay.scroll(3),

@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use common::TempDir;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::json;
@@ -230,6 +230,52 @@ fn a_digit_answers_the_oldest_card_at_once() {
             answer: "no".into()
         }]
     );
+}
+
+#[test]
+fn the_card_a_digit_answers_stays_on_screen_when_others_wait() {
+    let mut app = app();
+    for n in 1..=4 {
+        ask(
+            &mut app,
+            question(
+                &format!("q-{n}"),
+                QuestionKind::Decision,
+                &format!("Question number {n}?"),
+                &["yes", "no"],
+            ),
+        );
+    }
+    let shown = screen(&mut app, 180, 20);
+    assert!(shown.contains("Question number 1?"), "{shown}");
+}
+
+#[test]
+fn a_click_behind_the_force_merge_dialog_does_nothing() {
+    let mut app = app();
+    let shown = screen(&mut app, 90, 30);
+    let row = shown
+        .lines()
+        .position(|line| line.contains("[2: Fortress]"))
+        .unwrap();
+    let line = shown.lines().nth(row).unwrap();
+    let column = line[..line.find("2: Fortress").unwrap()].chars().count();
+    app.reply(Reply::ConfirmForceMerge {
+        pr_id: "gh-42".into(),
+        evidence: evidence(),
+    });
+    screen(&mut app, 90, 30);
+    let tab = app.tab();
+
+    app.handle_mouse(&MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert_eq!(app.tab(), tab);
+    assert!(app.modal().is_some());
 }
 
 #[test]

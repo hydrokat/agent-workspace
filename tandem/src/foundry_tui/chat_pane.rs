@@ -283,7 +283,8 @@ impl Chat {
             source.push(("Welcome to the Foundry.".to_string(), Style::default()));
             source.extend(HELP.iter().map(|h| (h.to_string(), Style::default())));
         }
-        for question in waiting {
+        // Oldest last: the card a digit answers sits just above the input line.
+        for question in waiting.into_iter().rev() {
             source.extend(self.card(question));
         }
         source
