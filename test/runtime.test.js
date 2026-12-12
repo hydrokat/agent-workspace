@@ -1,9 +1,12 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { makeTmp, cleanup, runCli, fileExists, readFile, writeFile } from './helpers.js';
+
+const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const INSTALLED = [
   'run.sh',
@@ -47,6 +50,13 @@ describe('run.sh and tandem installation', () => {
     const files = listFiles(join(dir, '.agent-workspace/tandem'));
     assert.deepEqual(files.filter((f) => /\.py$|pyproject\.toml$|uv\.lock$|__pycache__/.test(f)), []);
     assert.ok(files.filter((f) => f.startsWith('src/')).every((f) => /\.(rs|yaml)$/.test(f)), 'only .rs and .yaml under src');
+  });
+
+  it('installs the templates the tandem sources embed, where they look for them', () => {
+    const shipped = listFiles(join(PACKAGE_ROOT, 'templates/foundry'));
+    assert.ok(shipped.length >= 13, `${shipped.length} shipped`);
+    const installed = listFiles(join(dir, '.agent-workspace/templates/foundry'));
+    assert.deepEqual(installed.sort(), shipped.sort());
   });
 
   it('installs a Cargo.toml version that run.sh --check can read', () => {
