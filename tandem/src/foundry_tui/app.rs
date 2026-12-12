@@ -15,8 +15,10 @@ use ratatui::widgets::{Block, Widget};
 use super::actions::{Action, Reply};
 use super::activities::Library;
 use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command};
+use super::footer::{BudgetConfig, FooterLine, footer_lines, strip_line, total_tokens};
 use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
+use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
 use crate::factory::foundry_db::Table;
 use crate::factory::foundry_db::live::FoundryEvent;
@@ -190,6 +192,10 @@ pub struct FoundryApp {
     modal: Option<ForceMergeModal>,
     actions: Vec<Action>,
     fortress: Fortress,
+    budget: BudgetConfig,
+    /// Tokens already used when the screen opened.
+    baseline: u64,
+    inspect: Option<InspectOverlay>,
 }
 
 impl FoundryApp {
@@ -209,6 +215,9 @@ impl FoundryApp {
             modal: None,
             actions: Vec::new(),
             fortress: Fortress::new(reduced_motion),
+            budget: BudgetConfig::default(),
+            baseline: 0,
+            inspect: None,
         }
     }
 
@@ -276,6 +285,33 @@ impl FoundryApp {
         if self.fortress.tick(&self.snapshot) {
             self.touch(&[Region::Canvas]);
         }
+        if let Some(overlay) = &mut self.inspect
+            && overlay.tick()
+        {
+            let slot = overlay.slot();
+            self.actions.push(Action::Inspect { slot });
+        }
+    }
+
+    pub fn set_budget(&mut self, budget: BudgetConfig) {
+        self.budget = budget;
+        self.touch(&[Region::Footer]);
+    }
+
+    pub fn inspect(&self) -> Option<&InspectOverlay> {
+        self.inspect.as_ref()
+    }
+
+    fn open_log(&mut self, slot: u32) {
+        let name = self
+            .snapshot
+            .slots
+            .values()
+            .find(|s| s.slot_index == slot)
+            .map_or("", |s| s.dwarf_name.as_str());
+        self.inspect = Some(InspectOverlay::new(slot, name));
+        self.actions.push(Action::Inspect { slot });
+        self.touch(&[Region::Chat]);
     }
 
     pub fn modal(&self) -> Option<&ForceMergeModal> {
@@ -304,6 +340,14 @@ impl FoundryApp {
                 self.modal = Some(ForceMergeModal::new(pr_id, evidence));
                 self.touch(&[Region::Chat]);
             }
+            Reply::Log { slot, lines } => {
+                if let Some(overlay) = &mut self.inspect
+                    && overlay.slot() == slot
+                {
+                    overlay.set_lines(lines);
+                    self.touch(&[Region::Chat]);
+                }
+            }
         }
     }
 
@@ -323,6 +367,9 @@ impl FoundryApp {
     }
 
     pub fn load(&mut self, snapshot: Snapshot) {
+        if self.link == Link::Connecting {
+            self.baseline = total_tokens(&snapshot);
+        }
         for question in snapshot.questions.keys() {
             self.chat.number(question);
         }
@@ -424,6 +471,15 @@ impl FoundryApp {
             self.modal_key(key);
             return;
         }
+        if let Some(overlay) = &mut self.inspect {
+            if key.code == KeyCode::Esc {
+                self.inspect = None;
+            } else {
+                overlay.handle_key(key.code);
+            }
+            self.touch(&[Region::Chat]);
+            return;
+        }
         if key.kind == KeyEventKind::Press && self.quick_reply(key) {
             return;
         }
@@ -447,6 +503,11 @@ impl FoundryApp {
             _ if typing => self.edit(key),
             KeyCode::Up | KeyCode::Left if self.focus == Focus::Fortress => self.step(false),
             KeyCode::Down | KeyCode::Right if self.focus == Focus::Fortress => self.step(true),
+            KeyCode::Enter if self.focus == Focus::Fortress => {
+                if let Some(slot) = self.fortress.selected() {
+                    self.open_log(slot);
+                }
+            }
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('1') if !is_wide(self.width) => self.show(Tab::Chat),
             KeyCode::Char('2') if !is_wide(self.width) => self.show(Tab::Fortress),
@@ -552,9 +613,7 @@ impl FoundryApp {
             SlashCommand::ForceMerge { provider, number } => {
                 return self.ask_force_merge(provider, number);
             }
-            SlashCommand::Inspect(_) => {
-                return self.say(LineKind::Alert, "Log inspection is not available yet.");
-            }
+            SlashCommand::Inspect(slot) => return self.open_log(slot),
         };
         self.actions.push(action);
     }
@@ -589,6 +648,14 @@ impl FoundryApp {
     }
 
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) {
+        if let Some(overlay) = &mut self.inspect {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => overlay.scroll(3),
+                MouseEventKind::ScrollDown => overlay.scroll(-3),
+                _ => return,
+            }
+            return self.touch(&[Region::Chat]);
+        }
         let MouseEventKind::Down(_) = mouse.kind else {
             return;
         };
@@ -603,6 +670,7 @@ impl FoundryApp {
             Some(Hit::Row(slot)) => {
                 self.fortress.select(slot as u32);
                 self.set_focus(Focus::Fortress);
+                self.open_log(slot as u32);
             }
             _ => {}
         }
@@ -670,30 +738,22 @@ impl FoundryApp {
     }
 
     fn paint_strip(&self, area: Rect, buffer: &mut Buffer) {
-        let line = format!(
-            "PRs/MRs: {} | Tasks: {}",
-            self.snapshot.prs.len(),
-            self.snapshot.tasks.len()
-        );
+        let line = strip_line(&self.snapshot, area.width);
         buffer.set_stringn(area.x, area.y, line, area.width as usize, Style::default());
     }
 
+    /// A rule, then the two footer lines.
     fn paint_footer(&self, area: Rect, buffer: &mut Buffer) {
-        if area.height == 0 {
-            return;
+        let width = usize::from(area.width);
+        let lines = footer_lines(&self.snapshot, &self.budget, self.baseline, area.width);
+        let rule = FooterLine {
+            text: "─".repeat(width),
+            style: Style::default().fg(Color::DarkGray),
+        };
+        let rows = std::iter::once(rule).chain(lines);
+        for (y, line) in (area.y..area.bottom()).zip(rows) {
+            buffer.set_stringn(area.x, y, &line.text, width, line.style);
         }
-        let tokens = self
-            .snapshot
-            .runs
-            .values()
-            .fold(0u64, |sum, run| sum.saturating_add(run.tokens_used));
-        buffer.set_stringn(
-            area.x,
-            area.y,
-            format!("TOKENS: {tokens}"),
-            area.width as usize,
-            Style::default(),
-        );
     }
 
     /// Repaints the regions that changed or moved and copies the rest from the
@@ -728,6 +788,9 @@ impl FoundryApp {
                     }
                 }
             }
+        }
+        if let Some(overlay) = &mut self.inspect {
+            overlay.render(area, buf);
         }
         if let Some(modal) = &mut self.modal {
             modal.render(area, buf);

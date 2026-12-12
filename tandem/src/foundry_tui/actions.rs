@@ -20,6 +20,7 @@ use crate::factory::orchestrator::state_machine::{OrchestratorError, TransitionC
 use crate::factory::orchestrator::vcs_poller::repository_of;
 use crate::factory::orchestrator::worktrees::{SystemGit, WorktreeManager};
 use crate::factory::orchestrator::{Orchestrator, TransitionRequest};
+use crate::foundry_tui::inspect_overlay::read_tail;
 use crate::prs::gated_merge::{self, ForceMergeAck, MergeGateEvidence, MergeTarget};
 use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 
@@ -47,6 +48,9 @@ pub enum Action {
     },
     Wake(String),
     Dismiss(String),
+    Inspect {
+        slot: u32,
+    },
 }
 
 #[derive(Debug)]
@@ -56,6 +60,10 @@ pub enum Reply {
     ConfirmForceMerge {
         pr_id: String,
         evidence: MergeGateEvidence,
+    },
+    Log {
+        slot: u32,
+        lines: Vec<String>,
     },
 }
 
@@ -162,13 +170,56 @@ impl<D: FoundryDb> Executor<D> {
             .any(|name| (self.env)(name).is_some_and(|v| !v.trim().is_empty()))
     }
 
-    pub async fn execute(&self, action: Action) -> Vec<Reply> {
-        if self.agent_marked() {
-            return vec![Reply::Failed(format!(
+    fn agent_refusal(&self) -> Option<String> {
+        self.agent_marked().then(|| {
+            format!(
                 "This terminal is marked as an agent's ({}), so nothing was changed. \
                  Run tandem foundry from your own terminal.",
                 AGENT_ENV_VARS.join(", ")
-            ))];
+            )
+        })
+    }
+
+    /// The end of the log of the worker in `slot`. Reading changes nothing, so
+    /// it is not audited, and it is asked again while the log is followed.
+    async fn tail(&self, slot: u32) -> Result<Vec<String>, String> {
+        if let Some(refusal) = self.agent_refusal() {
+            return Err(refusal);
+        }
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(text)?;
+        let dwarf = slots
+            .into_iter()
+            .find(|s| s.slot_index == slot)
+            .ok_or_else(|| format!("There is no slot {slot}."))?;
+        let task = dwarf.current_task.or(dwarf.last_task);
+        let runs: Vec<WorkerRunRecord> = self.repo.list().await.map_err(text)?;
+        let logs: Vec<PathBuf> = runs
+            .into_iter()
+            .filter(|run| Some(&run.task) == task.as_ref())
+            .filter_map(|run| run.log_path.map(PathBuf::from))
+            .collect();
+        let folder = factory_root(&self.workspace).join("logs");
+        tokio::task::spawn_blocking(move || {
+            let newest = logs
+                .into_iter()
+                .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
+                .max();
+            match newest {
+                Some((_, path)) => read_tail(&folder, &path).map_err(text),
+                None => Err("Nothing has been logged for this dwarf yet.".to_string()),
+            }
+        })
+        .await
+        .map_err(text)?
+    }
+
+    pub async fn execute(&self, action: Action) -> Vec<Reply> {
+        if let Action::Inspect { slot } = action {
+            let lines = self.tail(slot).await.unwrap_or_else(|why| vec![why]);
+            return vec![Reply::Log { slot, lines }];
+        }
+        if let Some(refusal) = self.agent_refusal() {
+            return vec![Reply::Failed(refusal)];
         }
         match self.run(action).await {
             Ok(reply) => vec![reply],
@@ -198,6 +249,10 @@ impl<D: FoundryDb> Executor<D> {
             } => self.force_merge(&pr_id, &evidence, &ack).await,
             Action::Wake(dwarf) => self.wake_or_dismiss(&dwarf, true).await,
             Action::Dismiss(dwarf) => self.wake_or_dismiss(&dwarf, false).await,
+            Action::Inspect { slot } => self
+                .tail(slot)
+                .await
+                .map(|lines| Reply::Log { slot, lines }),
         }
     }
 

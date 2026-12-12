@@ -5,8 +5,10 @@ pub mod actions;
 pub mod activities;
 pub mod app;
 pub mod chat_pane;
+pub mod footer;
 pub mod force_merge_modal;
 pub mod fortress;
+pub mod inspect_overlay;
 pub mod layout;
 pub mod personas;
 
@@ -26,6 +28,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use self::actions::{Executor, Reply};
 use self::activities::Library;
 use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
+use self::footer::BudgetConfig;
 use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use crate::factory::foundry_db::bootstrap::{ensure_factory_layout, factory_root};
 use crate::factory::foundry_db::ipc::IpcServer;
@@ -99,20 +102,26 @@ pub async fn load_snapshot<D: FoundryDb>(repo: &Repo<D>) -> Result<Snapshot, Fou
 }
 
 const PERSONAS_FILE: &str = "personas.toml";
-const MAX_PERSONAS_BYTES: u64 = 64 * 1024;
+const BUDGET_FILE: &str = "budget.toml";
+const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 
-fn persona_overrides(factory_dir: &Path) -> Result<PersonaOverrides, String> {
-    let path = factory_dir.join(PERSONAS_FILE);
+/// A small settings file of the user's, parsed; the default when there is none.
+fn settings<T: Default>(
+    factory_dir: &Path,
+    name: &str,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = factory_dir.join(name);
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
         Err(e) => return Err(e.to_string()),
     };
-    if !metadata.is_file() || metadata.len() > MAX_PERSONAS_BYTES {
+    if !metadata.is_file() || metadata.len() > MAX_SETTINGS_BYTES {
         return Err("it must be a regular file of at most 64 KiB".to_string());
     }
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    PersonaOverrides::parse(&text)
+    parse(&text)
 }
 
 /// Gives a new workspace its dwarves. Existing slots are left as they are.
@@ -159,10 +168,11 @@ impl Runtime {
             ),
             Err(error) => notices.push(format!("The plans could not be imported: {error}")),
         }
-        let overrides = persona_overrides(&factory_dir).unwrap_or_else(|error| {
-            notices.push(format!("{PERSONAS_FILE} was not used: {error}"));
-            PersonaOverrides::default()
-        });
+        let overrides = settings(&factory_dir, PERSONAS_FILE, PersonaOverrides::parse)
+            .unwrap_or_else(|error| {
+                notices.push(format!("{PERSONAS_FILE} was not used: {error}"));
+                PersonaOverrides::default()
+            });
         seed_roster(&repo, &overrides).await?;
         if let Err(error) = activities::seed(&factory_dir.join(ACTIVITIES_DIR)) {
             notices.push(format!("The starter activities were not written: {error}"));
@@ -241,6 +251,16 @@ impl Runtime {
             }
         });
         receiver
+    }
+
+    /// The token limit the user set, if any.
+    pub fn budget(&mut self) -> BudgetConfig {
+        let dir = factory_root(&self.workspace);
+        settings(&dir, BUDGET_FILE, BudgetConfig::parse).unwrap_or_else(|error| {
+            self.notices
+                .push(format!("{BUDGET_FILE} was not used: {error}"));
+            BudgetConfig::default()
+        })
     }
 
     pub async fn shutdown(self) {
@@ -394,6 +414,7 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     let mut events = runtime.subscribe();
     let mut app = FoundryApp::new(reduced_motion);
     app.load(load_snapshot(runtime.repo()).await?);
+    app.set_budget(runtime.budget());
     for notice in runtime.take_notices() {
         app.reply(Reply::Failed(notice));
     }

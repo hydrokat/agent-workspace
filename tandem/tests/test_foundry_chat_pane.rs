@@ -546,6 +546,7 @@ fn said(replies: &[Reply]) -> String {
         .map(|reply| match reply {
             Reply::Said(text) | Reply::Failed(text) => text.clone(),
             Reply::ConfirmForceMerge { pr_id, .. } => format!("confirm {pr_id}"),
+            Reply::Log { slot, .. } => format!("log {slot}"),
         })
         .collect::<Vec<_>>()
         .join("\n")

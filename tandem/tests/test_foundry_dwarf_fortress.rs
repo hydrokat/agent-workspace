@@ -456,6 +456,12 @@ fn a_dwarf_is_selected_by_click_and_by_arrow_keys() {
         modifiers: KeyModifiers::NONE,
     });
     assert_eq!(app.fortress().selected(), Some(2));
+    assert_eq!(
+        app.inspect().map(|log| log.slot()),
+        Some(2),
+        "its log opens"
+    );
+    app.handle_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.fortress().selected(), Some(1), "wraps to the first");
