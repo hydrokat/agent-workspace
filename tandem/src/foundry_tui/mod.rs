@@ -6,6 +6,7 @@ pub mod app;
 pub mod chat_pane;
 pub mod force_merge_modal;
 pub mod layout;
+pub mod personas;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use self::actions::{Executor, Reply};
 use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
+use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use crate::factory::foundry_db::bootstrap::ensure_factory_layout;
 use crate::factory::foundry_db::ipc::IpcServer;
 use crate::factory::foundry_db::live::{EventReceiver, LiveBridge};
@@ -91,6 +93,38 @@ pub async fn load_snapshot<D: FoundryDb>(repo: &Repo<D>) -> Result<Snapshot, Fou
     Ok(snapshot)
 }
 
+const PERSONAS_FILE: &str = "personas.toml";
+const MAX_PERSONAS_BYTES: u64 = 64 * 1024;
+
+fn persona_overrides(factory_dir: &Path) -> Result<PersonaOverrides, String> {
+    let path = factory_dir.join(PERSONAS_FILE);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_PERSONAS_BYTES {
+        return Err("it must be a regular file of at most 64 KiB".to_string());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    PersonaOverrides::parse(&text)
+}
+
+/// Gives a new workspace its dwarves. Existing slots are left as they are.
+async fn seed_roster<D: FoundryDb>(
+    repo: &Repo<D>,
+    overrides: &PersonaOverrides,
+) -> Result<(), FoundryDbError> {
+    if !repo.list::<AgentSlot>().await?.is_empty() {
+        return Ok(());
+    }
+    for (index, role) in (0u32..).zip(DEFAULT_ROLES) {
+        repo.put(assign_persona(index, role, overrides).new_slot(index))
+            .await?;
+    }
+    Ok(())
+}
+
 /// The database and the services that only its owning process may run.
 pub struct Runtime {
     workspace: PathBuf,
@@ -120,6 +154,11 @@ impl Runtime {
             ),
             Err(error) => notices.push(format!("The plans could not be imported: {error}")),
         }
+        let overrides = persona_overrides(&factory_dir).unwrap_or_else(|error| {
+            notices.push(format!("{PERSONAS_FILE} was not used: {error}"));
+            PersonaOverrides::default()
+        });
+        seed_roster(&repo, &overrides).await?;
         let bridge = LiveBridge::start(db.clone()).await?;
         let ipc = IpcServer::start(workspace, repo.clone(), sync.clone()).await?;
         Ok(Self {
