@@ -139,3 +139,14 @@ pub fn is_safe_change_url(remote: &Remote, url: &str) -> bool {
         }
     }
 }
+
+/// A branch name that is safe to pass to a CLI as a flag value.
+pub fn is_safe_branch(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c))
+}

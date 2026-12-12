@@ -3,9 +3,10 @@
 //! `list` discovers the workspace repositories, runs `gh pr list` in each one
 //! and returns a [`PrListResult`] (the JSON contract printed by
 //! `tandem prs list --json`). A repository that cannot be listed is reported as
-//! `unavailable` with a coarse reason; raw `gh` output is never returned.
+//! `unavailable` with a coarse reason; raw CLI output is never returned.
 
 pub mod gh;
+pub mod glab;
 pub mod model;
 pub mod remote;
 pub mod repos;
@@ -29,6 +30,15 @@ pub enum PrsError {
     UnknownRepo(String),
 }
 
+fn unavailable(name: &str, reason: &str) -> RepoPrs {
+    RepoPrs {
+        name: name.to_string(),
+        status: RepoStatus::Unavailable,
+        reason: Some(reason.to_string()),
+        prs: Vec::new(),
+    }
+}
+
 fn fetch_state(
     repo: &RepoRef,
     state: &str,
@@ -42,7 +52,11 @@ fn fetch_state(
     gh::parse_prs(&run.stdout, hosts).map_err(|_| "invalid_output")
 }
 
-fn fetch_repo(repo: &RepoRef, filter: StateFilter, runner: &GhRunner) -> RepoPrs {
+fn fetch_github(
+    repo: &RepoRef,
+    filter: StateFilter,
+    runner: &GhRunner,
+) -> Result<Vec<PrItem>, &'static str> {
     let hosts: Vec<String> = remote::origin(&repo.path)
         .map(|r| r.host)
         .into_iter()
@@ -51,26 +65,28 @@ fn fetch_repo(repo: &RepoRef, filter: StateFilter, runner: &GhRunner) -> RepoPrs
         StateFilter::Open => &["open"],
         StateFilter::Closed => &["closed", "merged"],
     };
-
     let mut prs: Vec<PrItem> = Vec::new();
     for state in states {
-        match fetch_state(repo, state, runner, &hosts) {
-            Ok(mut items) => prs.append(&mut items),
-            Err(reason) => {
-                return RepoPrs {
-                    name: repo.name.clone(),
-                    status: RepoStatus::Unavailable,
-                    reason: Some(reason.to_string()),
-                    prs: Vec::new(),
-                };
-            }
-        }
+        prs.append(&mut fetch_state(repo, state, runner, &hosts)?);
     }
-
     if filter == StateFilter::Closed {
         prs.sort_by_key(|pr| std::cmp::Reverse(closed_key(pr)));
         prs.truncate(gh::PR_LIMIT.parse().unwrap_or(50));
     }
+    Ok(prs)
+}
+
+fn fetch_repo(repo: &RepoRef, filter: StateFilter, runners: &Runners) -> RepoPrs {
+    let fetched = match remote::origin(&repo.path) {
+        Some(origin) if origin.provider == VcsProvider::GitLab => {
+            glab::list_mrs(&repo.path, &origin, filter, &runners.glab).map_err(|e| e.0)
+        }
+        _ => fetch_github(repo, filter, &runners.gh),
+    };
+    let mut prs = match fetched {
+        Ok(prs) => prs,
+        Err(reason) => return unavailable(&repo.name, reason),
+    };
     for pr in &mut prs {
         pr.title = clean(&pr.title);
         pr.author = clean(&pr.author);
@@ -91,11 +107,31 @@ fn closed_key(pr: &PrItem) -> String {
         .unwrap_or_else(|| pr.created_at.clone())
 }
 
+/// The CLI runners for each provider.
+#[derive(Clone)]
+pub struct Runners {
+    pub gh: GhRunner,
+    pub glab: CliRunner,
+}
+
 pub fn list(
     workspace: &std::path::Path,
     state: StateFilter,
     repo: Option<&str>,
     runner: &GhRunner,
+) -> Result<PrListResult, PrsError> {
+    let runners = Runners {
+        gh: runner.clone(),
+        glab: glab::default_runner(),
+    };
+    list_with(workspace, state, repo, &runners)
+}
+
+pub fn list_with(
+    workspace: &std::path::Path,
+    state: StateFilter,
+    repo: Option<&str>,
+    runners: &Runners,
 ) -> Result<PrListResult, PrsError> {
     let mut repos = repos::discover(workspace);
     if let Some(name) = repo {
@@ -110,18 +146,14 @@ pub fn list(
         let batch: Vec<RepoPrs> = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|r| scope.spawn(move || fetch_repo(r, state, runner)))
+                .map(|r| scope.spawn(move || fetch_repo(r, state, runners)))
                 .collect();
             handles
                 .into_iter()
                 .zip(chunk)
                 .map(|(h, r)| {
-                    h.join().unwrap_or_else(|_| RepoPrs {
-                        name: r.name.clone(),
-                        status: RepoStatus::Unavailable,
-                        reason: Some("gh_failed".to_string()),
-                        prs: Vec::new(),
-                    })
+                    h.join()
+                        .unwrap_or_else(|_| unavailable(&r.name, "cli_failed"))
                 })
                 .collect()
         });
