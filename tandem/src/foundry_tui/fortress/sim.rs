@@ -271,7 +271,8 @@ impl Sim {
         self.perform();
     }
 
-    fn partner(&self, index: u32) -> Option<(u32, u32)> {
+    /// The two slots talking together that `index` is one of, leader first.
+    fn pair_of(&self, index: u32) -> Option<(u32, u32)> {
         let room = self.dwarves.get(&index)?.room;
         if room != RoomId::Pub {
             return None;
@@ -283,14 +284,13 @@ impl Sim {
             .map(|(index, _)| *index)
             .collect();
         let at = present.iter().position(|&i| i == index)?;
-        let lead = present[at - at % 2];
-        let other = *present.get((at - at % 2) + 1 - at % 2)?;
-        Some((lead, other))
+        let first = at - at % 2;
+        Some((present[first], *present.get(first + 1)?))
     }
 
     /// The sprite of an activity under way for this dwarf.
     pub fn sprite(&self, index: u32) -> Option<String> {
-        let lead = self.partner(index).map_or(index, |(lead, _)| lead);
+        let lead = self.pair_of(index).map_or(index, |(lead, _)| lead);
         let performance = self.dwarves.get(&lead)?.performance.as_ref()?;
         if self.reduced_motion {
             return performance.current().frames.first().cloned();
@@ -318,7 +318,7 @@ impl Sim {
         if dwarf.stretching() {
             return Some("☀ Time to forge!".to_string());
         }
-        let pair = self.partner(slot.slot_index);
+        let pair = self.pair_of(slot.slot_index);
         let lead = pair.map_or(slot.slot_index, |(lead, _)| lead);
         let performance = self.dwarves.get(&lead)?.performance.as_ref()?;
         let speaks_now = match performance.script().participants {
@@ -336,7 +336,13 @@ impl Sim {
             .as_ref()
             .and_then(|task| snapshot.tasks.get(task));
         let other = pair
-            .map(|(lead, other)| if lead == slot.slot_index { other } else { lead })
+            .map(|(lead, second)| {
+                if lead == slot.slot_index {
+                    second
+                } else {
+                    lead
+                }
+            })
             .and_then(|index| snapshot.slots.values().find(|s| s.slot_index == index));
         let tokens = Tokens {
             dwarf_name: slot.dwarf_name.clone(),
