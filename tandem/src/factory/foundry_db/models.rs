@@ -1,0 +1,463 @@
+//! Typed records. Each carries its own record id, which is not part of the stored body.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{FoundryDbError, Table};
+use crate::factory::redact::{RedactContext, redact};
+
+pub const FACTORY_STATE_ID: &str = "main";
+pub const DEFAULT_MAX_WORKERS: u32 = 5;
+
+pub trait Record: Serialize + DeserializeOwned + Send + Sized {
+    const TABLE: Table;
+    fn id(&self) -> &str;
+    fn set_id(&mut self, id: String);
+    /// Removes secret-shaped text from free-text fields before the record is stored.
+    fn scrub(&mut self, _context: &RedactContext) {}
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        Ok(())
+    }
+}
+
+macro_rules! record_id {
+    () => {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        fn set_id(&mut self, id: String) {
+            self.id = id;
+        }
+    };
+}
+
+fn scrub_text(text: &mut String, context: &RedactContext) {
+    *text = redact(text, context).into_string();
+}
+
+fn scrub_option(text: &mut Option<String>, context: &RedactContext) {
+    if let Some(text) = text {
+        scrub_text(text, context);
+    }
+}
+
+/// A git or SHA-256 digest under a key that says so, which the redactor would
+/// otherwise take for a high-entropy secret.
+fn is_digest(key: &str, value: &Value) -> bool {
+    let named = ["sha", "hash", "commit", "checksum", "digest"]
+        .iter()
+        .any(|n| key.contains(n));
+    named
+        && value.as_str().is_some_and(|text| {
+            matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+pub(crate) fn scrub_json(value: &mut Value, context: &RedactContext) {
+    match value {
+        Value::String(text) => scrub_text(text, context),
+        Value::Array(items) => items.iter_mut().for_each(|v| scrub_json(v, context)),
+        Value::Object(map) => map
+            .iter_mut()
+            .filter(|(key, v)| !is_digest(key, v))
+            .for_each(|(_, v)| scrub_json(v, context)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn require_finite(values: &[f64]) -> Result<(), FoundryDbError> {
+    if values.iter().all(|v| v.is_finite()) {
+        return Ok(());
+    }
+    Err(FoundryDbError::InvalidInput(
+        "numbers must be finite".to_string(),
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorKind {
+    User,
+    Agent,
+    System,
+}
+
+/// Has no default: a record without an explicit actor kind does not deserialize.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Actor {
+    pub kind: ActorKind,
+    pub id: String,
+}
+
+macro_rules! screaming {
+    ($name:ident { $($variant:ident),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+        pub enum $name {
+            $($variant),+
+        }
+    };
+}
+
+screaming!(FactoryStatus {
+    Idle,
+    IdeaIntake,
+    Planning,
+    PlanReview,
+    ExecutingSprint,
+    Cleanup,
+    HotfixPreempt,
+});
+screaming!(TaskStatus {
+    Pending,
+    InProgress,
+    Blocked,
+    Done,
+    Merged,
+    Failed,
+});
+screaming!(QuestionKind {
+    Decision,
+    ReviewAmbiguity,
+    CiRunnerIssue,
+});
+screaming!(QuestionStatus { Pending, Answered });
+screaming!(SlotStatus {
+    Working,
+    IdlePub,
+    BlockedUser,
+    PausedHotfix,
+    TerminatedQuarters,
+    WakingUp,
+});
+screaming!(RunnerType {
+    LocalWorktree,
+    GithubActions,
+    GitlabCi,
+});
+screaming!(PrState {
+    Open,
+    Merged,
+    Closed,
+});
+screaming!(KbResolution {
+    Resolved,
+    Vague,
+    NotFound,
+});
+screaming!(MessageKind {
+    Handoff,
+    Summon,
+    ReviewRequest,
+    PrReady,
+    Delivery,
+    StatusNote,
+});
+screaming!(MessageStatus { Unread, Acked });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VcsProvider {
+    Github,
+    Gitlab,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreemptFrame {
+    #[serde(default)]
+    pub sprint_id: Option<String>,
+    #[serde(default)]
+    pub spec_id: Option<String>,
+    pub paused_tasks: Vec<String>,
+    pub paused_at: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FactoryState {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub status: FactoryStatus,
+    pub current_spec: Option<String>,
+    pub current_sprint: Option<String>,
+    pub max_workers: u32,
+    pub preempt_stack: Vec<PreemptFrame>,
+}
+
+impl Default for FactoryState {
+    fn default() -> Self {
+        Self {
+            id: FACTORY_STATE_ID.to_string(),
+            status: FactoryStatus::Idle,
+            current_spec: None,
+            current_sprint: None,
+            max_workers: DEFAULT_MAX_WORKERS,
+            preempt_stack: Vec::new(),
+        }
+    }
+}
+
+impl Record for FactoryState {
+    const TABLE: Table = Table::FactoryState;
+    record_id!();
+}
+
+macro_rules! plan_record {
+    ($name:ident, $table:expr) => {
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        pub struct $name {
+            #[serde(default, skip_serializing)]
+            pub id: String,
+            pub file_path: String,
+            pub content_hash: String,
+            pub status: String,
+            pub progress_pct: f64,
+            pub is_hotfix: bool,
+            pub staging_url: Option<String>,
+            pub synced_at: f64,
+        }
+
+        impl Record for $name {
+            const TABLE: Table = $table;
+            record_id!();
+
+            fn scrub(&mut self, context: &RedactContext) {
+                scrub_option(&mut self.staging_url, context);
+            }
+
+            fn validate(&self) -> Result<(), FoundryDbError> {
+                require_finite(&[self.progress_pct, self.synced_at])
+            }
+        }
+    };
+}
+
+plan_record!(SpecRecord, Table::Spec);
+plan_record!(SprintRecord, Table::Sprint);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub spec: Option<String>,
+    pub sprint: Option<String>,
+    pub code: String,
+    pub title: String,
+    pub file_path: Option<String>,
+    pub content_hash: Option<String>,
+    pub owned_paths: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub verify_cmd: Option<String>,
+    pub status: TaskStatus,
+    pub objectives_done: u32,
+    pub objectives_total: u32,
+    pub progress_pct: f64,
+    pub worktree_path: Option<String>,
+    pub branch_name: Option<String>,
+    pub retry_count: u32,
+    pub review_rounds: u32,
+}
+
+impl Record for TaskRecord {
+    const TABLE: Table = Table::Task;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.title, context);
+        scrub_option(&mut self.verify_cmd, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.progress_pct])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub sprint: Option<String>,
+    pub task: Option<String>,
+    pub kind: QuestionKind,
+    pub prompt: String,
+    pub options: Vec<String>,
+    pub answer: Option<String>,
+    pub kb_checked_paths: Vec<String>,
+    pub kb_vagueness_reason: Option<String>,
+    pub status: QuestionStatus,
+    pub actor: Actor,
+}
+
+impl Record for QuestionRecord {
+    const TABLE: Table = Table::Question;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.prompt, context);
+        self.options.iter_mut().for_each(|o| scrub_text(o, context));
+        scrub_option(&mut self.answer, context);
+        scrub_option(&mut self.kb_vagueness_reason, context);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentSlot {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub slot_index: u32,
+    pub dwarf_name: String,
+    pub dwarf_role: String,
+    pub tech_role: String,
+    pub status: SlotStatus,
+    pub current_task: Option<String>,
+    pub pid: Option<u32>,
+    pub heartbeat_at: Option<f64>,
+    pub room: String,
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub activity: String,
+    pub mood: String,
+    pub last_task: Option<String>,
+    pub prs_merged: u32,
+}
+
+impl Record for AgentSlot {
+    const TABLE: Table = Table::AgentSlot;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.activity, context);
+        scrub_text(&mut self.mood, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.heartbeat_at.unwrap_or(0.0)])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerRunRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub task: String,
+    pub sprint: Option<String>,
+    pub runner_type: RunnerType,
+    pub external_run_id: Option<String>,
+    pub status: String,
+    pub tokens_used: u64,
+    pub cost_usd: f64,
+    pub log_path: Option<String>,
+}
+
+impl Record for WorkerRunRecord {
+    const TABLE: Table = Table::WorkerRun;
+    record_id!();
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.cost_usd])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequestRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub task: Option<String>,
+    pub provider: VcsProvider,
+    pub pr_number: u64,
+    pub url: String,
+    pub head_branch: String,
+    pub head_sha: String,
+    pub ci_status: String,
+    pub review_status: String,
+    pub staging_status: String,
+    pub state: PrState,
+}
+
+impl Record for PullRequestRecord {
+    const TABLE: Table = Table::PullRequest;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.url, context);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KbQueryCacheRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub query_hash: String,
+    pub query_text: String,
+    pub kb_fingerprint: String,
+    pub resolution: KbResolution,
+    pub answer: Option<String>,
+    pub cited_paths: Vec<String>,
+    pub created_at: f64,
+    pub expires_at: f64,
+}
+
+impl Record for KbQueryCacheRecord {
+    const TABLE: Table = Table::KbQueryCache;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.query_text, context);
+        scrub_option(&mut self.answer, context);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentMessageRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    /// `None` means the orchestrator.
+    pub from_slot: Option<u32>,
+    pub to_slot: u32,
+    pub sprint: Option<String>,
+    pub task: Option<String>,
+    pub kind: MessageKind,
+    pub payload: Value,
+    pub status: MessageStatus,
+    pub created_at: f64,
+}
+
+impl Record for AgentMessageRecord {
+    const TABLE: Table = Table::AgentMessage;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_json(&mut self.payload, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        if !self.payload.is_object() {
+            return Err(FoundryDbError::InvalidInput(
+                "message payload must be a JSON object".to_string(),
+            ));
+        }
+        require_finite(&[self.created_at])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub at: f64,
+    pub actor: Actor,
+    pub action: String,
+    pub subject: String,
+    pub details: Value,
+}
+
+impl Record for AuditRecord {
+    const TABLE: Table = Table::AuditLog;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.subject, context);
+        scrub_json(&mut self.details, context);
+    }
+}

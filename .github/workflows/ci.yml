@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Test binaries with debuginfo for the database crates exhaust the runners' disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   node:
     runs-on: ubuntu-latest

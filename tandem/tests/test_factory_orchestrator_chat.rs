@@ -390,7 +390,7 @@ fn orchestrator_session_never_bypasses_permissions() {
     let session = chat.session_config();
     assert_eq!(session.permission, PermissionPolicy::Auto);
     assert!(session.permission_prompts);
-    for guarded in [".agents", ".claude", ".agent-workspace"] {
+    for guarded in [".agents", ".claude", ".agent-workspace", ".factory"] {
         let rule = format!("Edit(./{guarded}/**)");
         assert!(session.disallowed_tools.contains(&rule), "{rule} missing");
     }

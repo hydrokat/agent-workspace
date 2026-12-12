@@ -57,8 +57,9 @@ pub struct Entry {
 }
 
 /// Auto mode approves edits in the workspace, but these hold the Orchestrator's own rules,
-/// the scripts it runs, and the Factory records that say what a user approved.
-const GUARDED_DIRS: [&str; 3] = [".agents", ".claude", ".agent-workspace"];
+/// the scripts it runs, the Factory records that say what a user approved, and the
+/// Foundry store and socket.
+const GUARDED_DIRS: [&str; 4] = [".agents", ".claude", ".agent-workspace", ".factory"];
 
 #[derive(Debug, Clone)]
 pub struct ChatConfig {

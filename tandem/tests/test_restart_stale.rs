@@ -98,7 +98,10 @@ fn test_flags_agents_that_cannot_resume_or_are_busy() {
     );
 
     let defaults = default_selection(&found);
-    assert_eq!(defaults, ["%1".to_string()].into_iter().collect());
+    assert_eq!(
+        defaults,
+        std::collections::HashSet::from(["%1".to_string()])
+    );
 }
 
 #[test]

@@ -14,6 +14,7 @@ pub mod dates;
 pub mod events;
 pub mod evidence;
 pub mod executor;
+pub mod foundry_db;
 pub mod handoff;
 pub mod ids;
 pub mod login;
