@@ -1,6 +1,7 @@
 //! Typed operations over the [`FoundryDb`] port.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -47,6 +48,7 @@ pub struct Repo<D: FoundryDb> {
     redaction: Arc<RedactContext>,
     clock: Clock,
     writes: Arc<Mutex<()>>,
+    audit_sequence: Arc<AtomicU64>,
 }
 
 impl<D: FoundryDb> Clone for Repo<D> {
@@ -56,6 +58,7 @@ impl<D: FoundryDb> Clone for Repo<D> {
             redaction: self.redaction.clone(),
             clock: self.clock.clone(),
             writes: self.writes.clone(),
+            audit_sequence: self.audit_sequence.clone(),
         }
     }
 }
@@ -67,6 +70,7 @@ impl<D: FoundryDb> Repo<D> {
             redaction: Arc::new(RedactContext::from_env()),
             clock: Arc::new(system_clock),
             writes: Arc::new(Mutex::new(())),
+            audit_sequence: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -332,7 +336,11 @@ impl<D: FoundryDb> Repo<D> {
     ) -> Result<(), FoundryDbError> {
         let at = self.now();
         self.put(AuditRecord {
-            id: format!("{:020.3}-{}", at, uuid::Uuid::new_v4()),
+            id: format!(
+                "{at:020.3}-{:08}-{}",
+                self.audit_sequence.fetch_add(1, Ordering::Relaxed),
+                uuid::Uuid::new_v4()
+            ),
             at,
             actor,
             action: action.to_string(),
