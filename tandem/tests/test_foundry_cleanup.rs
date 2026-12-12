@@ -294,6 +294,22 @@ async fn cleanup_waits_for_merged_pull_requests_and_a_passing_staging_check() {
 }
 
 #[tokio::test]
+async fn a_repository_without_staging_does_not_hold_cleanup_back() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    fx.repo
+        .put(pull_request(PrState::Merged, "NOT_CONFIGURED"))
+        .await
+        .unwrap();
+    let gate = fx
+        .cleaner(ScriptGit::default())
+        .delivery_gate(&CleanupTarget::Sprint(SPRINT.into()))
+        .await
+        .unwrap();
+    assert!(gate.prs_merged && gate.staging_ok);
+}
+
+#[tokio::test]
 async fn a_sprint_without_any_pull_request_is_not_delivered() {
     let fx = fixture().await;
     fx.cleaning().await;

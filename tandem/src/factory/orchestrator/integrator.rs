@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::MAX_RETRIES;
+use crate::factory::argv::{has_control_chars, wraps_a_shell};
 use crate::factory::foundry_db::models::*;
 use crate::factory::foundry_db::repo::Repo;
 use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
@@ -25,25 +26,6 @@ use crate::prs::{CiFailureKind, CiRunItem, CiStatus, VcsProvider as ItemProvider
 /// A runner job may run for at most an hour; longer work is split and chained.
 pub const JOB_CAP: Duration = Duration::from_secs(3600);
 const ARTIFACT_MAX_AGE_SECS: f64 = 7.0 * 86_400.0;
-const SHELLS: &[&str] = &[
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "dash",
-    "ksh",
-    "csh",
-    "tcsh",
-    "ash",
-    "cmd",
-    "powershell",
-    "pwsh",
-    "env",
-    "xargs",
-    "eval",
-    "exec",
-];
-
 const REVIEW_ROUND: &str = "integrator.review_round";
 const CI_REMEDIATION: &str = "integrator.ci_remediation";
 const RUNNER_REBOOT: &str = "integrator.runner_reboot";
@@ -84,15 +66,10 @@ pub fn validate_reboot_cmd(argv: &[String]) -> Result<(), IntegratorError> {
     let Some(program) = argv.first().filter(|p| !p.is_empty()) else {
         return Err(IntegratorError::InvalidReboot("empty command"));
     };
-    if argv.iter().any(|a| a.chars().any(char::is_control)) {
+    if has_control_chars(argv) {
         return Err(IntegratorError::InvalidReboot("control characters"));
     }
-    let wraps_a_shell = argv.iter().any(|arg| {
-        let name = arg.rsplit(['/', '\\']).next().unwrap_or(arg).to_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name);
-        SHELLS.contains(&name)
-    });
-    if wraps_a_shell {
+    if wraps_a_shell(argv) {
         return Err(IntegratorError::InvalidReboot(
             "shell wrappers are not allowed",
         ));

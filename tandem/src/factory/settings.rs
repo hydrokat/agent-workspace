@@ -73,6 +73,10 @@ pub(crate) fn save_unlocked(
 }
 
 pub fn validate(settings: &FactorySettings) -> Result<(), FactoryError> {
+    if let Some(staging) = &settings.staging {
+        super::staging::validate_config(staging)
+            .map_err(|e| FactoryError::InvalidInput(e.to_string()))?;
+    }
     if !(MIN_PARALLEL_AGENTS..=MAX_PARALLEL_AGENTS).contains(&settings.max_parallel_agents) {
         return Err(FactoryError::InvalidInput(format!(
             "max_parallel_agents must be between {MIN_PARALLEL_AGENTS} and {MAX_PARALLEL_AGENTS} (got {})",

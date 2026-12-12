@@ -379,6 +379,8 @@ pub struct FactorySettings {
     pub claude_api_key_env: String,
     #[serde(default = "default_claude_api_key_keychain_service")]
     pub claude_api_key_keychain_service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging: Option<super::staging::StagingConfig>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -416,6 +418,7 @@ impl Default for FactorySettings {
             claude_auth_mode: super::sdk::auth::ClaudeAuthMode::default(),
             claude_api_key_env: default_claude_api_key_env(),
             claude_api_key_keychain_service: default_claude_api_key_keychain_service(),
+            staging: None,
             extra: BTreeMap::new(),
         }
     }
