@@ -15,6 +15,7 @@ use tokio::time::sleep;
 use super::contract::BEHAVIORAL_CONTRACT;
 use super::preempt::WorkerControl;
 use super::state_machine::OrchestratorError;
+#[cfg(unix)]
 use crate::factory::foundry_db::ipc::IpcServer;
 use crate::factory::foundry_db::models::*;
 use crate::factory::foundry_db::repo::Repo;
@@ -78,6 +79,7 @@ pub trait SlotAccess: Send + Sync {
     fn revoke(&self, slot: u32);
 }
 
+#[cfg(unix)]
 impl SlotAccess for IpcServer {
     fn socket(&self) -> PathBuf {
         self.path().to_path_buf()

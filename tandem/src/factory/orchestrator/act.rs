@@ -1,9 +1,12 @@
 //! `tandem foundry act`: the few fixed operations a worker uses to report progress and
 //! talk to other agents, sent to the Foundry socket as one JSON line each.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -11,7 +14,9 @@ use serde_json::{Value, json};
 
 pub const SOCKET_VAR: &str = "TANDEM_FOUNDRY_SOCKET";
 pub const TOKEN_VAR: &str = "TANDEM_FOUNDRY_TOKEN";
+#[cfg(unix)]
 const REPLY_LIMIT: u64 = 1024 * 1024;
+#[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -149,6 +154,7 @@ pub fn build_request(args: &ActArgs) -> Result<Value, String> {
 }
 
 /// Sends one request and returns the `result` of an `ok` reply.
+#[cfg(unix)]
 pub fn send(socket: &Path, token: &str, request: &Value) -> Result<Value, String> {
     let mut stream =
         UnixStream::connect(socket).map_err(|e| format!("cannot reach the Foundry socket: {e}"))?;
@@ -201,4 +207,9 @@ pub fn run(args: &ActArgs, env: impl Fn(&str) -> Option<String>) -> i32 {
             1
         }
     }
+}
+
+#[cfg(not(unix))]
+pub fn send(_socket: &Path, _token: &str, _request: &Value) -> Result<Value, String> {
+    Err("the Foundry socket needs a Unix system".to_string())
 }
