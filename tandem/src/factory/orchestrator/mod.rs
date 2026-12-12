@@ -1,8 +1,10 @@
 //! The Foundry orchestrator: a single coordinator that applies lifecycle commands
 //! one at a time, keeps the phase in `factory_state:main`, and records who did what.
 
+pub mod act;
 pub mod contract;
 pub mod preempt;
+pub mod runner;
 pub mod scheduler;
 pub mod state_machine;
 pub mod worktrees;
