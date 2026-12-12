@@ -182,8 +182,6 @@ fn astar_pathfinder_bounded_on_blocked_map() {
 fn a_dwarfs_room_follows_what_it_is_doing() {
     let mut worker = slot(1);
     let mut snapshot = snapshot([worker.clone()]);
-    let room = |worker: &AgentSlot, snapshot: &Snapshot| room_for(worker, snapshot);
-
     for (status, expected) in [
         (SlotStatus::Working, RoomId::Forges),
         (SlotStatus::BlockedUser, RoomId::Forges),
@@ -192,7 +190,7 @@ fn a_dwarfs_room_follows_what_it_is_doing() {
         (SlotStatus::TerminatedQuarters, RoomId::Quarters),
     ] {
         worker.status = status;
-        assert_eq!(room(&worker, &snapshot), expected, "{status:?}");
+        assert_eq!(room_for(&worker, &snapshot), expected, "{status:?}");
     }
 
     worker.status = SlotStatus::Working;
@@ -200,12 +198,12 @@ fn a_dwarfs_room_follows_what_it_is_doing() {
     snapshot
         .prs
         .insert("pr-1".into(), pull("t", VcsProvider::Github));
-    assert_eq!(room(&worker, &snapshot), RoomId::Anvil, "carrying a PR");
+    assert_eq!(room_for(&worker, &snapshot), RoomId::Anvil, "carrying a PR");
 
     for (index, expected) in [(0, RoomId::Hall), (4, RoomId::Archives), (6, RoomId::Anvil)] {
         let mut busy = slot(index);
         busy.status = SlotStatus::Working;
-        assert_eq!(room(&busy, &snapshot), expected, "{}", busy.tech_role);
+        assert_eq!(room_for(&busy, &snapshot), expected, "{}", busy.tech_role);
     }
 }
 

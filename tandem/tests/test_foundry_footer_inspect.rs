@@ -15,6 +15,7 @@ use tandem::factory::foundry_db::live::FoundryEvent;
 use tandem::factory::foundry_db::models::*;
 use tandem::factory::foundry_db::repo::Repo;
 use tandem::factory::foundry_db::sync::MarkdownSync;
+use tandem::foundry_tui::Runtime;
 use tandem::foundry_tui::actions::{Action, Executor, Reply};
 use tandem::foundry_tui::app::{FoundryApp, Snapshot};
 use tandem::foundry_tui::footer::{
@@ -462,4 +463,38 @@ async fn a_slots_log_is_found_through_its_task() {
     }
     let audit: Vec<AuditRecord> = repo.list().await.unwrap();
     assert!(audit.is_empty(), "reading a log changes nothing: {audit:?}");
+
+    let agent = executor.with_env(Arc::new(|name| {
+        (name == "TANDEM_ROLE").then(|| "implementer".to_string())
+    }));
+    let Some(Reply::Log { lines, .. }) = agent.execute(Action::Inspect { slot: 1 }).await.pop()
+    else {
+        panic!("not a log");
+    };
+    assert!(!lines.iter().any(|l| l.contains("hammering")), "{lines:?}");
+}
+
+#[tokio::test]
+async fn the_budget_file_is_read_at_start_and_a_symlink_is_refused() {
+    // A Unix socket path has a small length limit.
+    let root = PathBuf::from("/tmp").join(format!("fb-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+    let factory = root.join(".factory");
+    fs::create_dir_all(&factory).unwrap();
+    fs::write(factory.join("budget.toml"), "token_limit = 1000\n").unwrap();
+    let mut runtime = Runtime::start(&root).await.unwrap();
+    assert_eq!(runtime.budget(), limit(1000));
+    assert!(runtime.take_notices().is_empty());
+
+    fs::remove_file(factory.join("budget.toml")).unwrap();
+    fs::write(root.join("elsewhere.toml"), "token_limit = 5\n").unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere.toml"), factory.join("budget.toml")).unwrap();
+    assert_eq!(runtime.budget(), BudgetConfig::default());
+    let notices = runtime.take_notices();
+    assert!(
+        notices.iter().any(|n| n.contains("budget.toml")),
+        "{notices:?}"
+    );
+
+    runtime.shutdown().await;
+    let _ = fs::remove_dir_all(&root);
 }
