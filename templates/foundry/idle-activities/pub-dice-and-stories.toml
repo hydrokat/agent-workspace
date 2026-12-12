@@ -1,0 +1,34 @@
+# Bone dice and tales from the forge, for two.
+
+id = "pub-dice-and-stories"
+name = "Dice and stories"
+room = "pub"
+icon = "🎲"
+weight = 10
+min_repeat = 1
+max_repeat = 3
+participants = 2
+
+[[steps]]
+duration_ticks = 36
+frames = ["🧔🎲", "🧔🍺"]
+prop = "🎲"
+bubble = "Bone dice, {other_dwarf}?"
+
+[[steps]]
+duration_ticks = 36
+frames = ["🧔🎲"]
+prop = "🎲"
+bubble = "Two sixes! The mountain favours me."
+
+[[steps]]
+duration_ticks = 52
+frames = ["🧔🗣", "🧔🍺"]
+prop = "🍺"
+bubble = "Did I tell you about the flaky test of '98?"
+
+[[steps]]
+duration_ticks = 32
+frames = ["🧔😂"]
+prop = "🍻"
+bubble = "Every single night, {dwarf_name}."

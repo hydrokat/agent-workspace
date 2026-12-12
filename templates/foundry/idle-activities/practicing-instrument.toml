@@ -1,0 +1,25 @@
+# Tuning the dwarven lute before an old mountain ballad.
+
+id = "practicing-instrument"
+name = "Practicing the lute"
+room = "quarters"
+icon = "🎸"
+weight = 7
+min_repeat = 1
+max_repeat = 3
+participants = 1
+
+[[steps]]
+duration_ticks = 30
+frames = ["🧔🎸"]
+prop = "🎵"
+bubble = "Tuning the third string..."
+
+[[steps]]
+duration_ticks = 48
+frames = ["🧔🎸", "🧔🎵", "🧔🎶"]
+prop = "🎶"
+bubble = "Deep under the mountain..."
+
+[steps.mood_variants]
+proud = "A song of green pipelines!"

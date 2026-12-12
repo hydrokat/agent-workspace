@@ -8,7 +8,7 @@
 //! verdicts.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::factory::broker::git::is_foundry_branch;
@@ -99,6 +99,13 @@ fn number_in<'a>(id: &'a str, hash: &str) -> Option<(&'a str, u64)> {
         .strip_suffix('-')?;
     let (provider, number) = body.split_once('-')?;
     Some((provider, number.parse().ok()?))
+}
+
+/// The workspace repository a tracked request belongs to.
+pub fn repository_of(workspace: &Path, pr_id: &str) -> Option<RepoRef> {
+    repos::discover(workspace)
+        .into_iter()
+        .find(|repo| number_in(pr_id, &repo_hash(&repo.path)).is_some())
 }
 
 fn ci_label(checks: &ChecksSummary) -> &'static str {

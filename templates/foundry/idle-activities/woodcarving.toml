@@ -1,0 +1,25 @@
+# Whittling runes and tiny figurines.
+
+id = "woodcarving"
+name = "Woodcarving"
+room = "quarters"
+icon = "🪵"
+weight = 8
+min_repeat = 1
+max_repeat = 3
+participants = 1
+
+[[steps]]
+duration_ticks = 44
+frames = ["🧔🪵", "🧔🔪"]
+prop = "🪵"
+bubble = "Carving a rune of passing tests."
+
+[[steps]]
+duration_ticks = 30
+frames = ["🧔✨"]
+prop = "🗿"
+bubble = "A tiny figurine. Not bad."
+
+[steps.mood_variants]
+weary = "It was meant to be a bear."

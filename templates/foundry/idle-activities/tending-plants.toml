@@ -1,0 +1,35 @@
+# One file is one activity. Copy this file, change it, and save it under a new name
+# in .factory/idle-activities/ with a new `id`. No command is ever run from here.
+# 
+# room          "quarters" (dismissed dwarves) or "pub" (idle dwarves)
+# weight        how often it is picked against the others, 1 to 100
+# min/max_repeat how many times the steps play before another activity is picked
+# participants  1, or 2 for dwarves who take turns step by step
+# steps         played in order; one tick is 80 ms
+# frames        the sprite, cycled while the step lasts
+# prop, bubble  an item beside the dwarf and what the dwarf says (optional)
+# mood_variants a different bubble for proud, upbeat, weary, determined or relieved
+
+id = "tending-plants"
+name = "Tending cave plants"
+room = "quarters"
+icon = "🪴"
+weight = 10
+min_repeat = 1
+max_repeat = 3
+participants = 1
+
+[[steps]]
+duration_ticks = 40
+frames = ["🧔🌿", "🧔💧"]
+prop = "🪴"
+bubble = "Watering cave mushrooms..."
+
+[steps.mood_variants]
+weary = "Slowly now. Water the small ones first."
+
+[[steps]]
+duration_ticks = 30
+frames = ["🧔🌱"]
+prop = "🌿"
+bubble = "Trimming the moss."

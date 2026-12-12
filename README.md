@@ -347,6 +347,12 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 ./run.sh --fetch-runtime  # pre-fetch and verify binary runtime non-interactively
 ```
 
+### The Foundry dashboard (experimental)
+
+`tandem foundry` opens a live dashboard of the workspace's specs, questions, pull
+and merge requests and token use, with each agent slot drawn as a dwarf in a
+fortress. It does not start agents yet. See [docs/foundry.md](docs/foundry.md).
+
 ### Factory Mode (experimental)
 
 Factory Mode is an opt-in operating mode that takes a feature or fix **from idea to pull request, with a human at the right gate**. An Orchestrator works with you to scope the idea, check feasibility, and draft a plan before any code is written. Once you approve the plan and open the required gates, tandem runs the delivery stages in an isolated git worktree and hands back a GitHub pull request with test and review evidence.

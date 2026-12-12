@@ -40,6 +40,7 @@ Commands:
   rename-agent      rename an agent to a custom label
   factory           Factory Mode commands (ideas, events, status, rebuild)
   prs               list pull requests for the workspace repositories
+  foundry           open the Foundry dashboard for this workspace
 
 Options:
       --resume   resume the saved session without asking

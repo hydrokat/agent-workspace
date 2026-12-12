@@ -343,7 +343,12 @@ impl<D: FoundryDb> Orchestrator<D> {
         let mut sent = Vec::new();
         for slot in slots
             .iter()
-            .filter(|slot| DELIVERY_ROLES.contains(&slot.tech_role.to_lowercase().as_str()))
+            // `integrator / qa` is an integrator.
+            .filter(|slot| {
+                let role = slot.tech_role.to_lowercase();
+                let first = role.split('/').next().unwrap_or_default().trim();
+                DELIVERY_ROLES.contains(&first)
+            })
         {
             for (offset, (kind, label)) in [
                 (MessageKind::Summon, "summon"),

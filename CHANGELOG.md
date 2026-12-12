@@ -2,8 +2,11 @@
 
 ## [Unreleased]
 
+## [1.33.0] — 2026-12-12
+
 ### Added
 
+- **`tandem foundry` dashboard (Version impact: Minor)**: a terminal dashboard for the Foundry, with a chat and question inbox, `/plan`, `/build`, `/hotfix`, `/force-merge`, `/inspect`, `/wake` and `/dismiss`, an animated dwarf fortress showing every agent slot with its technical role, a pull and merge request strip, a token footer with an 80% warning, and a redacted worker log viewer. Idle and dismissed dwarves play TOML activity scripts from `.factory/idle-activities/` that use no tokens. The dashboard does not start agents yet. See [docs/foundry.md](docs/foundry.md).
 - **Foundry reads GitHub and GitLab, and gates merges (Version impact: Minor)**: `tandem prs list` and the Foundry poller now handle GitLab merge requests and pipelines through `glab` as well as GitHub through `gh`; the provider is read from the `origin` remote (set `TANDEM_GITLAB_HOSTS` for self-hosted GitLab). The Foundry integrator merges automatically only when review is finished with no open issue, CI is green on the head commit and staging has passed or is not configured; only the user can force a merge, naming the gates they are skipping. A new optional `staging` setting runs a bounded smoke test (no shell, 1 to 300 seconds) and records the result. `glab` was tested against stubs only.
 
 ## [1.32.1] — 2026-12-11

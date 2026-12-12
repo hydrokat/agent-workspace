@@ -168,7 +168,7 @@ pub enum Command {
     #[command(about = "list pull requests for the workspace repositories")]
     Prs(PrsArgs),
 
-    #[command(hide = true, about = "Foundry worker actions (used by agents)")]
+    #[command(about = "open the Foundry dashboard for this workspace")]
     Foundry(crate::factory::orchestrator::act::FoundryArgs),
 }
 
@@ -472,13 +472,16 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 std::process::exit(code);
             }
         }
-        Some(Command::Foundry(args)) => {
-            let crate::factory::orchestrator::act::FoundryAction::Act(act) = &args.action;
-            let code = crate::factory::orchestrator::act::run(act, |name| std::env::var(name).ok());
-            if code != 0 {
-                std::process::exit(code);
+        Some(Command::Foundry(args)) => match &args.action {
+            Some(crate::factory::orchestrator::act::FoundryAction::Act(act)) => {
+                let code =
+                    crate::factory::orchestrator::act::run(act, |name| std::env::var(name).ok());
+                if code != 0 {
+                    std::process::exit(code);
+                }
             }
-        }
+            None => open_foundry(&workspace, args.reduced_motion)?,
+        },
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;
         }
@@ -487,6 +490,18 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn open_foundry(workspace: &Path, reduced_motion: bool) -> Result<(), CliError> {
+    let still = std::env::var("TANDEM_REDUCED_MOTION").is_ok_and(|v| v == "1");
+    crate::foundry_tui::run(workspace, reduced_motion || still)
+        .map_err(|e| anyhow::anyhow!("{e}").into())
+}
+
+#[cfg(not(unix))]
+fn open_foundry(_workspace: &Path, _reduced_motion: bool) -> Result<(), CliError> {
+    Err(anyhow::anyhow!("tandem foundry needs a Unix system").into())
 }
 
 fn tmux_command(cmd: &Command, workspace: &Path, config: &Config) -> Result<(), CliError> {

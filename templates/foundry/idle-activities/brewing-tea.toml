@@ -1,0 +1,25 @@
+# Cave-lichen tea, steeped properly.
+
+id = "brewing-tea"
+name = "Brewing lichen tea"
+room = "quarters"
+icon = "🍵"
+weight = 8
+min_repeat = 1
+max_repeat = 2
+participants = 1
+
+[[steps]]
+duration_ticks = 40
+frames = ["🧔🫖"]
+prop = "🔥"
+bubble = "Water almost boiling..."
+
+[[steps]]
+duration_ticks = 36
+frames = ["🧔🍵"]
+prop = "🍵"
+bubble = "Lichen tea. Calms the beard."
+
+[steps.mood_variants]
+relieved = "That is the end of a long one."

@@ -18,7 +18,9 @@ fn act(argv: &[&str]) -> ActArgs {
     full.extend_from_slice(argv);
     match parse_from(full).unwrap().command {
         Some(Command::Foundry(args)) => {
-            let FoundryAction::Act(act) = args.action;
+            let Some(FoundryAction::Act(act)) = args.action else {
+                panic!("not a worker action");
+            };
             act
         }
         other => panic!("not a foundry command: {other:?}"),

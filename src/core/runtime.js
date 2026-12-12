@@ -9,16 +9,19 @@ const TANDEM_DEST = '.agent-workspace/tandem';
 const TANDEM_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'min-versions.env', 'README.md'];
 const WALK_SKIP = new Set(['target', 'tests']);
 const SOURCE_EXTENSIONS = ['.rs', '.yaml'];
+/** Templates the tandem sources embed, so a source build needs them beside `tandem/`. */
+const EMBEDDED_TEMPLATES = 'templates/foundry';
+const EMBEDDED_EXTENSIONS = ['.toml', '.md'];
 const MODIFIED_GRACE_MS = 2000;
 const GITIGNORE_ENTRIES = ['update-notice.env', 'update-check.env', 'test-runs/'];
 
-function walk(dir, base = '') {
+function walk(dir, extensions, base = '') {
   const out = [];
   for (const name of readdirSync(join(dir, base)).sort()) {
     if (WALK_SKIP.has(name)) continue;
     const rel = base ? `${base}/${name}` : name;
-    if (statSync(join(dir, rel)).isDirectory()) out.push(...walk(dir, rel));
-    else if (SOURCE_EXTENSIONS.some((ext) => name.endsWith(ext))) out.push(rel);
+    if (statSync(join(dir, rel)).isDirectory()) out.push(...walk(dir, extensions, rel));
+    else if (extensions.some((ext) => name.endsWith(ext))) out.push(rel);
   }
   return out;
 }
@@ -26,8 +29,11 @@ function walk(dir, base = '') {
 function runtimeFiles() {
   const files = [{ from: 'run.sh', to: 'run.sh', exec: true }];
   for (const f of TANDEM_FILES) files.push({ from: `tandem/${f}`, to: `${TANDEM_DEST}/${f}` });
-  for (const f of walk(join(PACKAGE_ROOT, 'tandem', 'src'))) {
+  for (const f of walk(join(PACKAGE_ROOT, 'tandem', 'src'), SOURCE_EXTENSIONS)) {
     files.push({ from: `tandem/src/${f}`, to: `${TANDEM_DEST}/src/${f}` });
+  }
+  for (const f of walk(join(PACKAGE_ROOT, EMBEDDED_TEMPLATES), EMBEDDED_EXTENSIONS)) {
+    files.push({ from: `${EMBEDDED_TEMPLATES}/${f}`, to: `.agent-workspace/${EMBEDDED_TEMPLATES}/${f}` });
   }
   if (existsSync(join(PACKAGE_ROOT, 'CHANGELOG.md'))) {
     files.push({ from: 'CHANGELOG.md', to: `${TANDEM_DEST}/CHANGELOG.md` });

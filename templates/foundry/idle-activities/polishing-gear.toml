@@ -1,0 +1,22 @@
+# Sharpening the pickaxe and oiling the apron.
+
+id = "polishing-gear"
+name = "Polishing gear"
+room = "quarters"
+icon = "⛏"
+weight = 8
+min_repeat = 1
+max_repeat = 3
+participants = 1
+
+[[steps]]
+duration_ticks = 32
+frames = ["🧔⛏", "🧔✨"]
+prop = "⛏"
+bubble = "Keeping the edge keen."
+
+[[steps]]
+duration_ticks = 28
+frames = ["🧔🧽"]
+prop = "🛢"
+bubble = "Oil on the apron."

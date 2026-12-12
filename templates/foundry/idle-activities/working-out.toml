@@ -1,0 +1,25 @@
+# Anvil lifts and stone squats.
+
+id = "working-out"
+name = "Working out"
+room = "quarters"
+icon = "💪"
+weight = 7
+min_repeat = 2
+max_repeat = 4
+participants = 1
+
+[[steps]]
+duration_ticks = 24
+frames = ["🧔💪", "🧔 ⚒"]
+prop = "⚒"
+bubble = "One more anvil lift."
+
+[steps.mood_variants]
+determined = "Ten more. Then ten more."
+
+[[steps]]
+duration_ticks = 24
+frames = ["🧔🪨", "🧔 🪨"]
+prop = "🪨"
+bubble = "Stone squats."
