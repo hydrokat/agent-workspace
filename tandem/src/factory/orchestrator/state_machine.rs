@@ -37,6 +37,12 @@ pub enum OrchestratorError {
     NotReady(String),
     #[error("{0:?} is not one of the provided choices")]
     NotAChoice(String),
+    #[error("{0} already exists")]
+    AlreadyExists(String),
+    #[error("refusing an unsafe path: {0}")]
+    Unsafe(String),
+    #[error("git failed: {0}")]
+    Git(String),
     #[error("the orchestrator has stopped")]
     Stopped,
 }

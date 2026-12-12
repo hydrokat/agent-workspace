@@ -1,0 +1,350 @@
+//! Which tasks may start, what happens when one keeps failing, and how a question
+//! to the user takes a task out of the way without stopping the others.
+
+use std::collections::HashMap;
+
+use serde_json::json;
+
+use super::state_machine::OrchestratorError;
+use crate::factory::foundry_db::models::*;
+use crate::factory::foundry_db::repo::Repo;
+use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+
+/// Failed verifications after which a task is halted for the user.
+pub const MAX_RETRIES: u32 = 3;
+
+fn storage(error: FoundryDbError) -> OrchestratorError {
+    OrchestratorError::Storage(error.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub max_workers: usize,
+    /// Keep one slot free for the integrator/QA agent while pull requests wait.
+    pub reserve_integrator: bool,
+}
+
+/// Names a task inside a sprint, so equal task codes of different specs stay apart.
+pub fn task_slug(task: &TaskRecord) -> String {
+    let phase = task.spec.as_deref().and_then(|spec| {
+        let mut parts = spec.split('-');
+        let (letter, number) = (parts.next()?, parts.next()?);
+        (letter == "p" && !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+            .then(|| format!("p-{number}"))
+    });
+    match phase {
+        Some(phase) => format!("{phase}-{}", task.code),
+        None => task.code.clone(),
+    }
+}
+
+/// Equal paths, or one inside the other, compared by whole path components.
+pub fn paths_overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
+
+fn dependency_id(task: &TaskRecord, dependency: &str) -> String {
+    match &task.spec {
+        Some(spec) => format!("{spec}/{dependency}"),
+        None => dependency.to_string(),
+    }
+}
+
+/// The tasks of `sprint` that can start now, in task id order: pending, every
+/// dependency merged, touching no file a running or already chosen task touches,
+/// and within the worker limit. A task with no owned paths runs alone.
+pub fn ready_tasks(tasks: &[TaskRecord], sprint: &str, limits: Limits) -> Vec<String> {
+    let status: HashMap<&str, TaskStatus> =
+        tasks.iter().map(|t| (t.id.as_str(), t.status)).collect();
+    let in_sprint = |task: &&TaskRecord| task.sprint.as_deref() == Some(sprint);
+    let running: Vec<&TaskRecord> = tasks
+        .iter()
+        .filter(in_sprint)
+        .filter(|t| t.status == TaskStatus::InProgress)
+        .collect();
+
+    let reserved = usize::from(limits.reserve_integrator);
+    let mut capacity = limits
+        .max_workers
+        .saturating_sub(reserved)
+        .saturating_sub(running.len());
+    let mut claimed: Vec<&str> = running
+        .iter()
+        .flat_map(|t| t.owned_paths.iter().map(String::as_str))
+        .collect();
+    let mut alone = running.iter().any(|t| t.owned_paths.is_empty());
+    let mut started = running.len();
+
+    let mut pending: Vec<&TaskRecord> = tasks
+        .iter()
+        .filter(in_sprint)
+        .filter(|t| t.status == TaskStatus::Pending)
+        .collect();
+    pending.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let mut chosen = Vec::new();
+    for task in pending {
+        if capacity == 0 || alone {
+            break;
+        }
+        let merged = task.depends_on.iter().all(|dependency| {
+            status.get(dependency_id(task, dependency).as_str()) == Some(&TaskStatus::Merged)
+        });
+        if !merged {
+            continue;
+        }
+        if task.owned_paths.is_empty() {
+            if started > 0 {
+                continue;
+            }
+            alone = true;
+        } else if task
+            .owned_paths
+            .iter()
+            .any(|path| claimed.iter().any(|held| paths_overlap(path, held)))
+        {
+            continue;
+        }
+        claimed.extend(task.owned_paths.iter().map(String::as_str));
+        capacity -= 1;
+        started += 1;
+        chosen.push(task.id.clone());
+    }
+    chosen
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Failure {
+    pub retry_count: u32,
+    pub blocked: bool,
+}
+
+pub struct TaskScheduler<D: FoundryDb> {
+    repo: Repo<D>,
+}
+
+impl<D: FoundryDb> TaskScheduler<D> {
+    pub fn new(repo: Repo<D>) -> Self {
+        Self { repo }
+    }
+
+    /// Task ids of `sprint` that can start now, from the stored tasks and worker limit.
+    pub async fn ready(&self, sprint: &str) -> Result<Vec<String>, OrchestratorError> {
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
+        let pull_requests_waiting = tasks
+            .iter()
+            .any(|t| t.sprint.as_deref() == Some(sprint) && t.status == TaskStatus::Done);
+        let limits = Limits {
+            max_workers: state.max_workers as usize,
+            reserve_integrator: pull_requests_waiting,
+        };
+        Ok(ready_tasks(&tasks, sprint, limits))
+    }
+
+    async fn running_task(&self, id: &str) -> Result<TaskRecord, OrchestratorError> {
+        match self.repo.get::<TaskRecord>(id).await.map_err(storage)? {
+            Some(task) if task.status == TaskStatus::InProgress => Ok(task),
+            _ => Err(OrchestratorError::NotReady(format!(
+                "{id} is not a running task"
+            ))),
+        }
+    }
+
+    /// Returns the slot a task was running in to the pool and remembers what it did last.
+    async fn free_slot(&self, task_id: &str) -> Result<Option<AgentSlot>, OrchestratorError> {
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
+        let Some(mut slot) = slots
+            .into_iter()
+            .find(|slot| slot.current_task.as_deref() == Some(task_id))
+        else {
+            return Ok(None);
+        };
+        slot.last_task = slot.current_task.take();
+        slot.status = SlotStatus::IdlePub;
+        self.repo.put(slot.clone()).await.map_err(storage)?;
+        Ok(Some(slot))
+    }
+
+    fn system() -> Actor {
+        Actor {
+            kind: ActorKind::System,
+            id: "scheduler".to_string(),
+        }
+    }
+
+    /// Counts a failed verification. The third one halts the task, frees its slot
+    /// and records an alert, so a failing task cannot loop and spend tokens forever.
+    pub async fn fail_verification(&self, task_id: &str) -> Result<Failure, OrchestratorError> {
+        let _writes = self.repo.write_guard().await;
+        let mut task = self.running_task(task_id).await?;
+        task.retry_count += 1;
+        let blocked = task.retry_count >= MAX_RETRIES;
+        if blocked {
+            task.status = TaskStatus::Blocked;
+        }
+        let outcome = Failure {
+            retry_count: task.retry_count,
+            blocked,
+        };
+        let sprint = task.sprint.clone();
+        self.repo.put(task).await.map_err(storage)?;
+        if blocked {
+            self.free_slot(task_id).await?;
+            self.repo
+                .audit(
+                    Self::system(),
+                    "orchestrator.circuit_breaker",
+                    task_id,
+                    json!({ "retry_count": outcome.retry_count, "sprint": sprint }),
+                )
+                .await
+                .map_err(storage)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Lets the user put a task the breaker halted back in the queue with fresh retries.
+    pub async fn reset_blocked(
+        &self,
+        task_id: &str,
+        actor: &Actor,
+    ) -> Result<(), OrchestratorError> {
+        if actor.kind != ActorKind::User {
+            return Err(OrchestratorError::UserOnlyGate {
+                command: "ResetBlockedTask",
+            });
+        }
+        let _writes = self.repo.write_guard().await;
+        let blocked = |task: &TaskRecord| {
+            task.status == TaskStatus::Blocked && task.retry_count >= MAX_RETRIES
+        };
+        let mut task = match self
+            .repo
+            .get::<TaskRecord>(task_id)
+            .await
+            .map_err(storage)?
+        {
+            Some(task) if blocked(&task) => task,
+            _ => {
+                return Err(OrchestratorError::NotReady(format!(
+                    "{task_id} was not halted by the circuit breaker"
+                )));
+            }
+        };
+        task.status = TaskStatus::Pending;
+        task.retry_count = 0;
+        self.repo.put(task).await.map_err(storage)?;
+        self.repo
+            .audit(
+                actor.clone(),
+                "orchestrator.reset_blocked",
+                task_id,
+                json!({}),
+            )
+            .await
+            .map_err(storage)
+    }
+
+    /// Asks the user a question for a running task. The task waits as `BLOCKED`
+    /// and its slot goes back to the pool, so other tasks keep going. Returns the
+    /// question id.
+    pub async fn escalate_question(
+        &self,
+        task_id: &str,
+        kind: QuestionKind,
+        prompt: &str,
+        options: Vec<String>,
+    ) -> Result<String, OrchestratorError> {
+        let _writes = self.repo.write_guard().await;
+        let mut task = self.running_task(task_id).await?;
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
+        let asked_by = slots
+            .iter()
+            .find(|slot| slot.current_task.as_deref() == Some(task_id))
+            .map_or_else(|| task_id.to_string(), |slot| slot.id.clone());
+
+        let id = uuid::Uuid::new_v4().to_string();
+        self.repo
+            .put(QuestionRecord {
+                id: id.clone(),
+                sprint: task.sprint.clone(),
+                task: Some(task_id.to_string()),
+                kind,
+                prompt: prompt.to_string(),
+                options,
+                answer: None,
+                kb_checked_paths: Vec::new(),
+                kb_vagueness_reason: None,
+                status: QuestionStatus::Pending,
+                actor: Actor {
+                    kind: ActorKind::Agent,
+                    id: asked_by,
+                },
+            })
+            .await
+            .map_err(storage)?;
+        task.status = TaskStatus::Blocked;
+        self.repo.put(task).await.map_err(storage)?;
+        self.free_slot(task_id).await?;
+        Ok(id)
+    }
+
+    /// Records the user's answer and, once every question of the task is answered,
+    /// puts the task back in the queue. Agents cannot answer.
+    pub async fn answer_question(
+        &self,
+        id: &str,
+        answer: &str,
+        actor: &Actor,
+    ) -> Result<QuestionRecord, OrchestratorError> {
+        if actor.kind == ActorKind::Agent {
+            return Err(OrchestratorError::UserOnlyGate {
+                command: "AnswerQuestion",
+            });
+        }
+        let question = self
+            .repo
+            .answer_question(id, answer, actor.clone())
+            .await
+            .map_err(storage)?;
+        let Some(task_id) = question.task.clone() else {
+            return Ok(question);
+        };
+
+        let _writes = self.repo.write_guard().await;
+        let others: Vec<QuestionRecord> = self.repo.list().await.map_err(storage)?;
+        let waiting = others.iter().any(|other| {
+            other.status == QuestionStatus::Pending && other.task.as_deref() == Some(&task_id)
+        });
+        if let Some(mut task) = self
+            .repo
+            .get::<TaskRecord>(&task_id)
+            .await
+            .map_err(storage)?
+            && !waiting
+            && task.status == TaskStatus::Blocked
+            && task.retry_count < MAX_RETRIES
+        {
+            task.status = TaskStatus::Pending;
+            self.repo.put(task).await.map_err(storage)?;
+        }
+        Ok(question)
+    }
+
+    /// `(question, answer)` pairs to give the task's next run as context.
+    pub async fn answers_for(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<(String, String)>, OrchestratorError> {
+        let questions: Vec<QuestionRecord> = self.repo.list().await.map_err(storage)?;
+        let mut answered: Vec<(String, String)> = questions
+            .into_iter()
+            .filter(|q| q.task.as_deref() == Some(task_id))
+            .filter_map(|q| q.answer.map(|answer| (q.prompt, answer)))
+            .collect();
+        answered.sort();
+        Ok(answered)
+    }
+}

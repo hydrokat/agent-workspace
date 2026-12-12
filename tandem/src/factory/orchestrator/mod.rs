@@ -2,7 +2,9 @@
 //! one at a time, keeps the phase in `factory_state:main`, and records who did what.
 
 pub mod contract;
+pub mod scheduler;
 pub mod state_machine;
+pub mod worktrees;
 
 use std::sync::Arc;
 
