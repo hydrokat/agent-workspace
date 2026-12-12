@@ -287,9 +287,13 @@ fn a_woken_dwarf_walks_out_of_quarters_through_the_hall_to_the_forges() {
     let shown = read(&draw(&mut app, 160, 48));
     assert!(shown.contains("Time to forge!"), "{shown}");
 
+    // Walking past a wall must never paint over it.
+    let walls = |app: &mut FoundryApp| text(&draw(app, 160, 48)).matches('║').count();
+    let standing = walls(&mut app);
     let mut visited = Vec::new();
     for _ in 0..600 {
         app.tick();
+        assert_eq!(walls(&mut app), standing, "a wall was painted over");
         if let Some(room) = app.fortress().room_of(1)
             && visited.last() != Some(&room)
         {
@@ -405,7 +409,7 @@ fn status_is_said_in_words_as_well_as_symbols() {
         .insert("pr-1".into(), pull("t", VcsProvider::Gitlab));
     let shown = read(&draw(&mut app(snapshot, false), 180, 52));
 
-    for label in ["[BLOCKED]", "[PAUSED]", "[MR]", "2/4"] {
+    for label in ["💬❓ [BLOCKED]", "[PAUSED]", "[MR]", "2/4"] {
         assert!(shown.contains(label), "{label}: {shown}");
     }
 }

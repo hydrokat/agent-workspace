@@ -91,7 +91,7 @@ pub fn background(map: &Map) -> Buffer {
 
 fn badge(slot: &AgentSlot, snapshot: &Snapshot) -> (&'static str, String) {
     match slot.status {
-        SlotStatus::BlockedUser => ("🧔", "❓ [BLOCKED]".to_string()),
+        SlotStatus::BlockedUser => ("🧔", "💬❓ [BLOCKED]".to_string()),
         SlotStatus::PausedHotfix => ("🧔", "💤 [PAUSED]".to_string()),
         SlotStatus::WakingUp => ("🧔", "☀ [WAKING]".to_string()),
         SlotStatus::IdlePub => ("🧔", String::new()),
@@ -186,7 +186,14 @@ impl Scene<'_> {
             };
             if dwarf.walking() {
                 let (x, y) = dwarf.position;
-                put(buf, area, area.x + x, area.y + y, "🧔", Style::default());
+                // The wide sprite needs the next column too; beside a wall it
+                // would paint over it.
+                let sprite = if self.map.walkable((x + 1, y)) {
+                    "🧔"
+                } else {
+                    "☺"
+                };
+                put(buf, area, area.x + x, area.y + y, sprite, Style::default());
                 continue;
             }
             let rect = offset(self.map.room(dwarf.room), area);
@@ -204,7 +211,15 @@ impl Scene<'_> {
                 style = style.add_modifier(Modifier::REVERSED);
             }
             let [first, second] = labels(slot, self.snapshot, self.sim, usize::from(seat.width));
-            put(buf, clip, x, y, &first, style);
+            // A blocked dwarf's line pulses with the torches.
+            let alert = if slot.status != SlotStatus::BlockedUser {
+                style
+            } else if self.flicker {
+                style.fg(Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                style.fg(Color::Yellow)
+            };
+            put(buf, clip, x, y, &first, alert);
             put(
                 buf,
                 clip,
