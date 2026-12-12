@@ -79,8 +79,6 @@ struct GlAuthor {
 #[derive(Debug, Deserialize)]
 struct GlPipelineRef {
     id: u64,
-    #[serde(default)]
-    status: String,
 }
 
 #[derive(Debug, Deserialize)]
