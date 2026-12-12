@@ -48,7 +48,9 @@ pub fn open_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(
 }
 
 pub fn open_pr_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(), LinkError> {
-    if !crate::prs::gh::is_pull_request_url_shape(url) {
+    if !crate::prs::gh::is_pull_request_url_shape(url)
+        && !crate::prs::remote::is_merge_request_url_shape(url)
+    {
         return Err(LinkError::DisallowedUrl(url.to_string()));
     }
     spawn_opener(url, platform, spawner)

@@ -4,11 +4,13 @@
 pub mod act;
 pub mod cleanup;
 pub mod contract;
+pub mod integrator;
 pub mod kb_resolver;
 pub mod preempt;
 pub mod runner;
 pub mod scheduler;
 pub mod state_machine;
+pub mod vcs_poller;
 pub mod worktrees;
 
 use std::sync::Arc;

@@ -25,6 +25,7 @@ const item = (url: string, number = 1) => ({
   closed_at: null,
   merged_at: null,
   checks: { passed: 0, total: 0, failing: 0, pending: 0 },
+  provider: "github" as const,
 });
 
 function result(urls: string[]): PullRequestListResult {
@@ -105,6 +106,43 @@ describe("pull requests: use case sad paths", () => {
     expect(isSafePrUrl(undefined)).toBe(false);
     expect(isSafePrUrl("not a url")).toBe(false);
     expect(isSafePrUrl("https://github.com/o/r/pull/7")).toBe(true);
+  });
+
+  it("accepts GitLab merge request URLs, including nested groups, and nothing broader", () => {
+    expect(isSafePrUrl("https://gitlab.com/g/r/-/merge_requests/7")).toBe(true);
+    expect(isSafePrUrl("https://gitlab.corp.example/g/sub/deeper/r/-/merge_requests/7/")).toBe(true);
+    for (const bad of [
+      "https://gitlab.com/-/merge_requests/7",
+      "https://gitlab.com/r/-/merge_requests/7",
+      "https://gitlab.com/g/r/-/issues/7",
+      "https://gitlab.com/g/r/merge_requests/7",
+      "https://gitlab.com/g/r/-/merge_requests/7/diffs",
+      "https://gitlab.com/g/r/-/merge_requests/x",
+      "https://gitlab.com/g/r/-/merge_requests/7?x=1",
+      "https://u:p@gitlab.com/g/r/-/merge_requests/7",
+      "http://gitlab.com/g/r/-/merge_requests/7",
+    ]) {
+      expect(isSafePrUrl(bad)).toBe(false);
+    }
+  });
+
+  it("keeps the provider and drops one it does not know", () => {
+    const raw = (provider: unknown) => ({
+      schema: 1,
+      state: "open",
+      empty_message: "",
+      repos: [
+        {
+          name: "r",
+          status: "ok",
+          reason: null,
+          prs: [{ ...item("https://gitlab.com/g/r/-/merge_requests/3", 3), provider }],
+        },
+      ],
+    });
+    expect(parsePullRequestList(raw("gitlab")).repos[0].prs[0].provider).toBe("gitlab");
+    expect(parsePullRequestList(raw(undefined)).repos[0].prs[0].provider).toBe("github");
+    expect(parsePullRequestList(raw("bitbucket")).repos[0].prs[0].provider).toBe("github");
   });
 });
 

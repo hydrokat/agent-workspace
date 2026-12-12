@@ -353,6 +353,9 @@ pub struct WorkerRunRecord {
     pub tokens_used: u64,
     pub cost_usd: f64,
     pub log_path: Option<String>,
+    /// Why a CI run failed (`CODE_DEFECT`, `RUNNER_INFRA`, `AUTH_OR_QUOTA`, `UNKNOWN`).
+    #[serde(default)]
+    pub failure_kind: Option<String>,
 }
 
 impl Record for WorkerRunRecord {
@@ -378,6 +381,12 @@ pub struct PullRequestRecord {
     pub review_status: String,
     pub staging_status: String,
     pub state: PrState,
+    /// Completed review rounds for the current head.
+    #[serde(default)]
+    pub review_rounds: u32,
+    /// `None` until a review of the current head has finished.
+    #[serde(default)]
+    pub open_review_issues: Option<u32>,
 }
 
 impl Record for PullRequestRecord {

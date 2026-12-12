@@ -150,6 +150,8 @@ fn pull_request(state: PrState, staging: &str) -> PullRequestRecord {
         review_status: "approved".into(),
         staging_status: staging.into(),
         state,
+        review_rounds: 1,
+        open_review_issues: Some(0),
     }
 }
 
@@ -289,6 +291,22 @@ async fn cleanup_waits_for_merged_pull_requests_and_a_passing_staging_check() {
         assert!(git.calls().is_empty());
         assert_eq!(fx.phase().await, FactoryStatus::Cleanup);
     }
+}
+
+#[tokio::test]
+async fn a_repository_without_staging_does_not_hold_cleanup_back() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    fx.repo
+        .put(pull_request(PrState::Merged, "NOT_CONFIGURED"))
+        .await
+        .unwrap();
+    let gate = fx
+        .cleaner(ScriptGit::default())
+        .delivery_gate(&CleanupTarget::Sprint(SPRINT.into()))
+        .await
+        .unwrap();
+    assert!(gate.prs_merged && gate.staging_ok);
 }
 
 #[tokio::test]

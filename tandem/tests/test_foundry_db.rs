@@ -183,6 +183,7 @@ fn worker_run(id: &str, sprint: &str, tokens: u64, cost: f64) -> WorkerRunRecord
         tokens_used: tokens,
         cost_usd: cost,
         log_path: None,
+        failure_kind: None,
     }
 }
 
@@ -294,6 +295,8 @@ async fn every_record_type_round_trips_through_the_schema() {
         review_status: "none".into(),
         staging_status: "none".into(),
         state: PrState::Open,
+        review_rounds: 2,
+        open_review_issues: Some(0),
     });
     round_trip!(message("m-1", 2, 5.0));
 

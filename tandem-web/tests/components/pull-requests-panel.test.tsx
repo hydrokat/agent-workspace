@@ -26,6 +26,7 @@ function pr(n: number, over: Partial<PullRequestItem> = {}): PullRequestItem {
     closed_at: null,
     merged_at: null,
     checks: { passed: 0, total: 3, failing: 3, pending: 0 },
+    provider: "github",
     ...over,
   };
 }

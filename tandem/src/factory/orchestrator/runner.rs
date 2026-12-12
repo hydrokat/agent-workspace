@@ -516,6 +516,7 @@ impl<D: FoundryDb> WorkerRunner<D> {
                 tokens_used: 0,
                 cost_usd: 0.0,
                 log_path: Some(log_path.display().to_string()),
+                failure_kind: None,
             })
             .await
             .map_err(storage)?;

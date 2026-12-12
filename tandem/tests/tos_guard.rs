@@ -824,22 +824,143 @@ fn check_outbound_writers_require_redacted(src_dir: &Path) -> Vec<String> {
     violations
 }
 
+const MERGE_MODULE: &str = "gated_merge.rs";
+const SANCTIONED_AUTO_MERGE_OFF: &str = "--auto-merge=false";
+
+fn is_merge_module(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some(MERGE_MODULE)
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("prs")
+}
+
+/// A pull or merge request merge command may only be built in `prs/gated_merge.rs`.
+pub fn check_merge_confined(src_dir: &Path) -> Vec<String> {
+    let patterns = [
+        "\"pr\",\"merge\"",
+        "\"mr\",\"merge\"",
+        "\"prmerge\"",
+        "\"mrmerge\"",
+    ];
+    let mut violations = Vec::new();
+    for file in collect_rs_files(src_dir) {
+        if is_merge_module(&file) {
+            continue;
+        }
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        let squashed: String = content.split_whitespace().collect();
+        for pattern in patterns {
+            if squashed.contains(pattern) {
+                violations.push(format!(
+                    "{}: merge command {pattern} outside prs/{MERGE_MODULE}",
+                    file.display()
+                ));
+            }
+        }
+    }
+    violations
+}
+
+/// `--auto` (GitHub or GitLab auto-merge) is banned in the Foundry and VCS code.
+/// The one exception is the explicit off switch `glab` needs, in the merge module.
+pub fn check_no_auto_merge(dirs: &[&Path]) -> Vec<String> {
+    let mut violations = Vec::new();
+    for dir in dirs {
+        for file in collect_rs_files(dir) {
+            let mut content = fs::read_to_string(&file).unwrap_or_default();
+            if is_merge_module(&file) {
+                content = content.replace(SANCTIONED_AUTO_MERGE_OFF, "");
+            }
+            for (line_no, line) in content.lines().enumerate() {
+                if line.contains("--auto") {
+                    violations.push(format!(
+                        "{}:{}: forbidden auto-merge reference",
+                        file.display(),
+                        line_no + 1
+                    ));
+                }
+            }
+        }
+    }
+    violations
+}
+
 #[test]
 fn test_gh_broker_forbids_merge_and_auto_merge() {
-    let factory_dir = manifest_dir().join("src").join("factory");
+    let src = manifest_dir().join("src");
+    let factory_dir = src.join("factory");
     for file in collect_rs_files(&factory_dir) {
         let content = fs::read_to_string(&file).unwrap_or_default();
         for (line_no, line) in content.lines().enumerate() {
             assert!(
-                !line.contains("\"pr merge\"")
-                    && !line.contains("\"merge\"")
-                    && !line.contains("--auto"),
-                "{}:{}: forbidden gh merge or auto-merge reference",
+                !line.contains("\"pr merge\"") && !line.contains("\"merge\""),
+                "{}:{}: forbidden gh merge reference",
                 file.display(),
                 line_no + 1
             );
         }
     }
+    let violations = check_no_auto_merge(&[&factory_dir, &src.join("prs")]);
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+#[test]
+fn test_merge_commands_exist_only_in_the_gated_merge_module() {
+    let violations = check_merge_confined(&manifest_dir().join("src"));
+    assert!(violations.is_empty(), "{violations:#?}");
+    let module = manifest_dir().join("src").join("prs").join(MERGE_MODULE);
+    let content = fs::read_to_string(module).unwrap();
+    assert!(
+        content.contains("\"merge\""),
+        "the merge module builds the merge"
+    );
+}
+
+#[test]
+fn tos_guard_rejects_merge_outside_gated_merge() {
+    let tmp = std::env::temp_dir().join(format!("tos_guard_merge_{}", uuid::Uuid::new_v4()));
+    let prs = tmp.join("prs");
+    let factory = tmp.join("factory");
+    fs::create_dir_all(&prs).unwrap();
+    fs::create_dir_all(&factory).unwrap();
+
+    fs::write(
+        prs.join(MERGE_MODULE),
+        "fn ok() { let _ = [\"pr\", \"merge\", \"--squash\"]; let _ = \"--auto-merge=false\"; }",
+    )
+    .unwrap();
+    assert!(check_merge_confined(&tmp).is_empty());
+    assert!(check_no_auto_merge(&[&prs, &factory]).is_empty());
+
+    fs::write(
+        factory.join("rogue.rs"),
+        "fn bad() { let _ = [\"pr\",\n \"merge\", \"7\"]; let _ = [\"mr\", \"merge\"]; let _ = \"pr merge\"; }",
+    )
+    .unwrap();
+    let confined = check_merge_confined(&tmp);
+    assert_eq!(confined.len(), 3, "{confined:?}");
+    assert!(confined.iter().all(|v| v.contains("rogue.rs")));
+
+    fs::write(
+        prs.join("sneaky.rs"),
+        "fn bad() { let _ = [\"--auto\"]; let _ = \"--auto-merge=false\"; }",
+    )
+    .unwrap();
+    fs::write(
+        prs.join(MERGE_MODULE),
+        "fn bad() { let _ = [\"--auto\", \"--auto-merge\"]; }",
+    )
+    .unwrap();
+    let auto = check_no_auto_merge(&[&prs, &factory]);
+    assert!(auto.iter().any(|v| v.contains("sneaky.rs")), "{auto:?}");
+    assert!(
+        auto.iter().any(|v| v.contains(MERGE_MODULE)),
+        "the module may only say --auto-merge=false: {auto:?}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]

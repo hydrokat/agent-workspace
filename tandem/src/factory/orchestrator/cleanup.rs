@@ -235,9 +235,10 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         Ok(DeliveryGate {
             prs_merged: !ours.is_empty() && ours.iter().all(|pr| pr.state == PrState::Merged),
             staging_ok: !ours.is_empty()
-                && ours
-                    .iter()
-                    .all(|pr| pr.staging_status.eq_ignore_ascii_case("passed")),
+                && ours.iter().all(|pr| {
+                    pr.staging_status.eq_ignore_ascii_case("passed")
+                        || pr.staging_status.eq_ignore_ascii_case("not_configured")
+                }),
         })
     }
 

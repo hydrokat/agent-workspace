@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 pub mod approval;
+pub mod argv;
 pub mod artifacts;
 pub mod audit;
 pub mod auth_risk;
@@ -36,6 +37,7 @@ pub mod sdk;
 pub mod settings;
 pub mod simulate;
 pub mod stages;
+pub mod staging;
 pub mod store;
 pub mod team;
 pub mod telemetry;
