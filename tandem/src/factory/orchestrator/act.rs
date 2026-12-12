@@ -22,7 +22,12 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Args, Debug, PartialEq, Eq)]
 pub struct FoundryArgs {
     #[command(subcommand)]
-    pub action: FoundryAction,
+    pub action: Option<FoundryAction>,
+    #[arg(
+        long,
+        help = "no animation: dwarves move at once and torches hold still"
+    )]
+    pub reduced_motion: bool,
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]

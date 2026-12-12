@@ -1,0 +1,316 @@
+//! `tandem foundry`: the single process that owns the Foundry database and shows
+//! it. The screen follows `LIVE SELECT` events; it never polls the database.
+
+pub mod app;
+pub mod layout;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, KeyEventKind};
+use futures_util::FutureExt;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
+use crate::factory::foundry_db::bootstrap::ensure_factory_layout;
+use crate::factory::foundry_db::ipc::IpcServer;
+use crate::factory::foundry_db::live::{EventReceiver, LiveBridge};
+use crate::factory::foundry_db::models::*;
+use crate::factory::foundry_db::repo::Repo;
+use crate::factory::foundry_db::sync::MarkdownSync;
+use crate::factory::foundry_db::{FoundryDb, FoundryDbError, SurrealKvDb, Table};
+use crate::factory::orchestrator::vcs_poller::VcsPoller;
+use crate::prs::{Runners, glab};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(30);
+const INPUT_WAIT: Duration = Duration::from_millis(50);
+const RELEASE_TRIES: usize = 500;
+
+#[derive(Debug, thiserror::Error)]
+pub enum FoundryTuiError {
+    #[error("tandem foundry needs a terminal")]
+    NeedsTerminal,
+    #[error(transparent)]
+    Db(#[from] FoundryDbError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// Reads everything the screen shows, for the first frame and after missed events.
+pub async fn load_snapshot<D: FoundryDb>(repo: &Repo<D>) -> Result<Snapshot, FoundryDbError> {
+    let mut snapshot = Snapshot {
+        state: repo.factory_state().await?,
+        ..Snapshot::default()
+    };
+    for record in repo.list::<SpecRecord>().await? {
+        let progress = app::Progress {
+            status: record.status,
+            percent: record.progress_pct,
+        };
+        snapshot.progress.insert((Table::Spec, record.id), progress);
+    }
+    for record in repo.list::<SprintRecord>().await? {
+        let progress = app::Progress {
+            status: record.status,
+            percent: record.progress_pct,
+        };
+        snapshot
+            .progress
+            .insert((Table::Sprint, record.id), progress);
+    }
+    for record in repo.list::<TaskRecord>().await? {
+        snapshot.tasks.insert(record.id.clone(), record);
+    }
+    for record in repo.list::<QuestionRecord>().await? {
+        snapshot.questions.insert(record.id.clone(), record);
+    }
+    for record in repo.list::<AgentSlot>().await? {
+        snapshot.slots.insert(record.id.clone(), record);
+    }
+    for record in repo.list::<WorkerRunRecord>().await? {
+        snapshot.runs.insert(record.id.clone(), record);
+    }
+    for record in repo.list::<PullRequestRecord>().await? {
+        snapshot.prs.insert(record.id.clone(), record);
+    }
+    let mut messages = repo.list::<AgentMessageRecord>().await?;
+    messages.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
+    for message in messages {
+        snapshot.push_message(message);
+    }
+    Ok(snapshot)
+}
+
+/// The database and the services that only its owning process may run.
+pub struct Runtime {
+    workspace: PathBuf,
+    db: Arc<SurrealKvDb>,
+    repo: Repo<SurrealKvDb>,
+    sync: Arc<MarkdownSync<SurrealKvDb>>,
+    bridge: LiveBridge,
+    ipc: IpcServer,
+    poller: Option<JoinHandle<()>>,
+    notices: Vec<String>,
+}
+
+impl Runtime {
+    pub async fn start(workspace: &Path) -> Result<Self, FoundryTuiError> {
+        let factory_dir = ensure_factory_layout(workspace)?;
+        let db = Arc::new(SurrealKvDb::open(&factory_dir).await?);
+        let repo = Repo::new(db.clone());
+        repo.factory_state().await?;
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), workspace));
+        let mut notices = Vec::new();
+        match sync.sync_all().await {
+            Ok(report) => notices.extend(
+                report
+                    .rejected
+                    .iter()
+                    .map(|(path, error)| format!("{path} was not imported: {error}")),
+            ),
+            Err(error) => notices.push(format!("The plans could not be imported: {error}")),
+        }
+        let bridge = LiveBridge::start(db.clone()).await?;
+        let ipc = IpcServer::start(workspace, repo.clone(), sync.clone()).await?;
+        Ok(Self {
+            workspace: workspace.to_path_buf(),
+            db,
+            repo,
+            sync,
+            bridge,
+            ipc,
+            poller: None,
+            notices,
+        })
+    }
+
+    pub fn repo(&self) -> &Repo<SurrealKvDb> {
+        &self.repo
+    }
+
+    pub fn socket(&self) -> &Path {
+        self.ipc.path()
+    }
+
+    pub fn subscribe(&self) -> EventReceiver {
+        self.bridge.subscribe()
+    }
+
+    /// Problems found while starting, for the user to read.
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// Follows pull requests and CI runs with `gh` and `glab` until shutdown.
+    pub fn start_polling(&mut self) {
+        let runners = Runners {
+            gh: crate::prs::default_runner(),
+            glab: glab::default_runner(),
+        };
+        let poller = VcsPoller::new(self.repo.clone(), self.workspace.clone(), runners);
+        self.poller = Some(tokio::spawn(async move {
+            loop {
+                // A failed poll is retried; the poller backs off per repository.
+                let _ = poller.poll_once().await;
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        }));
+    }
+
+    pub async fn shutdown(self) {
+        let Self {
+            db,
+            repo,
+            sync,
+            bridge,
+            ipc,
+            poller,
+            ..
+        } = self;
+        if let Some(poller) = poller {
+            poller.abort();
+            let _ = poller.await;
+        }
+        ipc.shutdown().await;
+        bridge.shutdown().await;
+        drop((repo, sync));
+        // Connections aborted above let go of the database as they unwind.
+        let mut db = db;
+        for _ in 0..RELEASE_TRIES {
+            match Arc::try_unwrap(db) {
+                Ok(owned) => return owned.close().await,
+                Err(shared) => db = shared,
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> std::io::Result<Self> {
+        crossterm::terminal::enable_raw_mode()?;
+        let guard = Self;
+        crossterm::execute!(
+            std::io::stdout(),
+            crossterm::terminal::EnterAlternateScreen,
+            crossterm::event::EnableMouseCapture
+        )?;
+        Ok(guard)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::event::DisableMouseCapture,
+            crossterm::cursor::Show
+        );
+    }
+}
+
+/// Reads terminal events on a thread of its own, so waiting for one blocks nothing.
+fn read_input(stop: Arc<AtomicBool>) -> mpsc::Receiver<Event> {
+    let (sender, receiver) = mpsc::channel(64);
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
+            match crossterm::event::poll(INPUT_WAIT) {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(_) => break,
+            }
+            let Ok(event) = crossterm::event::read() else {
+                break;
+            };
+            if sender.blocking_send(event).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+fn handle_input(app: &mut FoundryApp, event: Event) {
+    match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => app.handle_key(&key),
+        Event::Mouse(mouse) => app.handle_mouse(&mouse),
+        _ => {}
+    }
+}
+
+async fn event_loop(
+    runtime: &Runtime,
+    app: &mut FoundryApp,
+    events: &mut EventReceiver,
+) -> Result<(), FoundryTuiError> {
+    let _guard = TerminalGuard::enter()?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut input = read_input(stop.clone());
+    let mut ticks = tokio::time::interval(ANIMATION_TICK);
+    let mut clock = FrameClock::default();
+    let mut resized = false;
+
+    while !app.should_quit() {
+        let wait = clock.wait(Instant::now());
+        if (app.is_dirty() || resized) && wait.is_zero() {
+            terminal.draw(|f| app.render(f.area(), f.buffer_mut()))?;
+            clock.painted(Instant::now());
+            resized = false;
+        }
+        tokio::select! {
+            event = input.recv() => match event {
+                Some(Event::Resize(_, _)) => resized = true,
+                Some(event) => handle_input(app, event),
+                None => break,
+            },
+            event = events.recv() => {
+                let Some(event) = event else { break };
+                app.apply(event);
+                // Take everything already waiting, so a burst costs one frame.
+                while let Some(Some(event)) = events.recv().now_or_never() {
+                    app.apply(event);
+                }
+            },
+            _ = tokio::time::sleep(wait), if app.is_dirty() || resized => {},
+            _ = ticks.tick() => {},
+        }
+        if app.needs_resync() {
+            app.load(load_snapshot(runtime.repo()).await?);
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    let mut runtime = Runtime::start(workspace).await?;
+    let mut events = runtime.subscribe();
+    let mut app = FoundryApp::new(reduced_motion);
+    app.load(load_snapshot(runtime.repo()).await?);
+    runtime.start_polling();
+    let outcome = event_loop(&runtime, &mut app, &mut events).await;
+    drop(events);
+    runtime.shutdown().await;
+    outcome
+}
+
+pub fn run(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(FoundryTuiError::NeedsTerminal);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(serve(workspace, reduced_motion))
+}
