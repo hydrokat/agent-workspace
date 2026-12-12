@@ -5,6 +5,7 @@
 //! `tandem prs list --json`). A repository that cannot be listed is reported as
 //! `unavailable` with a coarse reason; raw CLI output is never returned.
 
+pub mod gated_merge;
 pub mod gh;
 pub mod glab;
 pub mod model;

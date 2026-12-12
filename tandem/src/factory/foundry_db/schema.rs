@@ -100,6 +100,8 @@ DEFINE FIELD OVERWRITE ci_status ON pull_request TYPE string;
 DEFINE FIELD OVERWRITE review_status ON pull_request TYPE string;
 DEFINE FIELD OVERWRITE staging_status ON pull_request TYPE string;
 DEFINE FIELD OVERWRITE state ON pull_request TYPE string ASSERT $value INSIDE ['OPEN', 'MERGED', 'CLOSED'];
+DEFINE FIELD OVERWRITE review_rounds ON pull_request TYPE option<int>;
+DEFINE FIELD OVERWRITE open_review_issues ON pull_request TYPE option<int>;
 
 DEFINE TABLE OVERWRITE kb_query_cache SCHEMAFULL;
 DEFINE FIELD OVERWRITE query_hash ON kb_query_cache TYPE string;

@@ -4,7 +4,8 @@
 //! Only work the Foundry owns is tracked: a request whose head branch is a
 //! task's branch, or a `foundry/sprint-*` / `foundry/hotfix-*` branch. The
 //! integrator's own verdicts (`review_status`, `staging_status`) are never
-//! overwritten.
+//! overwritten, except that a new head commit voids the earlier review and staging
+//! verdicts.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -340,6 +341,8 @@ impl<D: FoundryDb> VcsPoller<D> {
                 review_status: PENDING.to_string(),
                 staging_status: PENDING.to_string(),
                 state: db_state(item.state),
+                review_rounds: 0,
+                open_review_issues: None,
             };
             match self
                 .repo
@@ -350,9 +353,15 @@ impl<D: FoundryDb> VcsPoller<D> {
                 None => self.repo.put(incoming).await.map_err(storage)?,
                 Some(existing) => {
                     let mut merged = incoming;
-                    merged.review_status = existing.review_status.clone();
-                    merged.staging_status = existing.staging_status.clone();
                     merged.task = merged.task.or_else(|| existing.task.clone());
+                    if existing.head_sha == merged.head_sha {
+                        merged.review_status = existing.review_status.clone();
+                        merged.staging_status = existing.staging_status.clone();
+                        merged.review_rounds = existing.review_rounds;
+                        merged.open_review_issues = existing.open_review_issues;
+                    } else {
+                        merged.review_rounds = existing.review_rounds;
+                    }
                     if merged != existing {
                         self.repo.put(merged).await.map_err(storage)?;
                     }

@@ -358,6 +358,8 @@ async fn polling_is_idempotent_and_keeps_the_integrators_verdicts() {
     repo.update::<PullRequestRecord>(&id, |pr| {
         pr.review_status = "APPROVED".into();
         pr.staging_status = "PASSED".into();
+        pr.review_rounds = 2;
+        pr.open_review_issues = Some(0);
     })
     .await
     .unwrap();
@@ -367,6 +369,10 @@ async fn polling_is_idempotent_and_keeps_the_integrators_verdicts() {
     let after = &pulls(&repo).await[0];
     assert_eq!(after.review_status, "APPROVED");
     assert_eq!(after.staging_status, "PASSED");
+    assert_eq!(
+        (after.review_rounds, after.open_review_issues),
+        (2, Some(0))
+    );
 
     World::set(
         &world.gh_open,
@@ -382,7 +388,12 @@ async fn polling_is_idempotent_and_keeps_the_integrators_verdicts() {
     let moved = &pulls(&repo).await[0];
     assert_eq!(moved.head_sha, NEW_SHA);
     assert_eq!(moved.ci_status, "PENDING");
-    assert_eq!(moved.review_status, "APPROVED");
+    assert_eq!(
+        moved.review_status, "PENDING",
+        "a new commit voids the approval"
+    );
+    assert_eq!(moved.staging_status, "PENDING");
+    assert_eq!(moved.open_review_issues, None);
 }
 
 #[tokio::test]

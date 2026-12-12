@@ -381,6 +381,12 @@ pub struct PullRequestRecord {
     pub review_status: String,
     pub staging_status: String,
     pub state: PrState,
+    /// Completed review rounds for the current head.
+    #[serde(default)]
+    pub review_rounds: u32,
+    /// `None` until a review of the current head has finished.
+    #[serde(default)]
+    pub open_review_issues: Option<u32>,
 }
 
 impl Record for PullRequestRecord {

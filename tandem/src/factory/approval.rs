@@ -21,7 +21,8 @@ use super::workflow::parse::load_workflow_file;
 use super::workflow::schema::WorkflowAgent;
 use super::workflow::validate::{resolve_workflow_path, validate};
 
-const AGENT_ENV_VARS: &[&str] = &["TANDEM_ROLE", "TANDEM_SESSION_ID", "TANDEM_FACTORY_IDEA"];
+pub(crate) const AGENT_ENV_VARS: &[&str] =
+    &["TANDEM_ROLE", "TANDEM_SESSION_ID", "TANDEM_FACTORY_IDEA"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {

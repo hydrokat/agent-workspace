@@ -150,6 +150,8 @@ fn pull_request(state: PrState, staging: &str) -> PullRequestRecord {
         review_status: "approved".into(),
         staging_status: staging.into(),
         state,
+        review_rounds: 1,
+        open_review_issues: Some(0),
     }
 }
 
