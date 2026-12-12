@@ -1,7 +1,10 @@
 //! `tandem foundry`: the single process that owns the Foundry database and shows
 //! it. The screen follows `LIVE SELECT` events; it never polls the database.
 
+pub mod actions;
 pub mod app;
+pub mod chat_pane;
+pub mod force_merge_modal;
 pub mod layout;
 
 use std::io::IsTerminal;
@@ -15,8 +18,9 @@ use futures_util::FutureExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
+use self::actions::{Executor, Reply};
 use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
 use crate::factory::foundry_db::bootstrap::ensure_factory_layout;
 use crate::factory::foundry_db::ipc::IpcServer;
@@ -128,6 +132,10 @@ impl Runtime {
             poller: None,
             notices,
         })
+    }
+
+    pub fn executor(&self) -> Executor<SurrealKvDb> {
+        Executor::new(self.repo.clone(), self.sync.clone(), self.workspace.clone())
     }
 
     pub fn repo(&self) -> &Repo<SurrealKvDb> {
@@ -252,6 +260,8 @@ async fn event_loop(
     runtime: &Runtime,
     app: &mut FoundryApp,
     events: &mut EventReceiver,
+    executor: &Arc<Executor<SurrealKvDb>>,
+    running: &mut JoinSet<()>,
 ) -> Result<(), FoundryTuiError> {
     let _guard = TerminalGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
@@ -260,6 +270,7 @@ async fn event_loop(
     let mut ticks = tokio::time::interval(ANIMATION_TICK);
     let mut clock = FrameClock::default();
     let mut resized = false;
+    let (reply_to, mut replies) = mpsc::channel::<Vec<Reply>>(16);
 
     while !app.should_quit() {
         let wait = clock.wait(Instant::now());
@@ -282,9 +293,20 @@ async fn event_loop(
                     app.apply(event);
                 }
             },
+            Some(answered) = replies.recv() => {
+                answered.into_iter().for_each(|reply| app.reply(reply));
+            },
             _ = tokio::time::sleep(wait), if app.is_dirty() || resized => {},
             _ = ticks.tick() => {},
         }
+        // Commands run beside the loop: a merge or a hotfix can take a while.
+        for action in app.take_actions() {
+            let (executor, reply_to) = (executor.clone(), reply_to.clone());
+            running.spawn(async move {
+                let _ = reply_to.send(executor.execute(action).await).await;
+            });
+        }
+        while running.try_join_next().is_some() {}
         if app.needs_resync() {
             app.load(load_snapshot(runtime.repo()).await?);
         }
@@ -298,9 +320,16 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     let mut events = runtime.subscribe();
     let mut app = FoundryApp::new(reduced_motion);
     app.load(load_snapshot(runtime.repo()).await?);
+    for notice in runtime.take_notices() {
+        app.reply(Reply::Failed(notice));
+    }
     runtime.start_polling();
-    let outcome = event_loop(&runtime, &mut app, &mut events).await;
-    drop(events);
+    let executor = Arc::new(runtime.executor());
+    let mut running = JoinSet::new();
+    let outcome = event_loop(&runtime, &mut app, &mut events, &executor, &mut running).await;
+    // A merge already under way is finished and recorded before the database closes.
+    while running.join_next().await.is_some() {}
+    drop((executor, events));
     runtime.shutdown().await;
     outcome
 }

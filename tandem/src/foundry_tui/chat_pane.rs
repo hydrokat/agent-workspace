@@ -1,0 +1,356 @@
+//! The chat and inbox pane: what was said, the questions waiting for the user,
+//! and the line they type on.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use unicode_width::UnicodeWidthChar;
+
+use crate::factory::foundry_db::models::{
+    QuestionKind, QuestionRecord, QuestionStatus, VcsProvider,
+};
+use crate::factory::redact::{RedactContext, redact};
+use crate::sanitize::clean;
+use crate::ui::input::TextInput;
+
+const MAX_LINES: usize = 500;
+const PROMPT: &str = "> ";
+const PLACEHOLDER: &str = "Type an idea or /command";
+
+const HELP: [&str; 7] = [
+    "/plan [spec]   review a plan",
+    "/build [sprint]   approve it",
+    "/hotfix <what>   interrupt for a fix",
+    "/force-merge <#pr|!mr>   merge past gates",
+    "/inspect <slot>   read a worker's log",
+    "/wake <dwarf>   call a dwarf back",
+    "/dismiss <dwarf>   send one to Quarters",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashCommand {
+    Plan(Option<String>),
+    Build(Option<String>),
+    Hotfix(String),
+    ForceMerge {
+        provider: Option<VcsProvider>,
+        number: u64,
+    },
+    Inspect(u32),
+    Wake(String),
+    Dismiss(String),
+}
+
+/// The slot number in `3`, `A3` or `@A3`.
+pub fn slot_number(text: &str) -> Option<u32> {
+    let text = text.strip_prefix('@').unwrap_or(text);
+    let digits = text.strip_prefix(['A', 'a']).unwrap_or(text);
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+fn request_number(text: &str) -> Option<(Option<VcsProvider>, u64)> {
+    let (provider, digits) = if let Some(rest) = text.strip_prefix('#') {
+        (Some(VcsProvider::Github), rest)
+    } else if let Some(rest) = text.strip_prefix('!') {
+        (Some(VcsProvider::Gitlab), rest)
+    } else {
+        (None, text)
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = digits.parse().ok().filter(|&n| n > 0)?;
+    Some((provider, number))
+}
+
+pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
+    let text = text.trim();
+    let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let rest = rest.trim();
+    let optional = || (!rest.is_empty()).then(|| rest.to_string());
+    let required = |usage: &str| optional().ok_or_else(|| format!("Usage: {usage}"));
+    match name {
+        "/plan" => Ok(SlashCommand::Plan(optional())),
+        "/build" => Ok(SlashCommand::Build(optional())),
+        "/hotfix" => required("/hotfix <what is broken>").map(SlashCommand::Hotfix),
+        "/force-merge" => request_number(rest)
+            .map(|(provider, number)| SlashCommand::ForceMerge { provider, number })
+            .ok_or_else(|| "Usage: /force-merge <#pr|!mr>".to_string()),
+        "/inspect" => slot_number(rest)
+            .map(SlashCommand::Inspect)
+            .ok_or_else(|| "Usage: /inspect <slot number>".to_string()),
+        "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
+        "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
+        _ => Err(format!(
+            "Unknown command. Try /plan, /build, /hotfix, /force-merge, /inspect, /wake or /dismiss (not {name})."
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    User,
+    System,
+    Alert,
+    Kb,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatLine {
+    pub kind: LineKind,
+    pub text: String,
+}
+
+fn style_of(kind: LineKind) -> Style {
+    match kind {
+        LineKind::User => Style::default().add_modifier(Modifier::BOLD),
+        LineKind::System => Style::default(),
+        LineKind::Alert => Style::default().fg(Color::Yellow),
+        LineKind::Kb => Style::default().fg(Color::DarkGray),
+    }
+}
+
+/// Splits `text` into rows no wider than `width`, at spaces where it can.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        let mut used = 0;
+        for word in line.split_inclusive(' ') {
+            let size: usize = word.chars().filter_map(|c| c.width()).sum();
+            if used + size > width && used > 0 {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            for c in word.chars() {
+                let size = c.width().unwrap_or(0);
+                if used + size > width {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                row.push(c);
+                used += size;
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+fn card_title(kind: QuestionKind) -> &'static str {
+    match kind {
+        QuestionKind::Decision => "[DECISION]",
+        QuestionKind::ReviewAmbiguity => "[REVIEW AMBIGUITY]",
+        QuestionKind::CiRunnerIssue => "[CI RUNNER ISSUE]",
+    }
+}
+
+pub struct Chat {
+    lines: VecDeque<ChatLine>,
+    pub input: TextInput,
+    /// Rows scrolled up from the newest.
+    scroll: usize,
+    page: usize,
+    /// The `Q#` each question was given when it first appeared.
+    numbers: BTreeMap<String, u32>,
+    redaction: RedactContext,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        Self {
+            lines: VecDeque::new(),
+            input: TextInput::new(),
+            scroll: 0,
+            page: 10,
+            numbers: BTreeMap::new(),
+            redaction: RedactContext::from_env(),
+        }
+    }
+}
+
+impl Chat {
+    /// Text from outside as it may be shown: no escapes, no secrets.
+    pub fn tidy(&self, text: &str) -> String {
+        redact(&clean(text), &self.redaction)
+            .into_string()
+            .replace('\t', " ")
+    }
+
+    pub fn say(&mut self, kind: LineKind, text: &str) {
+        let text = self.tidy(text);
+        self.lines.push_back(ChatLine { kind, text });
+        while self.lines.len() > MAX_LINES {
+            self.lines.pop_front();
+        }
+        self.scroll = 0;
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = &ChatLine> {
+        self.lines.iter()
+    }
+
+    pub fn number(&mut self, question: &str) {
+        let next = self.numbers.len() as u32 + 1;
+        self.numbers.entry(question.to_string()).or_insert(next);
+    }
+
+    fn number_of(&self, question: &str) -> u32 {
+        self.numbers.get(question).copied().unwrap_or(0)
+    }
+
+    fn waiting<'a>(
+        &self,
+        questions: &'a BTreeMap<String, QuestionRecord>,
+    ) -> Vec<&'a QuestionRecord> {
+        let mut waiting: Vec<&QuestionRecord> = questions
+            .values()
+            .filter(|q| q.status == QuestionStatus::Pending)
+            .collect();
+        waiting.sort_by_key(|q| self.number_of(&q.id));
+        waiting
+    }
+
+    /// The question a reply would answer: the one that has waited longest.
+    pub fn active<'a>(
+        &self,
+        questions: &'a BTreeMap<String, QuestionRecord>,
+    ) -> Option<&'a QuestionRecord> {
+        self.waiting(questions).first().copied()
+    }
+
+    pub fn page_up(&mut self) {
+        self.scroll = self.scroll.saturating_add(self.page);
+    }
+
+    pub fn page_down(&mut self) {
+        self.scroll = self.scroll.saturating_sub(self.page);
+    }
+
+    fn card(&self, question: &QuestionRecord) -> Vec<(String, Style)> {
+        let head = Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD);
+        let dim = Style::default().fg(Color::DarkGray);
+        let mut card = vec![(
+            format!(
+                "{} Q#{} {}",
+                card_title(question.kind),
+                self.number_of(&question.id),
+                self.tidy(&question.actor.id)
+            ),
+            head,
+        )];
+        card.push((self.tidy(&question.prompt), Style::default()));
+        if let Some(reason) = &question.kb_vagueness_reason {
+            card.push((
+                format!(
+                    "Knowledgebase unclear ({} docs): {}",
+                    question.kb_checked_paths.len(),
+                    self.tidy(reason)
+                ),
+                dim,
+            ));
+        }
+        for (index, option) in question.options.iter().take(9).enumerate() {
+            card.push((
+                format!("  [{}] {}", index + 1, self.tidy(option)),
+                Style::default(),
+            ));
+        }
+        card
+    }
+
+    fn rows(
+        &self,
+        questions: &BTreeMap<String, QuestionRecord>,
+        width: usize,
+    ) -> Vec<(String, Style)> {
+        let waiting = self.waiting(questions);
+        let mut source: Vec<(String, Style)> = self
+            .lines
+            .iter()
+            .map(|line| (line.text.clone(), style_of(line.kind)))
+            .collect();
+        if source.is_empty() && waiting.is_empty() {
+            source.push(("Welcome to the Foundry.".to_string(), Style::default()));
+            source.extend(HELP.iter().map(|h| (h.to_string(), Style::default())));
+        }
+        for question in waiting {
+            source.extend(self.card(question));
+        }
+        source
+            .into_iter()
+            .flat_map(|(text, style)| wrap(&text, width).into_iter().map(move |row| (row, style)))
+            .collect()
+    }
+
+    fn render_input(&self, area: Rect, buf: &mut Buffer, focused: bool) {
+        let room = (area.width as usize).saturating_sub(PROMPT.len());
+        if self.input.value.is_empty() && !focused {
+            let hint = format!("{PROMPT}{PLACEHOLDER}");
+            let dim = Style::default().fg(Color::DarkGray);
+            buf.set_stringn(area.x, area.y, hint, area.width as usize, dim);
+            return;
+        }
+        let start = self.input.cursor.saturating_sub(room.saturating_sub(1));
+        let shown: String = self.input.value.chars().skip(start).collect();
+        buf.set_stringn(
+            area.x,
+            area.y,
+            format!("{PROMPT}{shown}"),
+            area.width as usize,
+            Style::default(),
+        );
+        let cursor = PROMPT.len() + self.input.cursor - start;
+        if focused && cursor < area.width as usize {
+            let cell = &mut buf[(area.x + cursor as u16, area.y)];
+            cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
+        }
+    }
+
+    /// Draws the newest rows that fit, above the input line.
+    pub fn render(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        questions: &BTreeMap<String, QuestionRecord>,
+        typing: bool,
+    ) {
+        if area.is_empty() {
+            return;
+        }
+        let input = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+        let height = area.height.saturating_sub(2) as usize;
+        let rows = self.rows(questions, area.width as usize);
+        self.page = height.max(1);
+        self.scroll = self.scroll.min(rows.len().saturating_sub(height));
+        let end = rows.len() - self.scroll;
+        let start = end.saturating_sub(height);
+        for (offset, (row, style)) in rows[start..end].iter().enumerate() {
+            buf.set_stringn(
+                area.x,
+                area.y + offset as u16,
+                row,
+                area.width as usize,
+                *style,
+            );
+        }
+        if area.height >= 2 {
+            buf.set_string(
+                area.x,
+                area.bottom() - 2,
+                "─".repeat(area.width as usize),
+                Style::default().fg(Color::DarkGray),
+            );
+        }
+        self.render_input(input, buf, typing);
+    }
+}

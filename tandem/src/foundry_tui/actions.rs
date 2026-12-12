@@ -1,0 +1,448 @@
+//! What the user's commands and answers do. Each runs off the render path and
+//! reports back in the chat.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::factory::approval::AGENT_ENV_VARS;
+use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
+use crate::factory::foundry_db::bootstrap::factory_root;
+use crate::factory::foundry_db::models::*;
+use crate::factory::foundry_db::repo::Repo;
+use crate::factory::foundry_db::sync::MarkdownSync;
+use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+use crate::factory::orchestrator::integrator::{Integrator, IntegratorConfig};
+use crate::factory::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerControl};
+use crate::factory::orchestrator::runner::{ClaudeSessions, RunnerConfig, WorkerRunner};
+use crate::factory::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
+use crate::factory::orchestrator::vcs_poller::repository_of;
+use crate::factory::orchestrator::worktrees::{SystemGit, WorktreeManager};
+use crate::factory::orchestrator::{Orchestrator, TransitionRequest};
+use crate::prs::gated_merge::{self, ForceMergeAck, MergeGateEvidence, MergeTarget};
+use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
+
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const MAX_LISTED: usize = 10;
+const NO_AGENT: &str = "No agent is started from this screen yet.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Answer {
+        question: String,
+        answer: String,
+    },
+    Idea(String),
+    Plan(Option<String>),
+    Build(Option<String>),
+    Hotfix(String),
+    PrepareForceMerge {
+        pr_id: String,
+    },
+    ForceMerge {
+        pr_id: String,
+        evidence: MergeGateEvidence,
+        ack: ForceMergeAck,
+    },
+    Wake(String),
+    Dismiss(String),
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    Said(String),
+    Failed(String),
+    ConfirmForceMerge {
+        pr_id: String,
+        evidence: MergeGateEvidence,
+    },
+}
+
+pub type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type MergeRunners = Arc<dyn Fn(ItemProvider) -> CliRunner + Send + Sync>;
+
+fn user() -> Actor {
+    Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    }
+}
+
+fn system() -> Actor {
+    Actor {
+        kind: ActorKind::System,
+        id: "foundry-tui".to_string(),
+    }
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Gives the preemptor the workers of a runner this screen also uses.
+struct SharedRunner<D: FoundryDb>(Arc<WorkerRunner<D>>);
+
+impl<D: FoundryDb> WorkerControl for SharedRunner<D> {
+    fn request_checkpoint(&self, slot: &AgentSlot, task: &str) -> Result<(), OrchestratorError> {
+        self.0.request_checkpoint(slot, task)
+    }
+
+    fn interrupt(&self, slot: &AgentSlot) -> Result<(), OrchestratorError> {
+        self.0.interrupt(slot)
+    }
+}
+
+/// The only id of `ids`, or what to type instead.
+fn only(ids: Vec<String>, what: &str, command: &str) -> Result<String, String> {
+    match ids.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => Err(format!("There is no {what} yet.")),
+        many => Err(format!(
+            "Which {what}? {command} <id>: {}",
+            many.iter()
+                .take(MAX_LISTED)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn request_label(evidence: &MergeGateEvidence) -> String {
+    match evidence.provider {
+        ItemProvider::GitHub => format!("PR #{}", evidence.pr_number),
+        ItemProvider::GitLab => format!("MR !{}", evidence.pr_number),
+    }
+}
+
+pub struct Executor<D: FoundryDb> {
+    repo: Repo<D>,
+    workspace: PathBuf,
+    orchestrator: Arc<Orchestrator<D>>,
+    runner: Arc<WorkerRunner<D>>,
+    env: Env,
+    merge_runners: MergeRunners,
+}
+
+impl<D: FoundryDb> Executor<D> {
+    pub fn new(repo: Repo<D>, sync: Arc<MarkdownSync<D>>, workspace: PathBuf) -> Self {
+        let orchestrator = Arc::new(Orchestrator::new(repo.clone(), sync.clone()));
+        let runner = Arc::new(WorkerRunner::new(
+            repo.clone(),
+            sync,
+            factory_root(&workspace),
+            Arc::new(ClaudeSessions),
+            None,
+            RunnerConfig::default(),
+        ));
+        Self {
+            repo,
+            workspace,
+            orchestrator,
+            runner,
+            env: Arc::new(|name| std::env::var(name).ok()),
+            merge_runners: Arc::new(gated_merge::default_merge_runner),
+        }
+    }
+
+    pub fn with_env(mut self, env: Env) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn with_merge_runner(mut self, merge_runners: MergeRunners) -> Self {
+        self.merge_runners = merge_runners;
+        self
+    }
+
+    fn agent_marked(&self) -> bool {
+        AGENT_ENV_VARS
+            .iter()
+            .any(|name| (self.env)(name).is_some_and(|v| !v.trim().is_empty()))
+    }
+
+    pub async fn execute(&self, action: Action) -> Vec<Reply> {
+        if self.agent_marked() {
+            return vec![Reply::Failed(format!(
+                "This terminal is marked as an agent's ({}), so nothing was changed. \
+                 Run tandem foundry from your own terminal.",
+                AGENT_ENV_VARS.join(", ")
+            ))];
+        }
+        match self.run(action).await {
+            Ok(reply) => vec![reply],
+            Err(error) => vec![Reply::Failed(error)],
+        }
+    }
+
+    async fn log(&self, command: &str, details: Value) -> Result<(), String> {
+        self.repo
+            .audit(user(), "foundry.command", command, details)
+            .await
+            .map_err(text)
+    }
+
+    async fn run(&self, action: Action) -> Result<Reply, String> {
+        match action {
+            Action::Answer { question, answer } => self.answer(&question, &answer).await,
+            Action::Idea(idea) => self.idea(&idea).await,
+            Action::Plan(spec) => self.plan(spec).await,
+            Action::Build(sprint) => self.build(sprint).await,
+            Action::Hotfix(description) => self.hotfix(&description).await,
+            Action::PrepareForceMerge { pr_id } => self.prepare_force_merge(pr_id).await,
+            Action::ForceMerge {
+                pr_id,
+                evidence,
+                ack,
+            } => self.force_merge(&pr_id, &evidence, &ack).await,
+            Action::Wake(dwarf) => self.wake_or_dismiss(&dwarf, true).await,
+            Action::Dismiss(dwarf) => self.wake_or_dismiss(&dwarf, false).await,
+        }
+    }
+
+    async fn answer(&self, question: &str, answer: &str) -> Result<Reply, String> {
+        self.log("answer", json!({ "question": question, "answer": answer }))
+            .await?;
+        self.repo
+            .answer_question(question, answer, user())
+            .await
+            .map_err(text)?;
+        Ok(Reply::Said("Answer recorded.".to_string()))
+    }
+
+    async fn apply(&self, command: TransitionCommand, actor: Actor) -> Result<(), String> {
+        self.orchestrator
+            .apply(TransitionRequest {
+                command,
+                actor,
+                correlation_id: None,
+            })
+            .await
+            .map(|_| ())
+            .map_err(text)
+    }
+
+    async fn idea(&self, idea: &str) -> Result<Reply, String> {
+        self.log("idea", json!({ "text": idea })).await?;
+        self.apply(TransitionCommand::IdeaReceived, user()).await?;
+        Ok(Reply::Said(
+            "Idea noted. No planning agent is connected to this screen yet.".to_string(),
+        ))
+    }
+
+    async fn plan(&self, spec: Option<String>) -> Result<Reply, String> {
+        let state = self.repo.factory_state().await.map_err(text)?;
+        let specs: Vec<String> = self
+            .repo
+            .list::<SpecRecord>()
+            .await
+            .map_err(text)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let spec = match spec.or_else(|| state.current_spec.clone()) {
+            Some(spec) if specs.contains(&spec) => spec,
+            Some(spec) => return Err(format!("There is no spec {spec}.")),
+            None => only(specs, "spec", "/plan")?,
+        };
+        self.log("plan", json!({ "spec": spec })).await?;
+        let planning = state.status == FactoryStatus::Planning
+            && state.current_spec.as_deref() == Some(spec.as_str());
+        if !planning {
+            self.apply(
+                TransitionCommand::ReadyForPlanning { spec: spec.clone() },
+                user(),
+            )
+            .await?;
+        }
+        let mut tasks: Vec<TaskRecord> = self.repo.list().await.map_err(text)?;
+        tasks.retain(|t| t.spec.as_deref() == Some(spec.as_str()));
+        if tasks.is_empty() {
+            return Ok(Reply::Said(format!(
+                "Planning {spec}. No planning agent is connected to this screen: \
+                 write its tasks, then run /plan again."
+            )));
+        }
+        self.apply(TransitionCommand::PlanningFinished, system())
+            .await?;
+        let listing: String = tasks
+            .iter()
+            .map(|t| format!("\n  {} {}", t.code, t.title))
+            .collect();
+        Ok(Reply::Said(format!(
+            "Plan ready for review: {spec}, {} task(s):{listing}\n/build approves it.",
+            tasks.len()
+        )))
+    }
+
+    async fn build(&self, sprint: Option<String>) -> Result<Reply, String> {
+        let state = self.repo.factory_state().await.map_err(text)?;
+        let sprints: Vec<SprintRecord> = self.repo.list().await.map_err(text)?;
+        let sprint = match sprint.or_else(|| state.current_sprint.clone()) {
+            Some(sprint) if sprints.iter().any(|s| s.id == sprint) => sprint,
+            Some(sprint) => return Err(format!("There is no sprint {sprint}.")),
+            None => only(
+                sprints
+                    .into_iter()
+                    .filter(|s| s.status != "closed")
+                    .map(|s| s.id)
+                    .collect(),
+                "sprint",
+                "/build",
+            )?,
+        };
+        self.log("build", json!({ "sprint": sprint })).await?;
+        self.apply(
+            TransitionCommand::ReadyForImplementation {
+                sprint: sprint.clone(),
+            },
+            user(),
+        )
+        .await?;
+        Ok(Reply::Said(format!(
+            "{sprint} is approved for building. {NO_AGENT}"
+        )))
+    }
+
+    /// The one code repository a hotfix can be cut from.
+    fn code_repository(&self) -> Result<PathBuf, String> {
+        let home = self
+            .workspace
+            .canonicalize()
+            .unwrap_or_else(|_| self.workspace.clone());
+        let found = repos::discover(&self.workspace);
+        let mut linked = found.iter().filter(|r| r.path != home);
+        match (linked.next(), linked.next()) {
+            (Some(one), None) => Ok(one.path.clone()),
+            (None, _) if !found.is_empty() => Ok(home),
+            (None, _) => Err("There is no git repository to cut a hotfix from.".to_string()),
+            _ => Err(
+                "A hotfix from this screen needs a workspace with one linked repository."
+                    .to_string(),
+            ),
+        }
+    }
+
+    async fn hotfix(&self, description: &str) -> Result<Reply, String> {
+        let code = self.code_repository()?;
+        let head = run_git(
+            AllowedGitSubcommand::RevParse,
+            &["--abbrev-ref", "HEAD"],
+            &code,
+            GIT_TIMEOUT,
+        )
+        .map_err(text)?;
+        self.log("hotfix", json!({ "description": description }))
+            .await?;
+        let worktrees = Arc::new(WorktreeManager::new(
+            code,
+            factory_root(&self.workspace),
+            SystemGit,
+        ));
+        let started = Preemptor::new(
+            self.orchestrator.clone(),
+            self.repo.clone(),
+            worktrees,
+            SharedRunner(self.runner.clone()),
+            PreemptConfig::default(),
+        )
+        .trigger_hotfix(user(), description, head.trim())
+        .await
+        .map_err(text)?;
+        Ok(Reply::Said(format!(
+            "Hotfix {} opened on {} in {}. {NO_AGENT}",
+            started.id,
+            started.worktree.branch,
+            started.worktree.path.display()
+        )))
+    }
+
+    async fn prepare_force_merge(&self, pr_id: String) -> Result<Reply, String> {
+        let config = IntegratorConfig::new(None).map_err(text)?;
+        let evidence = Integrator::new(self.repo.clone(), config)
+            .merge_evidence(&pr_id)
+            .await
+            .map_err(text)?;
+        Ok(Reply::ConfirmForceMerge { pr_id, evidence })
+    }
+
+    async fn record_merged(&self, pr_id: &str) -> Result<(), FoundryDbError> {
+        let pull = self
+            .repo
+            .update::<PullRequestRecord>(pr_id, |p| p.state = PrState::Merged)
+            .await?;
+        if let Some(task) = pull.and_then(|p| p.task) {
+            self.repo
+                .update::<TaskRecord>(&task, |t| t.status = TaskStatus::Merged)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn force_merge(
+        &self,
+        pr_id: &str,
+        evidence: &MergeGateEvidence,
+        ack: &ForceMergeAck,
+    ) -> Result<Reply, String> {
+        let label = request_label(evidence);
+        let repository = repository_of(&self.workspace, pr_id)
+            .ok_or_else(|| format!("The repository of {label} is not in this workspace."))?;
+        let origin = remote::origin(&repository.path)
+            .ok_or_else(|| format!("{} has no origin remote.", repository.name))?;
+        self.log(
+            "force-merge",
+            json!({ "request": pr_id, "head_sha": evidence.head_sha, "bypassed": ack.bypassed_gates }),
+        )
+        .await?;
+        let runner = (self.merge_runners)(evidence.provider);
+        let target = MergeTarget {
+            repo: Path::new(&repository.path),
+            remote: &origin,
+        };
+        gated_merge::execute_force_merge(
+            &self.repo,
+            &target,
+            evidence,
+            &user(),
+            ack,
+            &*self.env,
+            &runner,
+        )
+        .await
+        .map_err(text)?;
+        self.record_merged(pr_id).await.map_err(text)?;
+        Ok(Reply::Said(format!("Force merged {label}.")))
+    }
+
+    async fn wake_or_dismiss(&self, dwarf: &str, wake: bool) -> Result<Reply, String> {
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(text)?;
+        let wanted = dwarf.trim().to_lowercase();
+        let number = super::chat_pane::slot_number(dwarf.trim());
+        let slot = slots
+            .iter()
+            .find(|slot| {
+                let name = slot.dwarf_name.to_lowercase();
+                number == Some(slot.slot_index)
+                    || name == wanted
+                    || name.split_whitespace().next() == Some(wanted.as_str())
+            })
+            .ok_or_else(|| format!("No dwarf answers to {dwarf}."))?;
+        let command = if wake { "wake" } else { "dismiss" };
+        self.log(command, json!({ "slot": slot.slot_index }))
+            .await?;
+        let done = if wake {
+            self.runner.wake_slot(slot.slot_index).await
+        } else {
+            self.runner.terminate_slot(slot.slot_index).await
+        };
+        done.map_err(text)?;
+        let change = if wake {
+            "is called back"
+        } else {
+            "goes to Quarters"
+        };
+        Ok(Reply::Said(format!("{} {change}.", slot.dwarf_name)))
+    }
+}

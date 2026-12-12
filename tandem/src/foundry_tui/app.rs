@@ -6,12 +6,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Widget};
 
+use super::actions::{Action, Reply};
+use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command};
+use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::layout::{Regions, Tab, is_wide, regions};
 use crate::factory::foundry_db::Table;
 use crate::factory::foundry_db::live::FoundryEvent;
@@ -127,6 +130,18 @@ impl FrameClock {
     }
 }
 
+/// The line for a question an agent asked and the knowledgebase answered.
+fn kb_hit(message: &AgentMessageRecord) -> Option<String> {
+    let found = message.payload.get("kb_answer")?;
+    let part = |key: &str| found[key].as_str().unwrap_or_default().to_string();
+    let cited = found["cited_paths"][0].as_str().unwrap_or("knowledgebase");
+    Some(format!(
+        "[KB Hit] {} → {} ({cited})",
+        part("question"),
+        part("answer")
+    ))
+}
+
 struct Painted {
     buffer: Buffer,
     hits: HitMap,
@@ -169,6 +184,9 @@ pub struct FoundryApp {
     dirty: [bool; 5],
     painted: [Option<Painted>; 5],
     paints: [u64; 5],
+    chat: Chat,
+    modal: Option<ForceMergeModal>,
+    actions: Vec<Action>,
 }
 
 impl FoundryApp {
@@ -184,6 +202,9 @@ impl FoundryApp {
             dirty: [true; 5],
             painted: Default::default(),
             paints: [0; 5],
+            chat: Chat::default(),
+            modal: None,
+            actions: Vec::new(),
         }
     }
 
@@ -233,7 +254,54 @@ impl FoundryApp {
         self.dirty = [true; 5];
     }
 
+    pub fn modal(&self) -> Option<&ForceMergeModal> {
+        self.modal.as_ref()
+    }
+
+    /// The commands and answers given since this was last asked.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
+    pub fn chat_lines(&self) -> Vec<String> {
+        self.chat.lines().map(|line| line.text.clone()).collect()
+    }
+
+    fn say(&mut self, kind: LineKind, text: &str) {
+        self.chat.say(kind, text);
+        self.touch(&[Region::Chat]);
+    }
+
+    pub fn reply(&mut self, reply: Reply) {
+        match reply {
+            Reply::Said(text) => self.say(LineKind::System, &text),
+            Reply::Failed(text) => self.say(LineKind::Alert, &text),
+            Reply::ConfirmForceMerge { pr_id, evidence } => {
+                self.modal = Some(ForceMergeModal::new(pr_id, evidence));
+                self.touch(&[Region::Chat]);
+            }
+        }
+    }
+
+    /// A dialog about a commit that is no longer the head must not be confirmed.
+    fn close_stale_modal(&mut self, pr: &PullRequestRecord) {
+        let stale = self.modal.as_ref().is_some_and(|modal| {
+            modal.pr_id() == pr.id
+                && (modal.evidence().head_sha != pr.head_sha || pr.state != PrState::Open)
+        });
+        if stale {
+            self.modal = None;
+            self.say(
+                LineKind::Alert,
+                "The request has a new commit or is closed, so the force merge dialog was closed.",
+            );
+        }
+    }
+
     pub fn load(&mut self, snapshot: Snapshot) {
+        for question in snapshot.questions.keys() {
+            self.chat.number(question);
+        }
         self.snapshot = snapshot;
         self.link = Link::Live;
         self.touch_all();
@@ -244,8 +312,13 @@ impl FoundryApp {
         let snapshot = &mut self.snapshot;
         match event {
             FoundryEvent::StateChanged(state) => {
+                let interrupted = state.status == FactoryStatus::HotfixPreempt
+                    && snapshot.state.status != FactoryStatus::HotfixPreempt;
                 snapshot.state = state;
                 self.touch(&[Canvas, Strip, Footer]);
+                if interrupted {
+                    self.say(LineKind::Alert, "A hotfix has interrupted the work.");
+                }
             }
             FoundryEvent::TaskUpdated(task) => {
                 snapshot.tasks.insert(task.id.clone(), task);
@@ -265,12 +338,17 @@ impl FoundryApp {
                 self.touch(&[Canvas, Strip]);
             }
             FoundryEvent::QuestionPosted(question) | FoundryEvent::QuestionAnswered(question) => {
+                self.chat.number(&question.id);
                 snapshot.questions.insert(question.id.clone(), question);
                 self.touch(&[Chat, Canvas]);
             }
             FoundryEvent::AgentMessageReceived(message) => {
+                let found = kb_hit(&message);
                 snapshot.push_message(message);
                 self.touch(&[Canvas]);
+                if let Some(line) = found {
+                    self.say(LineKind::Kb, &line);
+                }
             }
             FoundryEvent::AgentSlotUpdated(slot) => {
                 snapshot.slots.insert(slot.id.clone(), slot);
@@ -281,8 +359,9 @@ impl FoundryApp {
                 self.touch(&[Footer]);
             }
             FoundryEvent::PrUpdated(pr) => {
-                snapshot.prs.insert(pr.id.clone(), pr);
+                snapshot.prs.insert(pr.id.clone(), pr.clone());
                 self.touch(&[Canvas, Strip]);
+                self.close_stale_modal(&pr);
             }
             FoundryEvent::Removed { table, id } => {
                 snapshot.remove(table, &id);
@@ -313,21 +392,168 @@ impl FoundryApp {
 
     pub fn handle_key(&mut self, key: &KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if control && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        if self.modal.is_some() {
+            self.modal_key(key);
+            return;
+        }
+        if key.kind == KeyEventKind::Press && self.quick_reply(key) {
+            return;
+        }
+        let typing = self.focus == Focus::Input;
         match key.code {
-            KeyCode::Char('c') if control => self.quit = true,
             KeyCode::Tab => self.set_focus(match self.focus {
                 Focus::Input => Focus::Stream,
                 Focus::Stream => Focus::Fortress,
                 Focus::Fortress => Focus::Input,
             }),
-            KeyCode::Char('q') if self.focus != Focus::Input => self.quit = true,
-            KeyCode::Char('1') if self.focus != Focus::Input && !is_wide(self.width) => {
-                self.show(Tab::Chat)
+            KeyCode::PageUp => {
+                self.chat.page_up();
+                self.touch(&[Region::Chat]);
             }
-            KeyCode::Char('2') if self.focus != Focus::Input && !is_wide(self.width) => {
-                self.show(Tab::Fortress)
+            KeyCode::PageDown => {
+                self.chat.page_down();
+                self.touch(&[Region::Chat]);
             }
+            KeyCode::Esc if typing => self.set_focus(Focus::Stream),
+            KeyCode::Enter if typing => self.submit(),
+            _ if typing => self.edit(key),
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('1') if !is_wide(self.width) => self.show(Tab::Chat),
+            KeyCode::Char('2') if !is_wide(self.width) => self.show(Tab::Fortress),
             _ => {}
+        }
+    }
+
+    fn edit(&mut self, key: &KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
+        if self.chat.input.handle_key(key) {
+            self.touch(&[Region::Chat]);
+        }
+    }
+
+    /// A digit on an empty line answers the waiting question at once.
+    fn quick_reply(&mut self, key: &KeyEvent) -> bool {
+        let answering = match self.focus {
+            Focus::Input => self.chat.input.value.is_empty(),
+            Focus::Stream => true,
+            Focus::Fortress => false,
+        };
+        let KeyCode::Char(digit @ '1'..='9') = key.code else {
+            return false;
+        };
+        if !answering || !key.modifiers.is_empty() {
+            return false;
+        }
+        let Some(question) = self.chat.active(&self.snapshot.questions) else {
+            return false;
+        };
+        let index = digit as usize - '1' as usize;
+        let Some(answer) = question.options.get(index).cloned() else {
+            return false;
+        };
+        let question = question.id.clone();
+        self.say(LineKind::User, &answer);
+        self.actions.push(Action::Answer { question, answer });
+        true
+    }
+
+    fn modal_key(&mut self, key: &KeyEvent) {
+        let Some(modal) = &mut self.modal else {
+            return;
+        };
+        match modal.handle_key(key) {
+            ModalOutcome::Pending => {}
+            ModalOutcome::Cancel => self.modal = None,
+            ModalOutcome::Confirm(ack) => {
+                let pr_id = modal.pr_id().to_string();
+                let evidence = modal.evidence().clone();
+                self.modal = None;
+                self.say(LineKind::User, "MERGE (risk acknowledged)");
+                self.actions.push(Action::ForceMerge {
+                    pr_id,
+                    evidence,
+                    ack,
+                });
+            }
+        }
+        self.touch(&[Region::Chat]);
+    }
+
+    fn submit(&mut self) {
+        let text = self.chat.input.value.trim().to_string();
+        self.chat.input.clear();
+        self.touch(&[Region::Chat]);
+        if text.is_empty() {
+            return;
+        }
+        self.say(LineKind::User, &text);
+        if text.starts_with('/') {
+            match parse_command(&text) {
+                Ok(command) => self.dispatch(command),
+                Err(error) => self.say(LineKind::Alert, &error),
+            }
+        } else if let Some(question) = self.chat.active(&self.snapshot.questions) {
+            let chosen = text
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| question.options.get(n.checked_sub(1)?));
+            let answer = chosen.cloned().unwrap_or(text);
+            let question = question.id.clone();
+            self.actions.push(Action::Answer { question, answer });
+        } else {
+            self.actions.push(Action::Idea(text));
+        }
+    }
+
+    fn dispatch(&mut self, command: SlashCommand) {
+        let action = match command {
+            SlashCommand::Plan(spec) => Action::Plan(spec),
+            SlashCommand::Build(sprint) => Action::Build(sprint),
+            SlashCommand::Hotfix(description) => Action::Hotfix(description),
+            SlashCommand::Wake(dwarf) => Action::Wake(dwarf),
+            SlashCommand::Dismiss(dwarf) => Action::Dismiss(dwarf),
+            SlashCommand::ForceMerge { provider, number } => {
+                return self.ask_force_merge(provider, number);
+            }
+            SlashCommand::Inspect(_) => {
+                return self.say(LineKind::Alert, "Log inspection is not available yet.");
+            }
+        };
+        self.actions.push(action);
+    }
+
+    fn ask_force_merge(&mut self, provider: Option<VcsProvider>, number: u64) {
+        let found: Vec<String> = self
+            .snapshot
+            .prs
+            .values()
+            .filter(|pr| {
+                pr.state == PrState::Open
+                    && pr.pr_number == number
+                    && provider.is_none_or(|p| p == pr.provider)
+            })
+            .map(|pr| pr.id.clone())
+            .collect();
+        match found.as_slice() {
+            [pr_id] => self.actions.push(Action::PrepareForceMerge {
+                pr_id: pr_id.clone(),
+            }),
+            [] => self.say(
+                LineKind::Alert,
+                &format!("No open request {number} is tracked."),
+            ),
+            _ => self.say(
+                LineKind::Alert,
+                &format!(
+                    "Several requests are numbered {number}: use #{number} or !{number} to choose."
+                ),
+            ),
         }
     }
 
@@ -365,7 +591,17 @@ impl FoundryApp {
         title
     }
 
-    fn paint(&self, region: Region, area: Rect) -> Painted {
+    fn paint_chat(&mut self, area: Rect, buffer: &mut Buffer) {
+        let focused = matches!(self.focus, Focus::Input | Focus::Stream);
+        let block = pane("FACTORY CHAT & INBOX".to_string(), focused);
+        let inner = block.inner(area);
+        block.render(area, buffer);
+        let typing = self.focus == Focus::Input;
+        self.chat
+            .render(inner, buffer, &self.snapshot.questions, typing);
+    }
+
+    fn paint(&mut self, region: Region, area: Rect) -> Painted {
         let mut buffer = Buffer::empty(area);
         let mut hits = HitMap::default();
         match region {
@@ -384,11 +620,7 @@ impl FoundryApp {
                 " ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
-            Region::Chat => pane(
-                "FACTORY CHAT & INBOX".to_string(),
-                matches!(self.focus, Focus::Input | Focus::Stream),
-            )
-            .render(area, &mut buffer),
+            Region::Chat => self.paint_chat(area, &mut buffer),
             Region::Canvas => {
                 pane(self.header(), self.focus == Focus::Fortress).render(area, &mut buffer)
             }
@@ -457,6 +689,9 @@ impl FoundryApp {
                     }
                 }
             }
+        }
+        if let Some(modal) = &mut self.modal {
+            modal.render(area, buf);
         }
         self.dirty = [false; 5];
     }
