@@ -95,6 +95,8 @@ struct GlMr {
     merged_at: Option<String>,
     sha: Option<String>,
     source_branch: Option<String>,
+    source_project_id: Option<u64>,
+    target_project_id: Option<u64>,
     head_pipeline: Option<GlPipelineRef>,
     pipeline: Option<GlPipelineRef>,
 }
@@ -131,10 +133,12 @@ fn to_item(mr: GlMr, remote: &Remote) -> Option<PrItem> {
     if !is_safe_change_url(remote, &mr.web_url) {
         return None;
     }
+    // A fork chooses its own branch names, so they never match a task.
+    let from_fork = mr.source_project_id != mr.target_project_id;
     Some(PrItem {
         provider: VcsProvider::GitLab,
         head_sha: mr.sha.filter(|sha| is_commit_sha(sha)),
-        head_branch: mr.source_branch.filter(|b| is_safe_branch(b)),
+        head_branch: mr.source_branch.filter(|b| !from_fork && is_safe_branch(b)),
         number: mr.iid,
         title: clean(&mr.title),
         author: clean(&mr.author.and_then(|a| a.username).unwrap_or_default()),

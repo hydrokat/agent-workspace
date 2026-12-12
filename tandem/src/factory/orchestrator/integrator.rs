@@ -39,6 +39,8 @@ pub enum IntegratorError {
     NotFound(String),
     #[error("the request is not open")]
     NotOpen,
+    #[error("the head commit changed since it was reviewed")]
+    HeadMoved,
     #[error("unusable runner reboot command: {0}")]
     InvalidReboot(&'static str),
     #[error(transparent)]
@@ -63,7 +65,7 @@ pub fn check_job_duration(duration: Duration) -> Result<(), JobCapExceeded> {
 /// An argv that runs one program directly: no shell and no wrapper that can
 /// start one, and no control characters.
 pub fn validate_reboot_cmd(argv: &[String]) -> Result<(), IntegratorError> {
-    let Some(program) = argv.first().filter(|p| !p.is_empty()) else {
+    if argv.first().is_none_or(|program| program.is_empty()) {
         return Err(IntegratorError::InvalidReboot("empty command"));
     };
     if has_control_chars(argv) {
@@ -74,7 +76,6 @@ pub fn validate_reboot_cmd(argv: &[String]) -> Result<(), IntegratorError> {
             "shell wrappers are not allowed",
         ));
     }
-    let _ = program;
     Ok(())
 }
 
@@ -349,18 +350,43 @@ impl<D: FoundryDb> Integrator<D> {
         Ok(work)
     }
 
-    /// Records one review of the current head. Clear findings go back to a worker;
+    /// Records one review of `reviewed_sha`, refusing it if the request has moved
+    /// on, so a review never approves a commit it did not see. Clear findings go back to a worker;
     /// a vague finding, or one with several valid fixes, becomes a question and
     /// pauses the task until the user picks.
     pub async fn review_round(
         &self,
         pr_id: &str,
+        reviewed_sha: &str,
         findings: Vec<ReviewFinding>,
     ) -> Result<ReviewOutcome, IntegratorError> {
         let pull = self.open_pull(pr_id).await?;
         let task = self.task_of(&pull).await?;
         let (ask, clear): (Vec<&ReviewFinding>, Vec<&ReviewFinding>) =
             findings.iter().partition(|f| f.needs_user());
+        let status = if !ask.is_empty() {
+            "BLOCKED_USER"
+        } else if !clear.is_empty() {
+            "CHANGES_REQUESTED"
+        } else {
+            "APPROVED"
+        };
+        let open = findings.len() as u32;
+        // The head check and the verdict are one write: a push cannot land between.
+        let recorded = self
+            .repo
+            .update::<PullRequestRecord>(pr_id, |p| {
+                if p.head_sha == reviewed_sha {
+                    p.review_rounds += 1;
+                    p.open_review_issues = Some(open);
+                    p.review_status = status.to_string();
+                }
+            })
+            .await
+            .map_err(storage)?;
+        if recorded.is_none_or(|p| p.head_sha != reviewed_sha) {
+            return Err(IntegratorError::HeadMoved);
+        }
 
         let mut question_ids = Vec::new();
         for finding in &ask {
@@ -400,24 +426,11 @@ impl<D: FoundryDb> Integrator<D> {
             .await?;
         }
 
-        let status = if !ask.is_empty() {
+        if !ask.is_empty() {
             self.set_task(&pull.task, TaskStatus::Blocked).await?;
-            "BLOCKED_USER"
         } else if !clear.is_empty() {
             self.set_task(&pull.task, TaskStatus::Pending).await?;
-            "CHANGES_REQUESTED"
-        } else {
-            "APPROVED"
-        };
-        let open = findings.len() as u32;
-        self.repo
-            .update::<PullRequestRecord>(pr_id, |p| {
-                p.review_rounds += 1;
-                p.open_review_issues = Some(open);
-                p.review_status = status.to_string();
-            })
-            .await
-            .map_err(storage)?;
+        }
         if let Some(id) = &pull.task {
             self.repo
                 .update::<TaskRecord>(id, |t| t.review_rounds += 1)

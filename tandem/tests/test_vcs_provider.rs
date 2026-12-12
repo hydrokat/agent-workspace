@@ -313,3 +313,16 @@ fn the_new_json_fields_are_additive() {
     assert_eq!(value["status"], "failed");
     assert_eq!(value["failure"], "code_defect");
 }
+
+#[test]
+fn a_pull_request_from_a_fork_carries_no_head_branch() {
+    let rows = r#"[
+        {"number":1,"title":"t","state":"OPEN","url":"https://github.com/o/r/pull/1","createdAt":"2026-12-01T00:00:00Z","headRefName":"foundry/sprint-s-001","isCrossRepository":true},
+        {"number":2,"title":"t","state":"OPEN","url":"https://github.com/o/r/pull/2","createdAt":"2026-12-01T00:00:00Z","headRefName":"foundry/sprint-s-001","isCrossRepository":false}
+    ]"#;
+
+    let prs = tandem::prs::gh::parse_prs(rows, &[]).unwrap();
+
+    assert_eq!(prs[0].head_branch, None);
+    assert_eq!(prs[1].head_branch.as_deref(), Some("foundry/sprint-s-001"));
+}

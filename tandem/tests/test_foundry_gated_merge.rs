@@ -675,12 +675,37 @@ async fn questions(repo: &Db) -> Vec<QuestionRecord> {
 }
 
 #[tokio::test]
+async fn a_review_of_an_older_head_cannot_approve_the_new_one() {
+    let repo = seeded().await;
+    let integrator = integrator(&repo);
+    repo.update::<PullRequestRecord>(PR, |p| {
+        p.head_sha = OTHER_SHA.into();
+        p.review_status = "PENDING".into();
+        p.open_review_issues = None;
+    })
+    .await
+    .unwrap();
+    let before = pr(&repo).await;
+
+    let error = integrator
+        .review_round(PR, SHA, vec![finding("vague", true, &[])])
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, IntegratorError::HeadMoved), "{error:?}");
+    assert_eq!(pr(&repo).await, before);
+    assert!(questions(&repo).await.is_empty());
+    let evidence = integrator.merge_evidence(PR).await.unwrap();
+    assert!(evidence.unmet().contains(&MergeGate::Review));
+}
+
+#[tokio::test]
 async fn a_clean_review_approves_and_a_clear_finding_goes_back_to_a_worker() {
     let repo = seeded().await;
     let integrator = integrator(&repo);
 
     let outcome = integrator
-        .review_round(PR, vec![finding("f1", false, &["rename it"])])
+        .review_round(PR, SHA, vec![finding("f1", false, &["rename it"])])
         .await
         .unwrap();
     assert_eq!(
@@ -703,7 +728,7 @@ async fn a_clean_review_approves_and_a_clear_finding_goes_back_to_a_worker() {
     assert_eq!(messages[0].payload["findings"][0]["id"], "f1");
     assert!(questions(&repo).await.is_empty());
 
-    let outcome = integrator.review_round(PR, vec![]).await.unwrap();
+    let outcome = integrator.review_round(PR, SHA, vec![]).await.unwrap();
     assert_eq!(outcome, ReviewOutcome::Approved);
     let after = pr(&repo).await;
     assert_eq!(
@@ -720,6 +745,7 @@ async fn a_vague_or_multi_path_finding_asks_the_user_with_numbered_choices() {
     let outcome = integrator
         .review_round(
             PR,
+            SHA,
             vec![
                 finding("vague", true, &[]),
                 finding("fork", false, &["add a cache", "drop the loop"]),
@@ -765,7 +791,7 @@ async fn auto_merge_refused_on_unresolved_ambiguity() {
     let repo = seeded().await;
     let integrator = integrator(&repo);
     integrator
-        .review_round(PR, vec![finding("vague", true, &[])])
+        .review_round(PR, SHA, vec![finding("vague", true, &[])])
         .await
         .unwrap();
     repo.update::<PullRequestRecord>(PR, |p| p.open_review_issues = Some(0))

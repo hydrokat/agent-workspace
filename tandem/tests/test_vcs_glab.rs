@@ -417,3 +417,35 @@ fn branch_names_that_look_like_flags_never_reach_glab() {
         assert!(calls.lock().unwrap().is_empty());
     }
 }
+
+#[test]
+fn a_merge_request_from_a_fork_carries_no_head_branch() {
+    let (_tmp, ws) = gitlab_workspace();
+    let mut fork = mr(1, "opened");
+    fork["source_project_id"] = json!(99);
+    fork["target_project_id"] = json!(5);
+    let mut own = mr(2, "opened");
+    own["source_project_id"] = json!(5);
+    own["target_project_id"] = json!(5);
+    let body = json!([fork, own]);
+    let runner: CliRunner = Arc::new(move |_, args| {
+        out(if args[0] == "mr" {
+            body.clone()
+        } else {
+            json!([])
+        })
+    });
+
+    let prs = list(&ws, StateFilter::Open, runner).prs;
+
+    assert_eq!(prs.len(), 2);
+    let branch_of = |n: u64| {
+        prs.iter()
+            .find(|p| p.number == n)
+            .unwrap()
+            .head_branch
+            .clone()
+    };
+    assert_eq!(branch_of(1), None);
+    assert!(branch_of(2).is_some());
+}

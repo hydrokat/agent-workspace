@@ -14,7 +14,7 @@ pub type GhRunner = CliRunner;
 
 pub const GH_TIMEOUT: Duration = super::runner::CLI_TIMEOUT;
 pub const PR_LIMIT: &str = "50";
-const JSON_FIELDS: &str = "number,title,author,state,isDraft,url,createdAt,closedAt,mergedAt,statusCheckRollup,headRefOid,headRefName";
+const JSON_FIELDS: &str = "number,title,author,state,isDraft,url,createdAt,closedAt,mergedAt,statusCheckRollup,headRefOid,headRefName,isCrossRepository";
 
 pub fn default_runner() -> GhRunner {
     command_runner(PathBuf::from("gh"), GH_TIMEOUT, MAX_OUTPUT_BYTES)
@@ -86,6 +86,8 @@ struct GhPr {
     head_ref_oid: Option<String>,
     #[serde(default)]
     head_ref_name: Option<String>,
+    #[serde(default)]
+    is_cross_repository: bool,
     #[serde(default)]
     status_check_rollup: Option<Vec<serde_json::Value>>,
 }
@@ -193,7 +195,10 @@ pub fn parse_prs(stdout: &str, allowed_hosts: &[String]) -> Result<Vec<PrItem>, 
             PrItem {
                 provider: VcsProvider::GitHub,
                 head_sha: pr.head_ref_oid.filter(|sha| is_commit_sha(sha)),
-                head_branch: pr.head_ref_name.filter(|b| is_safe_branch(b)),
+                // A fork chooses its own branch names, so they never match a task.
+                head_branch: pr
+                    .head_ref_name
+                    .filter(|b| !pr.is_cross_repository && is_safe_branch(b)),
                 number: pr.number,
                 title: pr.title,
                 author: pr.author.and_then(|a| a.login).unwrap_or_default(),

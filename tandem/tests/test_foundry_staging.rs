@@ -13,7 +13,8 @@ use tandem::factory::foundry_db::repo::Repo;
 use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
 use tandem::factory::model::FactorySettings;
 use tandem::factory::staging::{
-    MAX_TIMEOUT_SECS, StagingConfig, StagingStatus, StagingTarget, StagingVerifier, validate_config,
+    MAX_TIMEOUT_SECS, StagingConfig, StagingError, StagingStatus, StagingTarget, StagingVerifier,
+    validate_config,
 };
 
 const PR: &str = "pr-github-7-aaaaaaaa";
@@ -134,6 +135,35 @@ async fn a_passing_smoke_test_is_recorded_for_the_pr_the_sprint_and_the_run() {
     assert_eq!(runs[0].runner_type, RunnerType::LocalWorktree);
     let audits: Vec<AuditRecord> = fx.repo.list().await.unwrap();
     assert!(audits.iter().any(|a| a.action == "staging.verified"));
+}
+
+#[tokio::test]
+async fn a_verdict_for_a_replaced_head_is_not_applied_to_the_new_one() {
+    let fx = fixture().await;
+    let started = fx.root.join("started");
+    let cmd = script(
+        &fx.root,
+        "smoke",
+        &format!("touch '{}'\nsleep 1\nexit 0", started.display()),
+    );
+    let cfg = config(vec![cmd], Some("https://staging.example.test"), 30);
+    let target = target();
+    let push = async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        fx.repo
+            .update::<PullRequestRecord>(PR, |p| p.head_sha = "f".repeat(40))
+            .await
+            .unwrap();
+    };
+
+    let (result, ()) = tokio::join!(fx.verifier.verify(Some(&cfg), &target), push);
+
+    assert!(matches!(result, Err(StagingError::HeadMoved)), "{result:?}");
+    assert_eq!(pr(&fx.repo).await.staging_status, "PENDING");
+    let sprint: SprintRecord = fx.repo.get(SPRINT).await.unwrap().unwrap();
+    assert_eq!(sprint.staging_url, None);
 }
 
 #[tokio::test]

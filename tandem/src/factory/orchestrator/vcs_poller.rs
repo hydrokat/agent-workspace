@@ -154,6 +154,24 @@ fn is_tracked(pr: &PrItem, branches: &HashSet<String>) -> bool {
         .is_some_and(|b| branches.contains(b) || is_foundry_branch(b))
 }
 
+/// Copies what the host says onto a stored record. The review and staging
+/// verdicts belong to their writers; a new head commit voids them.
+fn refresh(stored: &mut PullRequestRecord, seen: &PullRequestRecord) {
+    if stored.head_sha != seen.head_sha {
+        stored.review_status = PENDING.to_string();
+        stored.staging_status = PENDING.to_string();
+        stored.open_review_issues = None;
+    }
+    stored.task = seen.task.clone().or_else(|| stored.task.take());
+    stored.provider = seen.provider;
+    stored.pr_number = seen.pr_number;
+    stored.url.clone_from(&seen.url);
+    stored.head_branch.clone_from(&seen.head_branch);
+    stored.head_sha.clone_from(&seen.head_sha);
+    stored.ci_status.clone_from(&seen.ci_status);
+    stored.state = seen.state;
+}
+
 fn snapshot(
     repo: &RepoRef,
     runners: &Runners,
@@ -352,18 +370,15 @@ impl<D: FoundryDb> VcsPoller<D> {
             {
                 None => self.repo.put(incoming).await.map_err(storage)?,
                 Some(existing) => {
-                    let mut merged = incoming;
-                    merged.task = merged.task.or_else(|| existing.task.clone());
-                    if existing.head_sha == merged.head_sha {
-                        merged.review_status = existing.review_status.clone();
-                        merged.staging_status = existing.staging_status.clone();
-                        merged.review_rounds = existing.review_rounds;
-                        merged.open_review_issues = existing.open_review_issues;
-                    } else {
-                        merged.review_rounds = existing.review_rounds;
-                    }
-                    if merged != existing {
-                        self.repo.put(merged).await.map_err(storage)?;
+                    let mut next = existing.clone();
+                    refresh(&mut next, &incoming);
+                    if next != existing {
+                        // Applied to the stored record, so a verdict written since
+                        // the read above survives.
+                        self.repo
+                            .update::<PullRequestRecord>(&id, |p| refresh(p, &incoming))
+                            .await
+                            .map_err(storage)?;
                     }
                 }
             }

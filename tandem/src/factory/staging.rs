@@ -70,6 +70,8 @@ pub enum StagingError {
     Invalid(&'static str),
     #[error("{0} was not found")]
     NotFound(String),
+    #[error("the head commit changed while staging was being verified")]
+    HeadMoved,
     #[error("storage: {0}")]
     Storage(String),
 }
@@ -182,13 +184,26 @@ impl<D: FoundryDb> StagingVerifier<D> {
         Ok(path)
     }
 
-    async fn set_gate(&self, pr_id: &str, status: StagingStatus) -> Result<(), StagingError> {
-        self.repo
+    /// Stores the verdict only while the request is still at the commit it was
+    /// reached for.
+    async fn set_gate(
+        &self,
+        pr_id: &str,
+        head_sha: &str,
+        status: StagingStatus,
+    ) -> Result<(), StagingError> {
+        let stored = self
+            .repo
             .update::<PullRequestRecord>(pr_id, |p| {
-                p.staging_status = status.gate_label().to_string()
+                if p.head_sha == head_sha {
+                    p.staging_status = status.gate_label().to_string();
+                }
             })
             .await
             .map_err(storage)?;
+        if stored.is_none_or(|p| p.head_sha != head_sha) {
+            return Err(StagingError::HeadMoved);
+        }
         Ok(())
     }
 
@@ -212,7 +227,7 @@ impl<D: FoundryDb> StagingVerifier<D> {
         };
 
         let Some(config) = config else {
-            self.set_gate(&pull.id, StagingStatus::NotConfigured)
+            self.set_gate(&pull.id, &pull.head_sha, StagingStatus::NotConfigured)
                 .await?;
             self.repo
                 .audit(
@@ -282,13 +297,13 @@ impl<D: FoundryDb> StagingVerifier<D> {
             })
             .await
             .map_err(storage)?;
+        self.set_gate(&pull.id, &pull.head_sha, status).await?;
         if let (StagingStatus::Ok, Some(id), Some(url)) = (status, &sprint, &config.staging_url) {
             self.repo
                 .update::<SprintRecord>(id, |s| s.staging_url = Some(url.clone()))
                 .await
                 .map_err(storage)?;
         }
-        self.set_gate(&pull.id, status).await?;
         self.repo
             .audit(
                 system,
