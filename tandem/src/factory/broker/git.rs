@@ -80,11 +80,44 @@ fn is_protected_branch_ref(branch: &str) -> bool {
     matches!(trimmed, "main" | "master" | "trunk")
 }
 
+/// `foundry/sprint-<x>` and `foundry/hotfix-<x>`, the only branches Foundry may delete.
+pub fn is_foundry_branch(branch: &str) -> bool {
+    let Some(rest) = branch.strip_prefix("foundry/") else {
+        return false;
+    };
+    let name = rest
+        .strip_prefix("sprint-")
+        .or_else(|| rest.strip_prefix("hotfix-"));
+    name.is_some_and(|name| {
+        !name.is_empty()
+            && name.len() <= 100
+            && !name.starts_with('-')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    })
+}
+
 fn validate_push_args(args: &[&str]) -> Result<(), GitError> {
+    if args.len() == 4 && args[..3] == ["origin", "--delete", "--"] {
+        return if is_foundry_branch(args[3]) {
+            Ok(())
+        } else {
+            Err(GitError::Refused {
+                subcommand: "push".to_string(),
+                reason: format!(
+                    "only foundry/sprint-* and foundry/hotfix-* may be deleted, not '{}'",
+                    args[3]
+                ),
+            })
+        };
+    }
     if args.len() != 3 || args[0] != "-u" || args[1] != "origin" {
         return Err(GitError::Refused {
             subcommand: "push".to_string(),
-            reason: "push only permits `-u origin <branch>`".to_string(),
+            reason:
+                "push only permits `-u origin <branch>` and `origin --delete -- <foundry branch>`"
+                    .to_string(),
         });
     }
     let branch = args[2];

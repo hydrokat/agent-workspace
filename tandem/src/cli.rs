@@ -167,6 +167,9 @@ pub enum Command {
 
     #[command(about = "list pull requests for the workspace repositories")]
     Prs(PrsArgs),
+
+    #[command(hide = true, about = "Foundry worker actions (used by agents)")]
+    Foundry(crate::factory::orchestrator::act::FoundryArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -465,6 +468,13 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Factory(args)) => {
             let code = crate::commands::factory_cmd(args, &workspace, &config);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Some(Command::Foundry(args)) => {
+            let crate::factory::orchestrator::act::FoundryAction::Act(act) = &args.action;
+            let code = crate::factory::orchestrator::act::run(act, |name| std::env::var(name).ok());
             if code != 0 {
                 std::process::exit(code);
             }
