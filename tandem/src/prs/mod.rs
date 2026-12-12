@@ -7,13 +7,17 @@
 
 pub mod gh;
 pub mod model;
+pub mod remote;
 pub mod repos;
+pub mod runner;
 
-pub use gh::{GhRun, GhRunner, RunError, command_runner, default_runner};
+pub use gh::{GhRun, GhRunner, default_runner};
 pub use model::{
-    ChecksSummary, EMPTY_MESSAGE, PrItem, PrListResult, PrState, RepoPrs, RepoStatus, StateFilter,
+    ChecksSummary, CiFailureKind, CiRunItem, CiStatus, EMPTY_MESSAGE, PrItem, PrListResult,
+    PrState, RepoPrs, RepoStatus, StateFilter, VcsProvider,
 };
 pub use repos::RepoRef;
+pub use runner::{CliRun, CliRunner, RunError, command_runner};
 
 use crate::sanitize::clean;
 
@@ -39,7 +43,10 @@ fn fetch_state(
 }
 
 fn fetch_repo(repo: &RepoRef, filter: StateFilter, runner: &GhRunner) -> RepoPrs {
-    let hosts: Vec<String> = gh::origin_host(&repo.path).into_iter().collect();
+    let hosts: Vec<String> = remote::origin(&repo.path)
+        .map(|r| r.host)
+        .into_iter()
+        .collect();
     let states: &[&str] = match filter {
         StateFilter::Open => &["open"],
         StateFilter::Closed => &["closed", "merged"],

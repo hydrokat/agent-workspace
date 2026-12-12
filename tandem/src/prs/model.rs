@@ -22,6 +22,48 @@ impl StateFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VcsProvider {
+    #[default]
+    #[serde(rename = "github")]
+    GitHub,
+    #[serde(rename = "gitlab")]
+    GitLab,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiStatus {
+    Pending,
+    Running,
+    Passed,
+    Failed,
+    Canceled,
+    Manual,
+}
+
+/// Why a CI run failed, which decides whether an agent or a person acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiFailureKind {
+    CodeDefect,
+    RunnerInfra,
+    AuthOrQuota,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiRunItem {
+    pub provider: VcsProvider,
+    pub external_run_id: String,
+    pub branch: String,
+    pub head_sha: Option<String>,
+    pub status: CiStatus,
+    pub conclusion: Option<String>,
+    pub failure: Option<CiFailureKind>,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrState {
@@ -50,6 +92,10 @@ pub struct PrItem {
     pub closed_at: Option<String>,
     pub merged_at: Option<String>,
     pub checks: ChecksSummary,
+    #[serde(default)]
+    pub provider: VcsProvider,
+    #[serde(default)]
+    pub head_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
