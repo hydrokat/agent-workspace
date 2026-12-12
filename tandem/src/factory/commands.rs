@@ -1593,7 +1593,7 @@ fn lookup_tmux_pane_option(workspace: &Path, pane_id: &str, option: &str) -> Opt
     if val.is_empty() { None } else { Some(val) }
 }
 
-fn lookup_tmux_pane_role(workspace: &Path, pane_id: &str) -> Option<String> {
+pub(crate) fn lookup_tmux_pane_role(workspace: &Path, pane_id: &str) -> Option<String> {
     lookup_tmux_pane_option(workspace, pane_id, "@tandem_role")
 }
 

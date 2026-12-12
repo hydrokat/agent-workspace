@@ -798,3 +798,15 @@ async fn a_dwarf_is_dismissed_and_woken_by_name_or_slot() {
     let replies = desk.executor.execute(Action::Wake("nobody".into())).await;
     assert!(failed(&replies), "{replies:?}");
 }
+
+#[tokio::test]
+async fn an_agents_tmux_pane_is_refused_even_with_its_variables_cleared() {
+    let desk = desk(&[("TMUX_PANE", "%7")]);
+    let executor = desk.executor.with_pane_role(Arc::new(|pane| {
+        (pane == "%7").then(|| "implementer".to_string())
+    }));
+
+    let replies = executor.execute(Action::Idea("x".into())).await;
+    assert!(failed(&replies), "{}", said(&replies));
+    assert!(actions_of(&desk.repo).await.is_empty());
+}

@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::factory::approval::AGENT_ENV_VARS;
+use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
+use crate::factory::commands::lookup_tmux_pane_role;
 use crate::factory::foundry_db::bootstrap::factory_root;
 use crate::factory::foundry_db::models::*;
 use crate::factory::foundry_db::repo::Repo;
@@ -68,6 +69,8 @@ pub enum Reply {
 }
 
 pub type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// The agent role of a tmux pane, if it has one.
+pub type PaneRoles = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type MergeRunners = Arc<dyn Fn(ItemProvider) -> CliRunner + Send + Sync>;
 
 fn user() -> Actor {
@@ -130,6 +133,7 @@ pub struct Executor<D: FoundryDb> {
     orchestrator: Arc<Orchestrator<D>>,
     runner: Arc<WorkerRunner<D>>,
     env: Env,
+    pane_role: PaneRoles,
     merge_runners: MergeRunners,
 }
 
@@ -144,7 +148,9 @@ impl<D: FoundryDb> Executor<D> {
             None,
             RunnerConfig::default(),
         ));
+        let tmux_at = workspace.clone();
         Self {
+            pane_role: Arc::new(move |pane| lookup_tmux_pane_role(&tmux_at, pane)),
             repo,
             workspace,
             orchestrator,
@@ -159,25 +165,27 @@ impl<D: FoundryDb> Executor<D> {
         self
     }
 
+    pub fn with_pane_role(mut self, pane_role: PaneRoles) -> Self {
+        self.pane_role = pane_role;
+        self
+    }
+
     pub fn with_merge_runner(mut self, merge_runners: MergeRunners) -> Self {
         self.merge_runners = merge_runners;
         self
     }
 
-    fn agent_marked(&self) -> bool {
-        AGENT_ENV_VARS
-            .iter()
-            .any(|name| (self.env)(name).is_some_and(|v| !v.trim().is_empty()))
-    }
-
+    /// The same gate the other user-only actions use: no agent marker in the
+    /// environment, and not the tmux pane of an agent.
     fn agent_refusal(&self) -> Option<String> {
-        self.agent_marked().then(|| {
-            format!(
-                "This terminal is marked as an agent's ({}), so nothing was changed. \
-                 Run tandem foundry from your own terminal.",
-                AGENT_ENV_VARS.join(", ")
-            )
-        })
+        let env = |name: &str| (self.env)(name);
+        let pane_role = |pane: &str| (self.pane_role)(pane);
+        require_user(&Caller::tui(&env, &pane_role)).err()?;
+        Some(format!(
+            "This is an agent's terminal ({} or an agent's tmux pane), so nothing was changed. \
+             Run tandem foundry from your own terminal.",
+            AGENT_ENV_VARS.join(", ")
+        ))
     }
 
     /// The end of the log of the worker in `slot`. Reading changes nothing, so
