@@ -1,0 +1,19 @@
+# Watching the mountain stars from the parapet.
+
+id = "stargazing-balcony"
+name = "Stargazing"
+room = "quarters"
+icon = "🌠"
+weight = 6
+min_repeat = 1
+max_repeat = 2
+participants = 1
+
+[[steps]]
+duration_ticks = 64
+frames = ["🧔🌠", "🧔🌙"]
+prop = "✨"
+bubble = "The Anvil constellation is bright."
+
+[steps.mood_variants]
+upbeat = "A good night to be a dwarf."

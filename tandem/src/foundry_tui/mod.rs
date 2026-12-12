@@ -2,6 +2,7 @@
 //! it. The screen follows `LIVE SELECT` events; it never polls the database.
 
 pub mod actions;
+pub mod activities;
 pub mod app;
 pub mod chat_pane;
 pub mod force_merge_modal;
@@ -22,9 +23,10 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::actions::{Executor, Reply};
+use self::activities::Library;
 use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
 use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
-use crate::factory::foundry_db::bootstrap::ensure_factory_layout;
+use crate::factory::foundry_db::bootstrap::{ensure_factory_layout, factory_root};
 use crate::factory::foundry_db::ipc::IpcServer;
 use crate::factory::foundry_db::live::{EventReceiver, LiveBridge};
 use crate::factory::foundry_db::models::*;
@@ -35,6 +37,8 @@ use crate::factory::orchestrator::vcs_poller::VcsPoller;
 use crate::prs::{Runners, glab};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+const ACTIVITIES_CHECK: Duration = Duration::from_secs(2);
+const ACTIVITIES_DIR: &str = "idle-activities";
 const INPUT_WAIT: Duration = Duration::from_millis(50);
 const RELEASE_TRIES: usize = 500;
 
@@ -159,6 +163,9 @@ impl Runtime {
             PersonaOverrides::default()
         });
         seed_roster(&repo, &overrides).await?;
+        if let Err(error) = activities::seed(&factory_dir.join(ACTIVITIES_DIR)) {
+            notices.push(format!("The starter activities were not written: {error}"));
+        }
         let bridge = LiveBridge::start(db.clone()).await?;
         let ipc = IpcServer::start(workspace, repo.clone(), sync.clone()).await?;
         Ok(Self {
@@ -208,6 +215,31 @@ impl Runtime {
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
         }));
+    }
+
+    /// The idle activities now, then again each time a script file changes. Files
+    /// are read away from the render loop; the watch ends with the receiver.
+    pub fn watch_activities(&mut self, every: Duration) -> mpsc::Receiver<Library> {
+        let dir = factory_root(&self.workspace).join(ACTIVITIES_DIR);
+        let (sender, receiver) = mpsc::channel(1);
+        tokio::task::spawn_blocking(move || {
+            let mut seen = None;
+            while !sender.is_closed() {
+                let now = Library::signature(&dir);
+                if seen.as_ref() != Some(&now) {
+                    if sender.blocking_send(Library::load(&dir)).is_err() {
+                        break;
+                    }
+                    seen = Some(now);
+                }
+                let mut waited = Duration::ZERO;
+                while waited < every && !sender.is_closed() {
+                    std::thread::sleep(INPUT_WAIT.min(every));
+                    waited += INPUT_WAIT.min(every);
+                }
+            }
+        });
+        receiver
     }
 
     pub async fn shutdown(self) {

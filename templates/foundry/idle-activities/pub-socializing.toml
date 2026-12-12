@@ -1,0 +1,53 @@
+# Two idle dwarves compare notes at the Copper Tankard. Steps alternate between
+# them: odd steps are the first dwarf, even steps the second.
+# 
+# These tokens are replaced with plain text, and nothing else is:
+#   {dwarf_name} {other_dwarf} {dwarf_role} {tech_role}
+#   {last_task} {retry_count} {prs_merged} {mood}
+
+id = "pub-socializing"
+name = "Sharing how the work is going"
+room = "pub"
+icon = "🍺"
+weight = 20
+min_repeat = 1
+max_repeat = 2
+participants = 2
+
+[[steps]]
+duration_ticks = 48
+frames = ["🧔🍺", "🧔🍻"]
+prop = "🍺"
+bubble = "Last job was {last_task}: {retry_count} retries."
+
+[[steps]]
+duration_ticks = 48
+frames = ["🧔🍺", "🧔🍻"]
+prop = "🍺"
+bubble = "Mine was {last_task}. {prs_merged} merged so far."
+
+[[steps]]
+duration_ticks = 56
+frames = ["🧔🍻"]
+prop = "🍻"
+bubble = "Feeling {mood}, {other_dwarf}."
+
+[steps.mood_variants]
+proud = "Proud of those tests, {other_dwarf}!"
+upbeat = "Feeling upbeat. Good halls, good ale."
+weary = "Worn out, {other_dwarf}. {retry_count} retries does that."
+determined = "That one fought back. I will get it next time."
+relieved = "Relieved, {other_dwarf}. I was stuck waiting."
+
+[[steps]]
+duration_ticks = 56
+frames = ["🧔🍻"]
+prop = "🍻"
+bubble = "Feeling {mood} myself."
+
+[steps.mood_variants]
+proud = "I am proud of what we shipped."
+upbeat = "Hopeful about the next sprint."
+weary = "My beard aches. Another round?"
+determined = "Tomorrow the anvil yields."
+relieved = "Glad that is behind us."

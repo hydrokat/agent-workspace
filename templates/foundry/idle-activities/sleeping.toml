@@ -1,0 +1,20 @@
+# Curled up in a stone bunk. Weary dwarves snore louder.
+
+id = "sleeping"
+name = "Sleeping"
+room = "quarters"
+icon = "💤"
+weight = 14
+min_repeat = 2
+max_repeat = 4
+participants = 1
+
+[[steps]]
+duration_ticks = 60
+frames = ["🧔💤", "🧔😴"]
+prop = "💤"
+bubble = "zzz..."
+
+[steps.mood_variants]
+weary = "ZZZzzz..."
+proud = "zz... merged... zz"

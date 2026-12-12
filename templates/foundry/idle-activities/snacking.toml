@@ -1,0 +1,25 @@
+# A skewer over the coals and a heel of hardtack cheese.
+
+id = "snacking"
+name = "Snacking"
+room = "quarters"
+icon = "🍢"
+weight = 9
+min_repeat = 1
+max_repeat = 2
+participants = 1
+
+[[steps]]
+duration_ticks = 36
+frames = ["🧔🍢", "🧔😋"]
+prop = "🔥"
+bubble = "Roasting a skewer."
+
+[[steps]]
+duration_ticks = 30
+frames = ["🧔🧀"]
+prop = "🧀"
+bubble = "Hardtack cheese. Perfect."
+
+[steps.mood_variants]
+relieved = "Food at last."
