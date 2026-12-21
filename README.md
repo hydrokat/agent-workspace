@@ -347,13 +347,25 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 ./run.sh --fetch-runtime  # pre-fetch and verify binary runtime non-interactively
 ```
 
-### The Foundry dashboard (experimental)
+### The Foundry (experimental)
 
-`tandem foundry` opens a live dashboard of the workspace's specs, questions, pull
-and merge requests and token use, with each agent slot drawn as a dwarf in a
-fortress. It does not start agents yet. See [docs/foundry.md](docs/foundry.md).
+The Foundry is the coming software factory that takes an idea to production: it
+will check the idea, plan it, build it in pull requests, review and fix them, wait
+for CI, let you merge each one, then check staging and clean up. It replaces
+Factory Mode.
 
-### Factory Mode (experimental)
+Today it is a live dashboard: `./run.sh foundry` opens it, with the workspace's
+specs, questions, pull and merge requests and token use, and each agent slot drawn
+as a dwarf in a fortress. It does not start agents yet. Planning from an idea, the
+delivery loop and `./run.sh --foundry` come in later releases. See
+[docs/foundry.md](docs/foundry.md).
+
+### Factory Mode (deprecated)
+
+> **Deprecated.** The Foundry (`./run.sh foundry`) replaces Factory Mode. Factory
+> Mode keeps working, and it will be removed only after the Foundry takes an idea to
+> a merged pull request, and only in a major version. The reference below stays for
+> current users.
 
 Factory Mode is an opt-in operating mode that takes a feature or fix **from idea to pull request, with a human at the right gate**. An Orchestrator works with you to scope the idea, check feasibility, and draft a plan before any code is written. Once you approve the plan and open the required gates, tandem runs the delivery stages in an isolated git worktree and hands back a GitHub pull request with test and review evidence.
 

@@ -142,7 +142,7 @@ describe('Factory Mode documentation', () => {
 
   it('documents --factory in root README run.sh options and Factory Mode section', () => {
     assert.ok(readme.includes('--factory'), '--factory documented in README');
-    assert.ok(readme.includes('Factory Mode (experimental)'), 'Factory Mode section in README');
+    assert.ok(readme.includes('### Factory Mode (deprecated)'), 'Factory Mode section in README');
     assert.ok(readme.includes('tandem factory'), 'tandem factory documented in README');
   });
 
@@ -152,6 +152,50 @@ describe('Factory Mode documentation', () => {
     assert.ok(tandemReadme.includes('.agent-workspace/factory/'), 'factory storage layout documented');
     assert.ok(tandemReadme.includes('tandem-session-factory.json'), 'factory session file documented');
     assert.ok(tandemReadme.includes('Alt+f'), 'Factory tab shortcut documented');
+  });
+});
+
+describe('Factory Mode deprecation and the Foundry docs', () => {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const tandemReadme = readFileSync(join(ROOT, 'tandem', 'README.md'), 'utf8');
+  const foundryDoc = readFileSync(join(ROOT, 'docs', 'foundry.md'), 'utf8');
+  const changelog = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8');
+  const section = (text, heading) => text.split(heading)[1].split(/\n#{2,3} /)[0];
+  const flat = (text) => text.replace(/\n>\s?/g, ' ').replace(/\s+/g, ' ');
+
+  it('opens the README Factory Mode section with the deprecation, successor and removal condition', () => {
+    const body = flat(section(readme, '### Factory Mode (deprecated)'));
+    assert.match(body, /deprecated/i);
+    assert.match(body, /\.\/run\.sh foundry/);
+    assert.match(body, /removed only after the Foundry takes an idea to a merged pull request, and only in a major version/);
+    assert.match(body, /keeps working/);
+  });
+
+  it('marks the tandem README Factory Mode section deprecated and names the Foundry', () => {
+    assert.ok(tandemReadme.includes('## Factory Mode (deprecated, `./run.sh --factory`)'));
+    assert.match(tandemReadme, /\.\/run\.sh foundry/);
+  });
+
+  it('runs the Foundry with ./run.sh foundry, never a bare tandem foundry command', () => {
+    for (const [name, text] of [['README.md', readme], ['docs/foundry.md', foundryDoc], ['tandem/README.md', tandemReadme]]) {
+      assert.ok(!/(^|\s|`)tandem foundry\b/m.test(text), `${name} still says tandem foundry`);
+    }
+    assert.match(foundryDoc, /^\.\/run\.sh foundry\s/m);
+    assert.match(section(readme, '### The Foundry'), /\.\/run\.sh foundry/);
+  });
+
+  it('describes the Foundry as the coming idea-to-production factory without dates', () => {
+    for (const text of [section(readme, '### The Foundry'), foundryDoc].map(flat)) {
+      assert.match(text, /idea to production/i);
+      assert.match(text, /does not start agents yet/);
+      assert.ok(!/\b20\d\d\b|\bQ[1-4]\b/.test(text), 'no dates promised');
+    }
+  });
+
+  it('records the deprecation under Unreleased as a Minor change', () => {
+    const unreleased = changelog.split('## [Unreleased]')[1].split('\n## [')[0];
+    assert.match(unreleased, /### Deprecated/);
+    assert.match(unreleased, /Factory Mode[^\n]*\(Version impact: Minor\)/);
   });
 });
 

@@ -1,20 +1,26 @@
-# The Foundry dashboard
+# The Foundry
 
-`tandem foundry` opens a terminal dashboard for the workspace in the current
-folder: a chat on the left, and on the right an ASCII and emoji fortress where
-each agent slot is a dwarf.
+The Foundry is the coming software factory that takes an idea to production: it
+will check an idea, plan it, build it in pull requests, review and fix them, wait
+for CI, let you merge each one, then check staging and clean up. It replaces
+Factory Mode, which is deprecated and keeps working until then.
+
+Today the Foundry is a terminal dashboard for the workspace in the current folder:
+a chat on the left, and on the right an ASCII and emoji fortress where each agent
+slot is a dwarf.
 
 ```bash
-tandem foundry                    # open the dashboard
-tandem foundry --reduced-motion   # no flicker, no walking
+./run.sh foundry                    # open the dashboard
+./run.sh foundry --reduced-motion   # no flicker, no walking
 ```
 
 It needs a real terminal on macOS or Linux. `TANDEM_REDUCED_MOTION=1` also turns
 motion off.
 
-> The dashboard shows and controls what the Foundry has stored. It does not yet
-> start agents: `/plan` records that a spec is ready, and `/build` approves a
-> sprint, but no planner or worker is launched from this screen.
+> The dashboard shows and controls what the Foundry has stored. It does not start
+> agents yet: `/plan` records that a spec is ready, and `/build` approves a
+> sprint, but no planner or worker is launched from this screen. Planning from an
+> idea, the delivery loop and `./run.sh --foundry` come in later releases.
 
 ## The screen
 

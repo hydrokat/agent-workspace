@@ -41,6 +41,7 @@
   ".agent-workspace/tandem/src/factory/commands.rs",
   ".agent-workspace/tandem/src/factory/data_policy.rs",
   ".agent-workspace/tandem/src/factory/dates.rs",
+  ".agent-workspace/tandem/src/factory/deprecation.rs",
   ".agent-workspace/tandem/src/factory/events.rs",
   ".agent-workspace/tandem/src/factory/evidence.rs",
   ".agent-workspace/tandem/src/factory/executor.rs",

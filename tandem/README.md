@@ -190,7 +190,9 @@ Each run writes diagnostics to `tandem/.bacon-locations` (`[exports.locations] a
 
 Agents and tandem share `.agent-workspace/coordination/` (override with `TANDEM_COORD_DIR`): `sessions/`, `claims/`, `queries/`. The schema and state machines are in `templates/skills/agent-coordination/references/protocol.md`. Questions an agent asks appear in the **Queries** tab; your answer is written to the query file and the agent picks it up at its next checkpoint. Nothing is typed into a pane.
 
-## Factory Mode (`./run.sh --factory`)
+## Factory Mode (deprecated, `./run.sh --factory`)
+
+Factory Mode is deprecated: the Foundry (`./run.sh foundry`) replaces it. It keeps working until the Foundry takes an idea to a merged pull request, and it is removed only in a major version after that.
 
 Start Factory Mode with `./run.sh --factory` (or `tandem --factory`). Normal and Factory Mode sessions cannot share one workspace at the same time:
 
