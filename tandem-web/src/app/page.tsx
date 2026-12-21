@@ -12,6 +12,7 @@ import { TaskProgressPanel } from "@/components/views/task-progress-panel";
 import { QueriesInboxList } from "@/components/queries/queries-inbox-list";
 import { FilesPanel } from "@/components/files/files-panel";
 import { AgentsView } from "@/components/factory/agents-view";
+import { FactoryDeprecationBanner } from "@/components/factory/deprecation-banner";
 import { FactorySectionTabs, type FactorySection } from "@/components/factory/factory-section-tabs";
 import { IdeasBoard } from "@/components/factory/ideas-board";
 import { IdeaDetailView } from "@/components/factory/idea-detail";
@@ -653,6 +654,7 @@ export default function DashboardPage() {
             />
           ) : (
             <div className="flex w-full min-w-0 flex-col gap-4">
+              <FactoryDeprecationBanner />
               <FactorySectionTabs
                 section={factorySection}
                 agentsActive={factorySummary.agents_active ?? 0}
