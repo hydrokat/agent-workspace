@@ -1,9 +1,11 @@
 ---
 name: factory-implementer
-description: "Factory Mode develop stage playbook. Reads prompt.md and slices.json, implements changes inside slice paths without weakening create-tests files, follows spec-implement test-first and comment rules, never commits, writes result.json, then stops."
+description: "Deprecated (Factory Mode): Factory Mode develop stage playbook. Reads prompt.md and slices.json, implements changes inside slice paths without weakening create-tests files, follows spec-implement test-first and comment rules, never commits, writes result.json, then stops."
 ---
 
 # Factory Implementer
+
+> Deprecated: the Foundry (`./run.sh foundry`) replaces Factory Mode. Factory sessions keep following this skill until Factory Mode is removed.
 
 ## Mandate
 

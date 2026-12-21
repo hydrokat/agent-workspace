@@ -252,6 +252,34 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(agentsMd.includes('factory-orchestrator'));
   });
 
+  it('marks the Factory skills and the --factory path deprecated without changing their rules', () => {
+    const factorySkills = [
+      'factory-orchestrator', 'factory-planner', 'factory-implementer',
+      'factory-reviewer', 'factory-test-engineer', 'factory-demo-maker',
+    ];
+    for (const name of factorySkills) {
+      const text = skill(name);
+      const front = text.split('\n---\n')[0];
+      assert.match(front, /\ndescription: "Deprecated \(Factory Mode\): /, name);
+      const body = text.split('\n---\n').slice(1).join('\n---\n');
+      assert.match(body, /Deprecated: the Foundry \(`\.\/run\.sh foundry`\) replaces Factory Mode/, name);
+      assert.match(body, /Factory sessions keep following this skill/, name);
+      const yaml = readFile(dir, `.agents/skills/${name}/agents/openai.yaml`);
+      assert.match(yaml, /short_description: "Deprecated \(Factory Mode\): /, name);
+    }
+    assert.ok(skill('factory-orchestrator').split('---')[1].includes('TANDEM_ROLE=orchestrator'));
+
+    const idea = skill('idea');
+    assert.match(idea, /- `--factory`: \(deprecated\)/);
+
+    const agentsMd = readFile(dir, 'AGENTS.md');
+    const section = agentsMd.split('### 10. Factory Mode')[1].split('\n## ')[0];
+    assert.ok(section.includes(
+      'When `TANDEM_ROLE` is `orchestrator`, load the `factory-orchestrator` skill before answering and follow its hard rules. Non-orchestrator sessions must not load `factory-orchestrator`.'
+    ));
+    assert.match(section, /Factory Mode is deprecated: the Foundry \(`\.\/run\.sh foundry`\) replaces it/);
+  });
+
   it('installs the 6 marketing and design skills with openai.yaml and assets', () => {
     for (const [name, asset] of [
       ['ui-ux-pro-max', 'assets/design-system-brief.md'],

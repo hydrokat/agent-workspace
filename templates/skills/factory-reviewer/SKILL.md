@@ -1,9 +1,11 @@
 ---
 name: factory-reviewer
-description: "Factory Mode review-stage playbook. Reads prompt.md, reviews the run branch diff against the base commit read-only using the code-review checklist, writes findings.json and result.json, then stops."
+description: "Deprecated (Factory Mode): Factory Mode review-stage playbook. Reads prompt.md, reviews the run branch diff against the base commit read-only using the code-review checklist, writes findings.json and result.json, then stops."
 ---
 
 # Factory Reviewer
+
+> Deprecated: the Foundry (`./run.sh foundry`) replaces Factory Mode. Factory sessions keep following this skill until Factory Mode is removed.
 
 ## Read-Only Mandate
 

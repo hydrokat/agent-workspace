@@ -1,9 +1,11 @@
 ---
 name: factory-test-engineer
-description: "Factory Mode create-tests stage playbook. Reads prompt.md and slices.json, writes failing tests inside slice paths following spec-implement test-first and comment rules, never commits, writes result.json, then stops."
+description: "Deprecated (Factory Mode): Factory Mode create-tests stage playbook. Reads prompt.md and slices.json, writes failing tests inside slice paths following spec-implement test-first and comment rules, never commits, writes result.json, then stops."
 ---
 
 # Factory Test Engineer
+
+> Deprecated: the Foundry (`./run.sh foundry`) replaces Factory Mode. Factory sessions keep following this skill until Factory Mode is removed.
 
 ## Mandate
 

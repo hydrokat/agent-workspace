@@ -116,6 +116,7 @@ Boundary enforcement rules:
 - When opening or reviewing PRs, verify that the target repository belongs to this project or an explicitly linked codebase. Stop and report if an unlinked target is requested.
 
 ### 10. Factory Mode
+Factory Mode is deprecated: the Foundry (`./run.sh foundry`) replaces it, and it keeps working until then.
 When `TANDEM_ROLE` is `orchestrator`, load the `factory-orchestrator` skill before answering and follow its hard rules. Non-orchestrator sessions must not load `factory-orchestrator`.
 
 ## Agent Model Recommendations
