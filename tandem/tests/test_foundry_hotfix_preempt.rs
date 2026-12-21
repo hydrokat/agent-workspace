@@ -5,16 +5,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tandem::factory::broker::git::{AllowedGitSubcommand, GitError};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::Orchestrator;
-use tandem::factory::orchestrator::preempt::{
+use tandem::foundry::git::worktrees::{GitRunner, WorktreeManager};
+use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::orchestrator::preempt::{
     ORCHESTRATOR_SLOT, PreemptConfig, Preemptor, WorkerControl,
 };
-use tandem::factory::orchestrator::state_machine::{MAX_PREEMPT_DEPTH, OrchestratorError};
-use tandem::factory::orchestrator::worktrees::{GitRunner, WorktreeManager};
+use tandem::foundry::orchestrator::state_machine::{MAX_PREEMPT_DEPTH, OrchestratorError};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 #[derive(Clone, Default)]
 struct RecordingGit {

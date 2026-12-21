@@ -6,7 +6,7 @@ pub mod conversations;
 pub mod coordination;
 pub mod factory;
 #[cfg(unix)]
-pub mod foundry_tui;
+pub mod foundry;
 pub mod gridbar;
 pub mod net_interfaces;
 pub mod notice;

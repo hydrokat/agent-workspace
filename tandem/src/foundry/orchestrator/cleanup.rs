@@ -14,12 +14,12 @@ use serde_json::json;
 use super::preempt::resume_hotfix;
 use super::scheduler::task_slug;
 use super::state_machine::{OrchestratorError, TransitionCommand};
-use super::worktrees::{GitRunner, valid_ident};
 use super::{Orchestrator, TransitionRequest};
 use crate::factory::broker::git::{AllowedGitSubcommand, GitError, is_foundry_branch};
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+use crate::foundry::git::worktrees::{GitRunner, valid_ident};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 pub const ARTIFACT_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_REPORTED_LINES: usize = 20;

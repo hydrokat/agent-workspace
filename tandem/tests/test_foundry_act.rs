@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tandem::cli::{Command, parse_from};
-use tandem::factory::foundry_db::ipc::IpcServer;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::act::{
+use tandem::foundry::orchestrator::act::{
     ActArgs, FoundryAction, SOCKET_VAR, TOKEN_VAR, build_request, run, send,
 };
+use tandem::foundry::store::ipc::IpcServer;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 fn act(argv: &[&str]) -> ActArgs {
     let mut full = vec!["tandem", "foundry", "act"];

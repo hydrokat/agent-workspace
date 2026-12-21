@@ -12,15 +12,6 @@ use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::time::sleep;
 
-use super::contract::BEHAVIORAL_CONTRACT;
-use super::preempt::WorkerControl;
-use super::state_machine::OrchestratorError;
-#[cfg(unix)]
-use crate::factory::foundry_db::ipc::IpcServer;
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::sync::MarkdownSync;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
 use crate::factory::redact::{RedactContext, redact};
 use crate::factory::sdk::claude_sdk::ClaudeSdkSession;
 use crate::factory::sdk::host::append_transcript;
@@ -28,6 +19,15 @@ use crate::factory::sdk::session::NO_WORKTREE_EDITS;
 use crate::factory::sdk::{
     AgentEvent, AgentSession, PermissionPolicy, PermissionReply, SdkError, SessionConfig,
 };
+use crate::foundry::orchestrator::contract::BEHAVIORAL_CONTRACT;
+use crate::foundry::orchestrator::preempt::WorkerControl;
+use crate::foundry::orchestrator::state_machine::OrchestratorError;
+#[cfg(unix)]
+use crate::foundry::store::ipc::IpcServer;
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::sync::MarkdownSync;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 pub const JOB_TIMEOUT: Duration = Duration::from_secs(3600);
 pub const LOG_CAP_BYTES: u64 = 8 * 1024 * 1024;
@@ -504,7 +504,7 @@ impl<D: FoundryDb> WorkerRunner<D> {
             .factory_dir
             .join("logs")
             .join(format!("{run_id}.jsonl"));
-        crate::factory::foundry_db::private_dir(&self.factory_dir.join("logs")).map_err(storage)?;
+        crate::foundry::store::private_dir(&self.factory_dir.join("logs")).map_err(storage)?;
         self.repo
             .put(WorkerRunRecord {
                 id: run_id.clone(),

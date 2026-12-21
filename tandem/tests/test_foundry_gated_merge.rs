@@ -2,13 +2,13 @@ use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::orchestrator::integrator::{
+use tandem::foundry::orchestrator::integrator::{
     CiDecision, Integrator, IntegratorConfig, IntegratorError, JOB_CAP, ReviewFinding,
     ReviewOutcome, Work, check_job_duration, prunable_artifacts, validate_reboot_cmd,
 };
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
 use tandem::prs::gated_merge::{
     ForceMergeAck, MergeError, MergeGate, MergeGateEvidence, MergeTarget, StagingGate,
     execute_auto_merge, execute_force_merge,
@@ -1001,12 +1001,12 @@ async fn other_failures_ask_the_user_instead_of_guessing() {
 fn reboot_runner(
     code: i32,
 ) -> (
-    tandem::factory::orchestrator::integrator::RebootRunner,
+    tandem::foundry::orchestrator::integrator::RebootRunner,
     Calls,
 ) {
     let calls: Calls = Arc::default();
     let log = calls.clone();
-    let runner: tandem::factory::orchestrator::integrator::RebootRunner = Arc::new(move |argv| {
+    let runner: tandem::foundry::orchestrator::integrator::RebootRunner = Arc::new(move |argv| {
         log.lock().unwrap().push(argv.to_vec());
         Ok(CliRun {
             code,
@@ -1019,7 +1019,7 @@ fn reboot_runner(
 
 fn with_reboot(
     repo: &Db,
-    runner: tandem::factory::orchestrator::integrator::RebootRunner,
+    runner: tandem::foundry::orchestrator::integrator::RebootRunner,
 ) -> Integrator<FakeFoundryDb> {
     let config = IntegratorConfig::new(Some(vec![
         "/usr/local/bin/reboot-runner".into(),
@@ -1080,7 +1080,7 @@ async fn runner_reboot_audited() {
 #[tokio::test]
 async fn a_reboot_that_cannot_run_asks_the_user_to_reboot_by_hand() {
     let repo = seeded().await;
-    let failing: tandem::factory::orchestrator::integrator::RebootRunner =
+    let failing: tandem::foundry::orchestrator::integrator::RebootRunner =
         Arc::new(|_| Err(RunError::NotFound));
     let failed = run(CiStatus::Failed, Some(CiFailureKind::RunnerInfra), SHA);
     let got = with_reboot(&repo, failing)
@@ -1151,7 +1151,7 @@ async fn runner_job_over_1h_rejected_for_splitting() {
 
 #[test]
 fn artifacts_before_the_current_success_or_a_week_old_are_pruned() {
-    use tandem::factory::orchestrator::integrator::CiArtifact;
+    use tandem::foundry::orchestrator::integrator::CiArtifact;
     let day = 86_400.0;
     let now = 100.0 * day;
     let success_at = now - 2.0 * day;

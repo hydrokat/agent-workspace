@@ -1,7 +1,7 @@
 //! The Foundry lifecycle as a pure function. Everything that touches the database,
 //! the clock or the file system lives in the loop that calls it.
 
-use crate::factory::foundry_db::models::{ActorKind, FactoryStatus};
+use crate::foundry::store::models::{ActorKind, FactoryStatus};
 
 pub type FoundryPhase = FactoryStatus;
 

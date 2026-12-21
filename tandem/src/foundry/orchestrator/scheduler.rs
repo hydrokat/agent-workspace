@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use serde_json::json;
 
 use super::state_machine::OrchestratorError;
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+use crate::foundry::config::FactoryConfig;
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 /// Failed verifications after which a task is halted for the user.
 pub const MAX_RETRIES: u32 = 3;
@@ -122,22 +123,26 @@ pub struct Failure {
 
 pub struct TaskScheduler<D: FoundryDb> {
     repo: Repo<D>,
+    max_workers: usize,
 }
 
 impl<D: FoundryDb> TaskScheduler<D> {
-    pub fn new(repo: Repo<D>) -> Self {
-        Self { repo }
+    pub fn new(repo: Repo<D>, config: &FactoryConfig) -> Self {
+        Self {
+            repo,
+            max_workers: config.max_workers as usize,
+        }
     }
 
-    /// Task ids of `sprint` that can start now, from the stored tasks and worker limit.
+    /// Task ids of `sprint` that can start now, from the stored tasks and the
+    /// configured worker limit.
     pub async fn ready(&self, sprint: &str) -> Result<Vec<String>, OrchestratorError> {
-        let state = self.repo.factory_state().await.map_err(storage)?;
         let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
         let pull_requests_waiting = tasks
             .iter()
             .any(|t| t.sprint.as_deref() == Some(sprint) && t.status == TaskStatus::Done);
         let limits = Limits {
-            max_workers: state.max_workers as usize,
+            max_workers: self.max_workers,
             reserve_integrator: pull_requests_waiting,
         };
         Ok(ready_tasks(&tasks, sprint, limits))

@@ -13,11 +13,11 @@ use serde_json::json;
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::TaskScheduler;
 use super::state_machine::OrchestratorError;
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::sync::MarkdownSync;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
 use crate::factory::redact::{RedactContext, redact};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::sync::MarkdownSync;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 pub const MAX_KB_FILES: usize = 500;
 pub const MAX_KB_FILE_BYTES: u64 = 2 * 1024 * 1024;

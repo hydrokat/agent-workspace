@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::json;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::{KB_CACHE_MAX_ENTRIES, KB_CACHE_TTL_SECS, Repo};
-use tandem::factory::foundry_db::{
+use tandem::factory::redact::RedactContext;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::{KB_CACHE_MAX_ENTRIES, KB_CACHE_TTL_SECS, Repo};
+use tandem::foundry::store::{
     ChangeAction, ChangeStream, FakeFoundryDb, FoundryDb, FoundryDbError, SCHEMA, SurrealKvDb,
     Table,
 };
-use tandem::factory::redact::RedactContext;
 
 struct TempDir(PathBuf);
 
@@ -36,7 +36,7 @@ fn task_doc(title: &str) -> serde_json::Value {
     })
 }
 
-async fn next(stream: &mut ChangeStream) -> tandem::factory::foundry_db::Change {
+async fn next(stream: &mut ChangeStream) -> tandem::foundry::store::Change {
     tokio::time::timeout(Duration::from_secs(10), stream.recv())
         .await
         .expect("no change within 10 s")

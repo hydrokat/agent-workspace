@@ -3,14 +3,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::migrate::{MIGRATION_MARKER_ID, import_legacy_factory};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
 use tandem::factory::ids::new_idea_id;
 use tandem::factory::machine::Command;
 use tandem::factory::model::{Actor as LegacyActor, ActorKind as LegacyKind};
 use tandem::factory::store::FactoryStore;
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::migrate::{MIGRATION_MARKER_ID, import_legacy_factory};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
 
 struct Workspace(PathBuf);
 
@@ -82,8 +82,8 @@ fn repo() -> Repo<FakeFoundryDb> {
 }
 
 async fn assert_nothing_imported(repo: &Repo<FakeFoundryDb>) {
-    for table in tandem::factory::foundry_db::Table::ALL {
-        let rows = tandem::factory::foundry_db::FoundryDb::list(repo.db().as_ref(), table)
+    for table in tandem::foundry::store::Table::ALL {
+        let rows = tandem::foundry::store::FoundryDb::list(repo.db().as_ref(), table)
             .await
             .unwrap();
         assert!(rows.is_empty(), "{}: {rows:?}", table.name());

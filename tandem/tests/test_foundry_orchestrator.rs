@@ -3,15 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, SurrealKvDb, bootstrap};
-use tandem::factory::orchestrator::contract::{BEHAVIORAL_CONTRACT, choose, yes_no};
-use tandem::factory::orchestrator::state_machine::{
+use tandem::foundry::orchestrator::contract::{BEHAVIORAL_CONTRACT, choose, yes_no};
+use tandem::foundry::orchestrator::state_machine::{
     Facts, FoundryPhase, MAX_PREEMPT_DEPTH, OrchestratorError, TransitionCommand, transition,
 };
-use tandem::factory::orchestrator::{Orchestrator, TransitionRequest};
+use tandem::foundry::orchestrator::{Orchestrator, TransitionRequest};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, SurrealKvDb, bootstrap};
 
 use FactoryStatus::*;
 use TransitionCommand as C;

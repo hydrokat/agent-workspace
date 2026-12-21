@@ -7,6 +7,15 @@
 - **Factory Mode (Version impact: Minor)**: Factory Mode is deprecated in favour of the Foundry (`./run.sh foundry`). It keeps working, and it will be removed only after the Foundry takes an idea to a merged pull request, and only in a major version. People at a terminal see a one-line notice on `./run.sh --factory`, `tandem --factory` and `tandem factory …`, and in the TUI Factory tab and the tandem-web Factory section; agents, scripts and `--json` output see no change. `--help`, the shipped `factory-*` skills, the `idea` skill's `--factory` and the workspace template's Factory Mode rule say "deprecated".
 - **Docs**: the Foundry is run with `./run.sh foundry`, since `run.sh` puts no `tandem` command on the `PATH`.
 
+### Added
+
+- **Foundry settings in `.factory/config.toml` (Version impact: Minor)**: worker limit, token budget, review and CI-fix caps, forge, base branch, required-checks file and the staging check, written with commented defaults on first start (owner-only) and validated on every start: unknown keys, out-of-range values, symlinks and files over 64 KiB are refused with the key named. See [docs/foundry.md](docs/foundry.md#settings).
+
+### Changed
+
+- **Foundry dashboard budget (Version impact: Minor)**: the footer's ceiling is now `token_budget` in `.factory/config.toml` (500 000 by default), so a warning shows without setting anything. An existing `.factory/budget.toml` `token_limit` is copied into the new file once and then no longer read.
+- **Internal**: Foundry code moved from `tandem/src/factory/` and `tandem/src/foundry_tui/` into `tandem/src/foundry/`, so Factory Mode can later be removed by deleting `src/factory/`.
+
 ## [1.33.0] — 2026-12-12
 
 ### Added

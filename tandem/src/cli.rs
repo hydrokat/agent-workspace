@@ -169,7 +169,7 @@ pub enum Command {
     Prs(PrsArgs),
 
     #[command(about = "open the Foundry dashboard for this workspace")]
-    Foundry(crate::factory::orchestrator::act::FoundryArgs),
+    Foundry(crate::foundry::orchestrator::act::FoundryArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -473,9 +473,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
             }
         }
         Some(Command::Foundry(args)) => match &args.action {
-            Some(crate::factory::orchestrator::act::FoundryAction::Act(act)) => {
+            Some(crate::foundry::orchestrator::act::FoundryAction::Act(act)) => {
                 let code =
-                    crate::factory::orchestrator::act::run(act, |name| std::env::var(name).ok());
+                    crate::foundry::orchestrator::act::run(act, |name| std::env::var(name).ok());
                 if code != 0 {
                     std::process::exit(code);
                 }
@@ -495,7 +495,7 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
 #[cfg(unix)]
 fn open_foundry(workspace: &Path, reduced_motion: bool) -> Result<(), CliError> {
     let still = std::env::var("TANDEM_REDUCED_MOTION").is_ok_and(|v| v == "1");
-    crate::foundry_tui::run(workspace, reduced_motion || still)
+    crate::foundry::tui::run(workspace, reduced_motion || still)
         .map_err(|e| anyhow::anyhow!("{e}").into())
 }
 

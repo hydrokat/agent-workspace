@@ -1484,14 +1484,14 @@ pub fn check_surrealdb_crate_confined(src_dir: &Path) -> Vec<String> {
     ];
     for file in collect_rs_files(src_dir) {
         let rel = file.strip_prefix(src_dir).unwrap_or(&file);
-        if rel.to_string_lossy().replace('\\', "/") == "factory/foundry_db/surreal.rs" {
+        if rel.to_string_lossy().replace('\\', "/") == "foundry/store/surreal.rs" {
             continue;
         }
         let content = fs::read_to_string(&file).unwrap_or_default();
         for (line_no, line) in content.lines().enumerate() {
             if needles.iter().any(|needle| line.contains(needle)) {
                 violations.push(format!(
-                    "{}:{}: surrealdb used outside foundry_db/surreal.rs",
+                    "{}:{}: surrealdb used outside foundry/store/surreal.rs",
                     rel.display(),
                     line_no + 1
                 ));
@@ -1512,7 +1512,7 @@ fn surrealdb_is_confined_to_the_foundry_adapter() {
 #[test]
 fn surrealdb_import_outside_adapter_detected() {
     let tmp = std::env::temp_dir().join(format!("tos_guard_surreal_{}", uuid::Uuid::new_v4()));
-    let adapter = tmp.join("factory").join("foundry_db");
+    let adapter = tmp.join("foundry").join("store");
     fs::create_dir_all(&adapter).unwrap();
     fs::write(adapter.join("surreal.rs"), "use surrealdb::Surreal;\n").unwrap();
     fs::write(adapter.join("repo.rs"), "use surrealdb::Surreal;\n").unwrap();

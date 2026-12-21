@@ -9,13 +9,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::models::{
+use tandem::foundry::orchestrator::vcs_poller::VcsPoller;
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::models::{
     PrState, PullRequestRecord, RunnerType, TaskRecord, TaskStatus, VcsProvider as DbProvider,
     WorkerRunRecord,
 };
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::orchestrator::vcs_poller::VcsPoller;
+use tandem::foundry::store::repo::Repo;
 use tandem::prs::remote::Remote;
 use tandem::prs::{
     self, CiFailureKind, CiStatus, CliRun, CliRunner, Runners, StateFilter, VcsProvider, gh,

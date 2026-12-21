@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::MAX_RETRIES;
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 use crate::prs::gated_merge::{
     self, MergeError, MergeGateEvidence, MergeReceipt, MergeTarget, StagingGate,
 };

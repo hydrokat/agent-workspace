@@ -30,14 +30,15 @@ use self::activities::Library;
 use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
 use self::footer::BudgetConfig;
 use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
-use crate::factory::foundry_db::bootstrap::{ensure_factory_layout, factory_root};
-use crate::factory::foundry_db::ipc::IpcServer;
-use crate::factory::foundry_db::live::{EventReceiver, LiveBridge};
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::sync::MarkdownSync;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError, SurrealKvDb, Table};
-use crate::factory::orchestrator::vcs_poller::VcsPoller;
+use crate::foundry::config::{ConfigError, FactoryConfig, Seed};
+use crate::foundry::orchestrator::vcs_poller::VcsPoller;
+use crate::foundry::store::bootstrap::{ensure_factory_layout, factory_root};
+use crate::foundry::store::ipc::IpcServer;
+use crate::foundry::store::live::{EventReceiver, LiveBridge};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::sync::MarkdownSync;
+use crate::foundry::store::{FoundryDb, FoundryDbError, SurrealKvDb, Table};
 use crate::prs::{Runners, glab};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -54,6 +55,8 @@ pub enum FoundryTuiError {
     Db(#[from] FoundryDbError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
 }
 
 /// Reads everything the screen shows, for the first frame and after missed events.
@@ -149,6 +152,7 @@ pub struct Runtime {
     ipc: IpcServer,
     poller: Option<JoinHandle<()>>,
     notices: Vec<String>,
+    config: FactoryConfig,
 }
 
 impl Runtime {
@@ -156,7 +160,23 @@ impl Runtime {
         let factory_dir = ensure_factory_layout(workspace)?;
         let db = Arc::new(SurrealKvDb::open(&factory_dir).await?);
         let repo = Repo::new(db.clone());
-        repo.factory_state().await?;
+        let state = repo.factory_state().await?;
+        let seed = Seed {
+            token_budget: settings(&factory_dir, BUDGET_FILE, BudgetConfig::parse)
+                .ok()
+                .and_then(|budget| budget.token_limit),
+            ..Seed::from_state(&state)
+        };
+        let config = match FactoryConfig::load(&factory_dir, &seed) {
+            Ok(config) => config,
+            Err(error) => {
+                drop(repo);
+                if let Ok(owned) = Arc::try_unwrap(db) {
+                    owned.close().await;
+                }
+                return Err(error.into());
+            }
+        };
         let sync = Arc::new(MarkdownSync::new(repo.clone(), workspace));
         let mut notices = Vec::new();
         match sync.sync_all().await {
@@ -188,7 +208,13 @@ impl Runtime {
             ipc,
             poller: None,
             notices,
+            config,
         })
+    }
+
+    /// The settings read from `.factory/config.toml` at start.
+    pub fn config(&self) -> &FactoryConfig {
+        &self.config
     }
 
     pub fn executor(&self) -> Executor<SurrealKvDb> {
@@ -253,14 +279,11 @@ impl Runtime {
         receiver
     }
 
-    /// The token limit the user set, if any.
-    pub fn budget(&mut self) -> BudgetConfig {
-        let dir = factory_root(&self.workspace);
-        settings(&dir, BUDGET_FILE, BudgetConfig::parse).unwrap_or_else(|error| {
-            self.notices
-                .push(format!("{BUDGET_FILE} was not used: {error}"));
-            BudgetConfig::default()
-        })
+    /// The token ceiling, `token_budget` in `.factory/config.toml`.
+    pub fn budget(&self) -> BudgetConfig {
+        BudgetConfig {
+            token_limit: Some(self.config.token_budget),
+        }
     }
 
     pub async fn shutdown(self) {

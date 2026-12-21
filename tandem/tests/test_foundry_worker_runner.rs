@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::contract::BEHAVIORAL_CONTRACT;
-use tandem::factory::orchestrator::preempt::WorkerControl;
-use tandem::factory::orchestrator::runner::{
-    RunnerConfig, RunnerError, SessionFactory, SlotAccess, WorkerRunner, WorkerSpec,
-};
 use tandem::factory::sdk::fake::{FakeLog, FakeSession};
 use tandem::factory::sdk::session::{NO_WORKTREE_EDITS, PermissionReply};
 use tandem::factory::sdk::{AgentEvent, AgentSession, PermissionPolicy, SdkError, SessionConfig};
+use tandem::foundry::orchestrator::contract::BEHAVIORAL_CONTRACT;
+use tandem::foundry::orchestrator::preempt::WorkerControl;
+use tandem::foundry::runner::session::{
+    RunnerConfig, RunnerError, SessionFactory, SlotAccess, WorkerRunner, WorkerSpec,
+};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 const TASK_ID: &str = "p-001-demo/t-001";
 const IMPL: &str = "# Implementation Plan: Demo\n\n## Tasks\n- [ ] t-001: [New Feature] First\n";

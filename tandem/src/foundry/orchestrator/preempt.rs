@@ -10,11 +10,11 @@ use serde_json::json;
 use tokio::time::{Instant, sleep};
 
 use super::state_machine::{OrchestratorError, TransitionCommand};
-use super::worktrees::{GitRunner, Worktree, WorktreeManager, valid_ref};
 use super::{Orchestrator, StateEffect, TransitionRequest};
-use crate::factory::foundry_db::models::*;
-use crate::factory::foundry_db::repo::Repo;
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+use crate::foundry::git::worktrees::{GitRunner, Worktree, WorktreeManager, valid_ref};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 /// Where workers send their checkpoint acknowledgements.
 pub const ORCHESTRATOR_SLOT: u32 = 0;

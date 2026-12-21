@@ -2,15 +2,16 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tandem::foundry::config::FactoryConfig;
 
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::kb_resolver::{
+use tandem::foundry::orchestrator::kb_resolver::{
     KbOutcome, KbQuestion, KbResolver, MAX_KB_FILE_BYTES, MAX_KB_FILES, Routed,
 };
-use tandem::factory::orchestrator::scheduler::TaskScheduler;
+use tandem::foundry::orchestrator::scheduler::TaskScheduler;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 const POLICY: &str = "# Logging\n\n- Logs must never contain access tokens or passwords.\n- Rotate log files at 8 MiB.\n";
 
@@ -455,7 +456,7 @@ async fn running(fx: &Fixture) -> TaskScheduler<FakeFoundryDb> {
         .await
         .unwrap();
     fx.repo.put(slot(1, "p-001-demo/t-001")).await.unwrap();
-    TaskScheduler::new(fx.repo.clone())
+    TaskScheduler::new(fx.repo.clone(), &FactoryConfig::default())
 }
 
 #[tokio::test]
@@ -544,7 +545,7 @@ async fn an_unanswered_question_blocks_only_that_task_and_records_what_was_check
 async fn a_question_for_a_task_that_is_not_running_is_refused() {
     let fx = Fixture::new();
     fx.write("knowledgebase/logging.md", POLICY);
-    let scheduler = TaskScheduler::new(fx.repo.clone());
+    let scheduler = TaskScheduler::new(fx.repo.clone(), &FactoryConfig::default());
 
     let result = fx
         .resolver

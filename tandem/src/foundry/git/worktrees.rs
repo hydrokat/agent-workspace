@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::state_machine::OrchestratorError;
 use crate::factory::broker::git::{AllowedGitSubcommand, GitError, run_git};
+use crate::foundry::orchestrator::state_machine::OrchestratorError;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_IDENT_LEN: usize = 32;

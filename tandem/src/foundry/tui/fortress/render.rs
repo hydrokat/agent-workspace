@@ -7,10 +7,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::map::{Map, RoomId};
 use super::sim::{Dwarf, SEAT_WIDTH, Sim, carried};
-use crate::factory::foundry_db::models::{AgentSlot, FactoryStatus, SlotStatus, VcsProvider};
-use crate::foundry_tui::app::Snapshot;
-use crate::foundry_tui::chat_pane::wrap;
-use crate::foundry_tui::personas::{DwarfPersona, badge_lines};
+use crate::foundry::store::models::{AgentSlot, FactoryStatus, SlotStatus, VcsProvider};
+use crate::foundry::tui::app::Snapshot;
+use crate::foundry::tui::chat_pane::wrap;
+use crate::foundry::tui::personas::{DwarfPersona, badge_lines};
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 

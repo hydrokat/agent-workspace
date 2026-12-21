@@ -8,14 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
 use tandem::factory::model::FactorySettings;
-use tandem::factory::staging::{
+use tandem::foundry::config::FactoryConfig;
+use tandem::foundry::orchestrator::staging::{
     MAX_TIMEOUT_SECS, StagingConfig, StagingError, StagingStatus, StagingTarget, StagingVerifier,
     validate_config,
 };
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 const PR: &str = "pr-github-7-aaaaaaaa";
 const SPRINT: &str = "s-001-demo";
@@ -105,6 +106,30 @@ async fn without_a_staging_config_nothing_runs_and_nothing_blocks() {
     assert_eq!(pr(&fx.repo).await.staging_status, "NOT_CONFIGURED");
     assert!(fx.repo.list::<WorkerRunRecord>().await.unwrap().is_empty());
     assert_eq!(FactorySettings::default().staging, None);
+}
+
+#[tokio::test]
+async fn the_verifier_reads_the_staging_table_of_the_factory_config() {
+    let fx = fixture().await;
+    let none = FactoryConfig::default();
+    let outcome = fx
+        .verifier
+        .verify_configured(&none, &target())
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, StagingStatus::NotConfigured);
+
+    let cmd = script(&fx.root, "smoke", "echo 'version: 2.0.0'\nexit 0");
+    let text = format!("[staging]\nprobe_argv = [{cmd:?}]\ntimeout_secs = 30\n");
+    let configured = FactoryConfig::parse(&text).unwrap();
+    let outcome = fx
+        .verifier
+        .verify_configured(&configured, &target())
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, StagingStatus::Ok);
+    assert_eq!(outcome.version.as_deref(), Some("2.0.0"));
+    assert_eq!(pr(&fx.repo).await.staging_status, "PASSED");
 }
 
 #[tokio::test]

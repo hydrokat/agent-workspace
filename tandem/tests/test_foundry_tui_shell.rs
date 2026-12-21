@@ -10,15 +10,15 @@ use clap::Parser;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use tandem::factory::foundry_db::live::{BUS_CAPACITY, FoundryEvent, LiveBridge};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::{FakeFoundryDb, Table};
-use tandem::foundry_tui::app::{
+use tandem::foundry::store::live::{BUS_CAPACITY, FoundryEvent, LiveBridge};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::{FakeFoundryDb, Table};
+use tandem::foundry::tui::app::{
     FRAME_FLOOR, Focus, FoundryApp, FrameClock, Link, Region, Snapshot,
 };
-use tandem::foundry_tui::layout::{FOOTER_ROWS, Tab, regions};
-use tandem::foundry_tui::{Runtime, load_snapshot};
+use tandem::foundry::tui::layout::{FOOTER_ROWS, Tab, regions};
+use tandem::foundry::tui::{Runtime, load_snapshot};
 
 struct TempDir(PathBuf);
 
@@ -339,7 +339,7 @@ fn a_burst_of_updates_stays_inside_the_frame_budget() {
 
 #[test]
 fn render_path_performs_zero_blocking_io() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/foundry_tui");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/foundry/tui");
     let mut pending = vec![dir.join("app.rs"), dir.join("layout.rs")];
     for extra in [
         "chat_pane.rs",

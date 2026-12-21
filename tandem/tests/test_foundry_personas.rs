@@ -5,13 +5,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::orchestrator::Orchestrator;
-use tandem::foundry_tui::Runtime;
-use tandem::foundry_tui::personas::{
+use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::tui::Runtime;
+use tandem::foundry::tui::personas::{
     DEFAULT_ROLES, DwarfMood, MAX_NAME_CHARS, PersonaOverrides, assign_persona, badge_lines,
     compute_mood,
 };

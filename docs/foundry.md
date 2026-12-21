@@ -82,15 +82,31 @@ and it is recorded in the audit log.
 
 ## Tokens and cost
 
-The footer adds up the tokens and cost of every recorded worker run. To get a
-warning at 80% of a ceiling, create `.factory/budget.toml`:
+The footer adds up the tokens and cost of every recorded worker run, and warns
+at 80% of `token_budget` in `.factory/config.toml` (500 000 by default; see
+[Settings](#settings)). `Sprint` counts the current sprint, `Session` what was
+used since the dashboard opened. The limit only warns; it stops nothing.
 
-```toml
-token_limit = 500000
-```
+## Settings
 
-`Sprint` counts the current sprint, `Session` what was used since the dashboard
-opened. The limit only warns; it stops nothing.
+`.factory/config.toml` is written with commented defaults the first time the
+Foundry starts, readable only by you. An older workspace keeps its values: the
+stored worker limit and a `.factory/budget.toml` `token_limit` are copied in once.
+After that the file is what counts.
+
+| Key | Default | Allowed |
+|---|---|---|
+| `max_workers` | 5 | 1 to 16 agents at once, the integrator included |
+| `token_budget` | 500000 | 1 to 1 000 000 000 tokens a sprint |
+| `review_cycle_cap` | 3 | 1 to 10 review rounds before a pull request waits for you |
+| `ci_fix_cap` | 3 | 1 to 10 tries at fixing CI before a pull request waits for you |
+| `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
+| `base_branch` | the repository's default | a plain branch name |
+| `checks_file` | every check the forge reports | a file in the repository listing required checks |
+| `[staging]` | none | `deploy_workflow` (a `.yml` file name), `health_url` (https, or http on localhost) or `probe_argv` (an argument list, never a shell line), `timeout_secs` (1 to 300, default 120) |
+
+An unknown key, a value out of range, a symlink or a file over 64 KiB stops the
+dashboard with an error naming the key. The file never holds a token or password.
 
 ## Your dwarves
 

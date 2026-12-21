@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::factory::broker::git::is_foundry_branch;
-use crate::factory::foundry_db::models::{
+use crate::foundry::store::models::{
     PrState, PullRequestRecord, RunnerType, TaskRecord, VcsProvider as DbProvider, WorkerRunRecord,
 };
-use crate::factory::foundry_db::repo::{Repo, sha256_hex};
-use crate::factory::foundry_db::{FoundryDb, FoundryDbError};
+use crate::foundry::store::repo::{Repo, sha256_hex};
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 use crate::prs::remote::{self, Remote};
 use crate::prs::repos::{self, RepoRef};
 use crate::prs::{

@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use tandem::factory::broker::git::{AllowedGitSubcommand, GitError, is_foundry_branch, run_git};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::Orchestrator;
-use tandem::factory::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
-use tandem::factory::orchestrator::state_machine::OrchestratorError;
-use tandem::factory::orchestrator::worktrees::{GitRunner, SystemGit};
+use tandem::foundry::git::worktrees::{GitRunner, SystemGit};
+use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
+use tandem::foundry::orchestrator::state_machine::OrchestratorError;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 const SPRINT: &str = "s-001-demo";
 const BRANCH: &str = "foundry/sprint-s-001-demo-p-001-t-001";

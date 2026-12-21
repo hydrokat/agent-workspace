@@ -8,10 +8,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 
-use crate::factory::foundry_db::models::{
-    QuestionKind, QuestionRecord, QuestionStatus, VcsProvider,
-};
 use crate::factory::redact::{RedactContext, redact};
+use crate::foundry::store::models::{QuestionKind, QuestionRecord, QuestionStatus, VcsProvider};
 use crate::sanitize::clean;
 use crate::ui::input::TextInput;
 

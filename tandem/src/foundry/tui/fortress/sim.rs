@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::map::{Map, Point, RoomId};
 use super::pathfind::find_path;
-use crate::factory::foundry_db::models::{AgentSlot, PrState, SlotStatus, VcsProvider};
-use crate::foundry_tui::activities::schema::ActivityRoom;
-use crate::foundry_tui::activities::{Library, Performance, Tokens, hydrate};
-use crate::foundry_tui::app::Snapshot;
-use crate::foundry_tui::personas::{DwarfMood, compute_mood};
+use crate::foundry::store::models::{AgentSlot, PrState, SlotStatus, VcsProvider};
+use crate::foundry::tui::activities::schema::ActivityRoom;
+use crate::foundry::tui::activities::{Library, Performance, Tokens, hydrate};
+use crate::foundry::tui::app::Snapshot;
+use crate::foundry::tui::personas::{DwarfMood, compute_mood};
 
 /// Tiles walked in one tick.
 const STRIDE: usize = 2;

@@ -2,10 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::{Repo, sha256_hex};
-use tandem::factory::foundry_db::sync::{
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::{Repo, sha256_hex};
+use tandem::foundry::store::sync::{
     MAX_MARKDOWN_BYTES, MarkdownSync, Section, SyncError, WriteBack,
 };
 

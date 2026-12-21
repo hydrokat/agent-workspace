@@ -9,14 +9,14 @@ use unicode_width::UnicodeWidthStr;
 
 use super::app::Snapshot;
 use super::fortress::render::plain_line;
-use crate::factory::foundry_db::models::*;
+use crate::foundry::store::models::*;
 
 /// Narrower than this, the strip and the footer are abbreviated.
 const WIDE: u16 = 80;
 const BAR: usize = 15;
 const NARROW_BAR: usize = 12;
 
-/// The user's ceiling, from `.factory/budget.toml`.
+/// The token ceiling: `token_budget` in `.factory/config.toml`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BudgetConfig {
@@ -76,7 +76,7 @@ fn quota_line(used: u64, budget: &BudgetConfig, width: u16) -> FooterLine {
     let wide = width >= WIDE;
     let Some(limit) = budget.token_limit.filter(|limit| *limit > 0) else {
         let hint = if wide {
-            " · no limit set (.factory/budget.toml)"
+            " · no limit set (.factory/config.toml)"
         } else {
             " · no limit set"
         };

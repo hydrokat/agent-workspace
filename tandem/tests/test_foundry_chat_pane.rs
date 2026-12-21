@@ -12,14 +12,14 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::json;
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::live::FoundryEvent;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::{Repo, sha256_hex};
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::foundry_tui::actions::{Action, Executor, Reply};
-use tandem::foundry_tui::app::{Focus, FoundryApp, Snapshot};
-use tandem::foundry_tui::chat_pane::{SlashCommand, parse_command};
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::live::FoundryEvent;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::{Repo, sha256_hex};
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::tui::actions::{Action, Executor, Reply};
+use tandem::foundry::tui::app::{Focus, FoundryApp, Snapshot};
+use tandem::foundry::tui::chat_pane::{SlashCommand, parse_command};
 use tandem::prs::gated_merge::{ForceMergeAck, MergeGate, MergeGateEvidence, StagingGate};
 use tandem::prs::{CiStatus, CliRun, CliRunner, VcsProvider as ItemProvider};
 
@@ -392,7 +392,7 @@ fn routine_progress_is_not_narrated_in_the_chat() {
     let mut app = app();
     let before = app.chat_lines().len();
     app.apply(FoundryEvent::ProgressUpdated {
-        table: tandem::factory::foundry_db::Table::Sprint,
+        table: tandem::foundry::store::Table::Sprint,
         id: "s-001".into(),
         status: "open".into(),
         progress_pct: 50.0,
@@ -552,7 +552,7 @@ fn write(root: &Path, rel: &str, text: &str) {
 fn desk(env: &'static [(&'static str, &'static str)]) -> Desk {
     let tmp = TempDir::new();
     let root = tmp.path().canonicalize().unwrap();
-    tandem::factory::foundry_db::bootstrap::ensure_factory_layout(&root).unwrap();
+    tandem::foundry::store::bootstrap::ensure_factory_layout(&root).unwrap();
     let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
     let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
     let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
@@ -861,7 +861,7 @@ async fn an_agents_tmux_pane_is_refused_even_with_its_variables_cleared() {
 async fn waking_a_dwarf_that_was_not_dismissed_says_so() {
     let desk = desk(&[]);
     let dwarf =
-        tandem::foundry_tui::personas::assign_persona(1, "backend developer", &Default::default());
+        tandem::foundry::tui::personas::assign_persona(1, "backend developer", &Default::default());
     desk.repo.put(dwarf.new_slot(1)).await.unwrap();
 
     let replies = desk.executor.execute(Action::Wake("@A1".into())).await;

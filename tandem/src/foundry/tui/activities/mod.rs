@@ -17,7 +17,7 @@ macro_rules! starter {
         (
             $name,
             include_str!(concat!(
-                "../../../../templates/foundry/idle-activities/",
+                "../../../../../templates/foundry/idle-activities/",
                 $name
             )),
         )

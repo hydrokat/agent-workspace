@@ -2,16 +2,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use tandem::foundry::config::FactoryConfig;
 
 use tandem::factory::broker::git::{AllowedGitSubcommand, GitError};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::scheduler::{
+use tandem::foundry::git::worktrees::{GitRunner, SystemGit, WorktreeManager};
+use tandem::foundry::orchestrator::scheduler::{
     Limits, MAX_RETRIES, TaskScheduler, paths_overlap, ready_tasks, task_slug,
 };
-use tandem::factory::orchestrator::state_machine::OrchestratorError;
-use tandem::factory::orchestrator::worktrees::{GitRunner, SystemGit, WorktreeManager};
+use tandem::foundry::orchestrator::state_machine::OrchestratorError;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 fn task(code: &str, status: TaskStatus, paths: &[&str], depends: &[&str]) -> TaskRecord {
     TaskRecord {
@@ -453,7 +454,10 @@ async fn running() -> (TaskScheduler<FakeFoundryDb>, Repo<FakeFoundryDb>) {
     repo.put(slot(1, Some("p-001-demo/t-001"), SlotStatus::Working))
         .await
         .unwrap();
-    (TaskScheduler::new(repo.clone()), repo)
+    (
+        TaskScheduler::new(repo.clone(), &FactoryConfig::default()),
+        repo,
+    )
 }
 
 async fn audits(repo: &Repo<FakeFoundryDb>, action: &str) -> Vec<AuditRecord> {
@@ -656,19 +660,32 @@ async fn an_agent_cannot_answer_a_question() {
 }
 
 #[tokio::test]
-async fn the_service_schedules_from_stored_state_and_reserves_the_integrator_slot() {
-    let (scheduler, repo) = running().await;
+async fn the_service_schedules_within_the_configured_limit_and_reserves_the_integrator_slot() {
+    let (_, repo) = running().await;
+    let mut state = repo.factory_state().await.unwrap();
+    state.max_workers = 1;
+    repo.put(state).await.unwrap();
+    let config = FactoryConfig {
+        max_workers: 2,
+        ..FactoryConfig::default()
+    };
+    let scheduler = TaskScheduler::new(repo.clone(), &config);
     assert_eq!(
         scheduler.ready("s-001-demo").await.unwrap(),
-        ["p-001-demo/t-002"]
+        ["p-001-demo/t-002"],
+        "the stored max_workers no longer limits the scheduler"
     );
 
-    let mut state = repo.factory_state().await.unwrap();
-    state.max_workers = 2;
-    repo.put(state).await.unwrap();
-    assert_eq!(
-        scheduler.ready("s-001-demo").await.unwrap(),
-        ["p-001-demo/t-002"]
+    let one = FactoryConfig {
+        max_workers: 1,
+        ..FactoryConfig::default()
+    };
+    assert!(
+        TaskScheduler::new(repo.clone(), &one)
+            .ready("s-001-demo")
+            .await
+            .unwrap()
+            .is_empty()
     );
 
     repo.put(task("t-003", TaskStatus::Done, &["src/c"], &[]))

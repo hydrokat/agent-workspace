@@ -20,9 +20,9 @@ use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
 use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
-use crate::factory::foundry_db::Table;
-use crate::factory::foundry_db::live::FoundryEvent;
-use crate::factory::foundry_db::models::*;
+use crate::foundry::store::Table;
+use crate::foundry::store::live::FoundryEvent;
+use crate::foundry::store::models::*;
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap, plain, seg};
 

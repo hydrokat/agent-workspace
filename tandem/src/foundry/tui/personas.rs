@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
-use crate::factory::foundry_db::models::{AgentSlot, SlotStatus};
+use crate::foundry::store::models::{AgentSlot, SlotStatus};
 use crate::sanitize::clean;
 
 pub const MAX_NAME_CHARS: usize = 32;

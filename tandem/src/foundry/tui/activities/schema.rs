@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use crate::foundry_tui::personas::DwarfMood;
+use crate::foundry::tui::personas::DwarfMood;
 
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 pub const MAX_SCRIPTS: usize = 128;

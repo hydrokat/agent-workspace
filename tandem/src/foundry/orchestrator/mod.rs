@@ -7,11 +7,10 @@ pub mod contract;
 pub mod integrator;
 pub mod kb_resolver;
 pub mod preempt;
-pub mod runner;
 pub mod scheduler;
+pub mod staging;
 pub mod state_machine;
 pub mod vcs_poller;
-pub mod worktrees;
 
 use std::sync::Arc;
 
@@ -20,10 +19,10 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use self::state_machine::{Facts, FoundryPhase, OrchestratorError, TransitionCommand, transition};
-use super::foundry_db::models::*;
-use super::foundry_db::repo::Repo;
-use super::foundry_db::sync::{MarkdownSync, SyncReport};
-use super::foundry_db::{FoundryDb, FoundryDbError};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::sync::{MarkdownSync, SyncReport};
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 const INBOX_CAPACITY: usize = 32;
 const STATE_SUBJECT: &str = "factory_state:main";

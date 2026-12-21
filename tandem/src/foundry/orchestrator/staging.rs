@@ -10,11 +10,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::argv::{has_control_chars, wraps_a_shell};
-use super::foundry_db::models::*;
-use super::foundry_db::repo::Repo;
-use super::foundry_db::{FoundryDb, FoundryDbError, guard_symlink, private_dir, private_file};
-use super::redact::{RedactContext, redact};
+use crate::factory::argv::{has_control_chars, wraps_a_shell};
+use crate::factory::redact::{RedactContext, redact};
+use crate::foundry::store::models::*;
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError, guard_symlink, private_dir, private_file};
 use crate::prs::runner::{MAX_OUTPUT_BYTES, RunError, command_runner};
 
 pub const MAX_TIMEOUT_SECS: u64 = 300;
@@ -84,7 +84,7 @@ fn is_local_host(host: &str) -> bool {
     host == "localhost" || host == "127.0.0.1"
 }
 
-fn valid_url(url: &str) -> bool {
+pub(crate) fn valid_url(url: &str) -> bool {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
@@ -205,6 +205,15 @@ impl<D: FoundryDb> StagingVerifier<D> {
             return Err(StagingError::HeadMoved);
         }
         Ok(())
+    }
+
+    /// Runs the smoke test from the `[staging]` table of `.factory/config.toml`.
+    pub async fn verify_configured(
+        &self,
+        config: &crate::foundry::config::FactoryConfig,
+        target: &StagingTarget,
+    ) -> Result<StagingOutcome, StagingError> {
+        self.verify(config.staging_config().as_ref(), target).await
     }
 
     /// Runs the smoke test, if one is configured, and stores the result on the pull

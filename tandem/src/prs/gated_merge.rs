@@ -15,9 +15,9 @@ use super::model::{CiStatus, VcsProvider};
 use super::remote::Remote;
 use super::runner::{CliRunner, RunError};
 use crate::factory::approval::AGENT_ENV_VARS;
-use crate::factory::foundry_db::FoundryDb;
-use crate::factory::foundry_db::models::{Actor, ActorKind};
-use crate::factory::foundry_db::repo::{Repo, sha256_hex};
+use crate::foundry::store::FoundryDb;
+use crate::foundry::store::models::{Actor, ActorKind};
+use crate::foundry::store::repo::{Repo, sha256_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

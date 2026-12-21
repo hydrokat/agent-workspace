@@ -9,14 +9,14 @@ use common::TempDir;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use tandem::factory::foundry_db::live::FoundryEvent;
-use tandem::factory::foundry_db::models::*;
-use tandem::foundry_tui::activities::{Library, seed};
-use tandem::foundry_tui::app::{FoundryApp, Region, Snapshot};
-use tandem::foundry_tui::fortress::map::{MIN_HEIGHT, MIN_WIDTH, Map, RoomId};
-use tandem::foundry_tui::fortress::pathfind::{MAX_NODES, find_path};
-use tandem::foundry_tui::fortress::sim::room_for;
-use tandem::foundry_tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
+use tandem::foundry::store::live::FoundryEvent;
+use tandem::foundry::store::models::*;
+use tandem::foundry::tui::activities::{Library, seed};
+use tandem::foundry::tui::app::{FoundryApp, Region, Snapshot};
+use tandem::foundry::tui::fortress::map::{MIN_HEIGHT, MIN_WIDTH, Map, RoomId};
+use tandem::foundry::tui::fortress::pathfind::{MAX_NODES, find_path};
+use tandem::foundry::tui::fortress::sim::room_for;
+use tandem::foundry::tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 
 fn slot(index: u32) -> AgentSlot {
     assign_persona(
@@ -372,8 +372,8 @@ fn idle_dwarves_talk_in_the_pub_and_dismissed_ones_keep_busy_in_quarters() {
 #[test]
 fn quarters_and_pub_simulation_uses_zero_tokens() {
     let mut pending = vec![
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/foundry_tui/fortress"),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/foundry_tui/activities"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/foundry/tui/fortress"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/foundry/tui/activities"),
     ];
     let mut checked = 0;
     while let Some(path) = pending.pop() {
