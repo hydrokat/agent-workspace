@@ -42,7 +42,7 @@ pub struct Cli {
     )]
     pub fresh: bool,
 
-    #[arg(long, help = "start in Factory Mode")]
+    #[arg(long, help = "start in Factory Mode (deprecated)")]
     pub factory: bool,
 
     #[command(subcommand)]
@@ -156,7 +156,7 @@ pub enum Command {
     #[command(about = "rename an agent to a custom label")]
     RenameAgent(RenameAgentArgs),
 
-    #[command(about = "Factory Mode commands (ideas, events, status, rebuild)")]
+    #[command(about = "Factory Mode commands (deprecated): ideas, events, status, rebuild")]
     Factory(crate::factory::commands::FactoryArgs),
 
     #[command(
@@ -586,6 +586,17 @@ pub fn launch(
     let factory = factory_flag || config.factory;
     let mut effective_config = config.clone();
     effective_config.factory = factory;
+    if factory {
+        use std::io::IsTerminal;
+        let env_fn = |k: &str| std::env::var(k).ok();
+        let pane_fn = |pane: &str| crate::factory::commands::lookup_tmux_pane_role(workspace, pane);
+        let show = crate::factory::deprecation::should_show(
+            &env_fn,
+            &pane_fn,
+            std::io::stderr().is_terminal(),
+        );
+        let _ = crate::factory::deprecation::write_notice(&mut std::io::stderr(), show);
+    }
 
     let inspect = crate::commands::inspect_layout(workspace, &effective_config);
     if inspect.exists() {

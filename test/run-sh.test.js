@@ -1344,6 +1344,21 @@ describe('run.sh --factory', () => {
     assert.match(r.out, /--factory\s+Start tandem in Factory Mode/);
   });
 
+  it('--help marks --factory deprecated and names the Foundry', async () => {
+    const env = setup();
+    const r = await run(env, ['--help']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /--factory\s+.*\(deprecated: the Foundry replaces it, \.\/run\.sh foundry\)/);
+  });
+
+  it('prints no deprecation notice when not at a terminal and keeps the exit code', async () => {
+    const env = setup();
+    const r = await run(env, ['--factory', '--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(!/deprecated/i.test(r.out), r.out);
+    assert.match(r.stdout, /TANDEM-BINARY-RAN args=--factory\n/);
+  });
+
   it('--factory --check reports status only and launches nothing', async () => {
     const env = setup();
     const r = await run(env, ['--factory', '--check']);

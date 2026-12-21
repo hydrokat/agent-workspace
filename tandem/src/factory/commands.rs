@@ -1768,7 +1768,12 @@ pub fn run_with_io(
     use std::io::IsTerminal;
     let env_fn = |k: &str| std::env::var(k).ok();
     let pane_fn = |pane: &str| lookup_tmux_pane_role(workspace, pane);
-    let caller = if is_authenticated_web_gateway(config) {
+    let web = is_authenticated_web_gateway(config);
+    if !web && !json_flag(args) {
+        let show = super::deprecation::should_show(&env_fn, &pane_fn, io::stderr().is_terminal());
+        let _ = super::deprecation::write_notice(stderr, show);
+    }
+    let caller = if web {
         super::approval::Caller::web(&env_fn)
     } else {
         super::approval::Caller::cli(std::io::stdin().is_terminal(), &env_fn, &pane_fn)

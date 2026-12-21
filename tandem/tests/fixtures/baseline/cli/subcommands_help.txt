@@ -77,7 +77,7 @@ Options:
 
 
 === SUBCOMMAND: factory ===
-Factory Mode commands (ideas, events, status, rebuild)
+Factory Mode commands (deprecated): ideas, events, status, rebuild
 
 Usage: factory <COMMAND>
 

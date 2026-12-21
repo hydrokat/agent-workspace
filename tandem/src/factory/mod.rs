@@ -12,6 +12,7 @@ pub mod checks;
 pub mod commands;
 pub mod data_policy;
 pub mod dates;
+pub mod deprecation;
 pub mod events;
 pub mod evidence;
 pub mod executor;
