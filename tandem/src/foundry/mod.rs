@@ -9,4 +9,5 @@ pub mod git;
 pub mod orchestrator;
 pub mod runner;
 pub mod store;
+#[cfg(unix)]
 pub mod tui;

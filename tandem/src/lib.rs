@@ -5,7 +5,6 @@ pub mod config;
 pub mod conversations;
 pub mod coordination;
 pub mod factory;
-#[cfg(unix)]
 pub mod foundry;
 pub mod gridbar;
 pub mod net_interfaces;
