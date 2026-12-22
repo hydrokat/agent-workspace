@@ -17,10 +17,11 @@ slot is a dwarf.
 It needs a real terminal on macOS or Linux. `TANDEM_REDUCED_MOTION=1` also turns
 motion off.
 
-> The dashboard shows and controls what the Foundry has stored. It does not start
-> agents yet: `/plan` records that a spec is ready, and `/build` approves a
-> sprint, but no planner or worker is launched from this screen. Planning from an
-> idea, the delivery loop and `./run.sh --foundry` come in later releases.
+> The dashboard shows and controls what the Foundry has stored, and starts the
+> planner agent to assess your ideas (see [Ideas](#ideas)). It does not start
+> workers yet: `/plan` records that a spec is ready, and `/build` approves a
+> sprint, but no worker is launched from this screen. Writing the plan, the
+> delivery loop and `./run.sh --foundry` come in later releases.
 
 ## The screen
 
@@ -40,6 +41,8 @@ Narrower, they are two tabs: press `1` or `2`, or click the tab.
 
 | Command | Does |
 |---|---|
+| `/idea <text>` | records a new idea and queues it for assessment |
+| `/retry <I#n>` | assesses an idea again after a failed or unreadable run |
 | `/plan [spec]` | marks a spec ready for planning |
 | `/build [sprint]` | approves a sprint |
 | `/hotfix <what>` | interrupts the work for a fix |
@@ -48,8 +51,10 @@ Narrower, they are two tabs: press `1` or `2`, or click the tab.
 | `/wake <dwarf>` | calls a dwarf back from Quarters |
 | `/dismiss <dwarf>` | sends a dwarf to Quarters |
 
-Plain text answers the oldest open question, or records a new idea when there is
-none. A dwarf is named by its name, its first name or its slot (`@A1`).
+Plain text answers the oldest open question. With no question open and a
+feasibility card waiting, a number picks that option and other text is a note on
+the idea. Otherwise plain text records a new idea, as `/idea <text>` always does.
+A dwarf is named by its name, its first name or its slot (`@A1`).
 
 Only you can run these. In a terminal marked as an agent's (`TANDEM_ROLE`,
 `TANDEM_SESSION_ID` or `TANDEM_FACTORY_IDEA`), nothing is changed.
@@ -99,6 +104,35 @@ issue, CI is green on the head commit, and staging has passed or is not
 configured. `/force-merge` is the only way past those gates, it is yours alone,
 and it is recorded in the audit log.
 
+## Ideas
+
+An idea gets the next number, `I#1`, `I#2` and so on, and waits in a queue. The
+planner assesses one idea at a time with the `feasibility` skill and saves the
+report in `specs/feasibility/`. While it works, the chat shows
+`Assessing I#1 "…" (planner @P1)`. Then the idea's card appears:
+
+```text
+[FEASIBILITY] I#1 add dark mode to the web dashboard
+Verdict: Feasible — the theme already lives in one stylesheet · effort M
+Risks: Theme tokens are duplicated in 3 files
+  [1] CSS variables + toggle (recommended)
+  [2] Tailwind dark: classes only
+  [3] Reject the idea
+```
+
+The card is read only from the report's fixed parts: its `<!-- feasibility: … -->`
+line, the **Verdict** and **Effort** lines, the Approaches table and the Risks
+list. The recommended approach comes first. A report that is missing any of them,
+is a link, is larger than 256 KiB or was not written in `specs/feasibility/` is
+not read: an alert says why, and `/retry I#1` assesses the idea again. No choice
+is ever guessed.
+
+Press a number on an empty line to pick an option. Only you can pick: a pick from
+an agent's terminal is refused and recorded as `orchestrator.refused`. The last
+option rejects the idea. Any other option reserves the next phase id (one past
+every `p-###` folder in `specs/` and every id already reserved) and starts
+planning it. Every pick is recorded in the audit log with the option's text.
+
 ## Agent runs
 
 Each worker runs as one agent run in `tandem-agent`, a small Bun program in
@@ -108,7 +142,7 @@ this order: the copy installed by `./run.sh`, the program named by
 It needs `bun` and Claude Code (`claude`) on the `PATH`; when one is missing, the
 run is refused with a message saying to run `./run.sh`. For now every run signs
 in with `ANTHROPIC_API_KEY`, and a run that reports any other sign-in fails. The
-dashboard does not start workers yet.
+dashboard starts the planner for ideas, and does not start workers yet.
 
 What an agent gets:
 

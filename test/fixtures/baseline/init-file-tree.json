@@ -107,6 +107,7 @@
   ".agent-workspace/tandem/src/foundry/orchestrator/act.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/cleanup.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/contract.rs",
+  ".agent-workspace/tandem/src/foundry/orchestrator/intake.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/integrator.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/kb_resolver.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/mod.rs",

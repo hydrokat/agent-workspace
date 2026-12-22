@@ -656,6 +656,10 @@ pub struct IdeaRecord {
     pub status: IdeaStatus,
     pub feasibility_path: Option<String>,
     pub verdict: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub risks: Vec<String>,
     pub options: Vec<String>,
     pub chosen_option: Option<u32>,
     pub spec: Option<String>,
@@ -671,7 +675,9 @@ impl Record for IdeaRecord {
         scrub_text(&mut self.title, context);
         scrub_text(&mut self.text, context);
         self.options.iter_mut().for_each(|o| scrub_text(o, context));
+        self.risks.iter_mut().for_each(|r| scrub_text(r, context));
         scrub_option(&mut self.verdict, context);
+        scrub_option(&mut self.effort, context);
     }
 
     fn validate(&self) -> Result<(), FoundryDbError> {

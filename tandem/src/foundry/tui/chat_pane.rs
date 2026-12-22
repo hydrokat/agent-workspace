@@ -9,7 +9,10 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 
 use crate::factory::redact::{RedactContext, redact};
-use crate::foundry::store::models::{QuestionKind, QuestionRecord, QuestionStatus, VcsProvider};
+use crate::foundry::orchestrator::intake::label;
+use crate::foundry::store::models::{
+    IdeaRecord, IdeaStatus, QuestionKind, QuestionRecord, QuestionStatus, VcsProvider,
+};
 use crate::sanitize::clean;
 use crate::ui::input::TextInput;
 
@@ -17,7 +20,9 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 7] = [
+const HELP: [&str; 9] = [
+    "/idea <text>   add an idea",
+    "/retry <I#n>   assess an idea again",
     "/plan [spec]   review a plan",
     "/build [sprint]   approve it",
     "/hotfix <what>   interrupt for a fix",
@@ -29,6 +34,8 @@ const HELP: [&str; 7] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashCommand {
+    Idea(String),
+    Retry(String),
     Plan(Option<String>),
     Build(Option<String>),
     Hotfix(String),
@@ -74,6 +81,8 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
     let optional = || (!rest.is_empty()).then(|| rest.to_string());
     let required = |usage: &str| optional().ok_or_else(|| format!("Usage: {usage}"));
     match name {
+        "/idea" => required("/idea <text>").map(SlashCommand::Idea),
+        "/retry" => required("/retry <I#n>").map(SlashCommand::Retry),
         "/plan" => Ok(SlashCommand::Plan(optional())),
         "/build" => Ok(SlashCommand::Build(optional())),
         "/hotfix" => required("/hotfix <what is broken>").map(SlashCommand::Hotfix),
@@ -86,7 +95,7 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
         _ => Err(format!(
-            "Unknown command. Try /plan, /build, /hotfix, /force-merge, /inspect, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /plan, /build, /hotfix, /force-merge, /inspect, /wake or /dismiss (not {name})."
         )),
     }
 }
@@ -266,22 +275,80 @@ impl Chat {
         card
     }
 
+    /// The feasibility card a digit picks from when no question waits: the oldest.
+    pub fn waiting_idea<'a>(
+        &self,
+        ideas: &'a BTreeMap<String, IdeaRecord>,
+    ) -> Option<&'a IdeaRecord> {
+        ideas_in(ideas, IdeaStatus::Assessed).into_iter().next()
+    }
+
+    fn idea_card(&self, idea: &IdeaRecord) -> Vec<(String, Style)> {
+        let head = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        let mut card = vec![(
+            format!(
+                "[FEASIBILITY] {} {}",
+                label(&idea.id),
+                self.tidy(&idea.title)
+            ),
+            head,
+        )];
+        let mut verdict = format!(
+            "Verdict: {}",
+            self.tidy(idea.verdict.as_deref().unwrap_or("not given"))
+        );
+        if let Some(effort) = &idea.effort {
+            verdict.push_str(&format!(" · effort {}", self.tidy(effort)));
+        }
+        card.push((verdict, Style::default()));
+        if !idea.risks.is_empty() {
+            let risks: Vec<String> = idea.risks.iter().map(|r| self.tidy(r)).collect();
+            card.push((format!("Risks: {}", risks.join("; ")), Style::default()));
+        }
+        for (index, option) in idea.options.iter().take(9).enumerate() {
+            card.push((
+                format!("  [{}] {}", index + 1, self.tidy(option)),
+                Style::default(),
+            ));
+        }
+        card
+    }
+
     fn rows(
         &self,
         questions: &BTreeMap<String, QuestionRecord>,
+        ideas: &BTreeMap<String, IdeaRecord>,
         width: usize,
     ) -> Vec<(String, Style)> {
         let waiting = self.waiting(questions);
+        let assessing = ideas_in(ideas, IdeaStatus::Assessing);
+        let assessed = ideas_in(ideas, IdeaStatus::Assessed);
         let mut source: Vec<(String, Style)> = self
             .lines
             .iter()
             .map(|line| (line.text.clone(), style_of(line.kind)))
             .collect();
-        if source.is_empty() && waiting.is_empty() {
+        if source.is_empty() && waiting.is_empty() && assessing.is_empty() && assessed.is_empty() {
             source.push(("Welcome to the Foundry.".to_string(), Style::default()));
             source.extend(HELP.iter().map(|h| (h.to_string(), Style::default())));
         }
+        let dim = Style::default().fg(Color::DarkGray);
+        for idea in assessing {
+            source.push((
+                format!(
+                    "Assessing {} \"{}\" (planner @P1)",
+                    label(&idea.id),
+                    self.tidy(&idea.title)
+                ),
+                dim,
+            ));
+        }
         // Oldest last: the card a digit answers sits just above the input line.
+        for idea in assessed.into_iter().rev() {
+            source.extend(self.idea_card(idea));
+        }
         for question in waiting.into_iter().rev() {
             source.extend(self.card(question));
         }
@@ -321,6 +388,7 @@ impl Chat {
         area: Rect,
         buf: &mut Buffer,
         questions: &BTreeMap<String, QuestionRecord>,
+        ideas: &BTreeMap<String, IdeaRecord>,
         typing: bool,
     ) {
         if area.is_empty() {
@@ -328,7 +396,7 @@ impl Chat {
         }
         let input = Rect::new(area.x, area.bottom() - 1, area.width, 1);
         let height = area.height.saturating_sub(2) as usize;
-        let rows = self.rows(questions, area.width as usize);
+        let rows = self.rows(questions, ideas, area.width as usize);
         self.page = height.max(1);
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));
         let end = rows.len() - self.scroll;
@@ -352,4 +420,15 @@ impl Chat {
         }
         self.render_input(input, buf, typing);
     }
+}
+
+/// The ideas in `status`, oldest first.
+fn ideas_in(ideas: &BTreeMap<String, IdeaRecord>, status: IdeaStatus) -> Vec<&IdeaRecord> {
+    let mut found: Vec<&IdeaRecord> = ideas.values().filter(|i| i.status == status).collect();
+    found.sort_by_key(|i| {
+        i.id.strip_prefix("idea-")
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(u32::MAX)
+    });
+    found
 }

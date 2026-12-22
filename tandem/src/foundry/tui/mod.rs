@@ -96,6 +96,9 @@ pub async fn load_snapshot<D: FoundryDb>(repo: &Repo<D>) -> Result<Snapshot, Fou
     for record in repo.list::<PullRequestRecord>().await? {
         snapshot.prs.insert(record.id.clone(), record);
     }
+    for record in repo.list::<IdeaRecord>().await? {
+        snapshot.ideas.insert(record.id.clone(), record);
+    }
     let mut messages = repo.list::<AgentMessageRecord>().await?;
     messages.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
     for message in messages {

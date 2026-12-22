@@ -183,6 +183,8 @@ DEFINE FIELD OVERWRITE text ON idea TYPE string;
 DEFINE FIELD OVERWRITE status ON idea TYPE string ASSERT $value INSIDE ['INBOX', 'ASSESSING', 'ASSESSED', 'CHOSEN', 'REJECTED'];
 DEFINE FIELD OVERWRITE feasibility_path ON idea TYPE option<string>;
 DEFINE FIELD OVERWRITE verdict ON idea TYPE option<string>;
+DEFINE FIELD OVERWRITE effort ON idea TYPE option<string>;
+DEFINE FIELD OVERWRITE risks ON idea TYPE array<string> DEFAULT [];
 DEFINE FIELD OVERWRITE options ON idea TYPE array<string>;
 DEFINE FIELD OVERWRITE chosen_option ON idea TYPE option<int>;
 DEFINE FIELD OVERWRITE spec ON idea TYPE option<string>;

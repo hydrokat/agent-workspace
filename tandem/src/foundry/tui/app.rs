@@ -80,6 +80,7 @@ pub struct Snapshot {
     pub runs: BTreeMap<String, WorkerRunRecord>,
     pub prs: BTreeMap<String, PullRequestRecord>,
     pub messages: VecDeque<AgentMessageRecord>,
+    pub ideas: BTreeMap<String, IdeaRecord>,
 }
 
 impl Snapshot {
@@ -117,8 +118,10 @@ impl Snapshot {
             | Table::SchemaVersion
             | Table::TokenLedger
             | Table::ReviewCycle
-            | Table::DeployRun
-            | Table::Idea => {}
+            | Table::DeployRun => {}
+            Table::Idea => {
+                self.ideas.remove(id);
+            }
         }
     }
 }
@@ -405,9 +408,11 @@ impl FoundryApp {
             }
             FoundryEvent::LedgerUpdated(_) => self.touch(&[Footer]),
             // Shown once the dashboard draws reviews, deploys and ideas (p-045).
-            FoundryEvent::ReviewCycleUpdated(_)
-            | FoundryEvent::DeployRunUpdated(_)
-            | FoundryEvent::IdeaUpdated(_) => {}
+            FoundryEvent::ReviewCycleUpdated(_) | FoundryEvent::DeployRunUpdated(_) => {}
+            FoundryEvent::IdeaUpdated(idea) => {
+                snapshot.ideas.insert(idea.id.clone(), idea);
+                self.touch(&[Chat]);
+            }
             FoundryEvent::ProgressUpdated {
                 table,
                 id,
@@ -556,7 +561,7 @@ impl FoundryApp {
             return false;
         }
         let Some(question) = self.chat.active(&self.snapshot.questions) else {
-            return false;
+            return self.quick_pick(digit);
         };
         let index = digit as usize - '1' as usize;
         let Some(answer) = question.options.get(index).cloned() else {
@@ -565,6 +570,21 @@ impl FoundryApp {
         let question = question.id.clone();
         self.say(LineKind::User, &answer);
         self.actions.push(Action::Answer { question, answer });
+        true
+    }
+
+    /// A digit on an empty line picks that option of the waiting feasibility card.
+    fn quick_pick(&mut self, digit: char) -> bool {
+        let Some(idea) = self.chat.waiting_idea(&self.snapshot.ideas) else {
+            return false;
+        };
+        let index = digit as usize - '1' as usize;
+        let Some(option) = idea.options.get(index).cloned() else {
+            return false;
+        };
+        let idea = idea.id.clone();
+        self.say(LineKind::User, &option);
+        self.actions.push(Action::Choose { idea, option });
         true
     }
 
@@ -611,6 +631,19 @@ impl FoundryApp {
             let answer = chosen.cloned().unwrap_or(text);
             let question = question.id.clone();
             self.actions.push(Action::Answer { question, answer });
+        } else if let Some(idea) = self.chat.waiting_idea(&self.snapshot.ideas) {
+            let chosen = text
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| idea.options.get(n.checked_sub(1)?));
+            let idea = idea.id.clone();
+            self.actions.push(match chosen {
+                Some(option) => Action::Choose {
+                    idea,
+                    option: option.clone(),
+                },
+                None => Action::IdeaNote { idea, note: text },
+            });
         } else {
             self.actions.push(Action::Idea(text));
         }
@@ -618,6 +651,8 @@ impl FoundryApp {
 
     fn dispatch(&mut self, command: SlashCommand) {
         let action = match command {
+            SlashCommand::Idea(text) => Action::Idea(text),
+            SlashCommand::Retry(idea) => Action::Retry(idea),
             SlashCommand::Plan(spec) => Action::Plan(spec),
             SlashCommand::Build(sprint) => Action::Build(sprint),
             SlashCommand::Hotfix(description) => Action::Hotfix(description),
@@ -716,8 +751,13 @@ impl FoundryApp {
         let inner = block.inner(area);
         block.render(area, buffer);
         let typing = self.focus == Focus::Input;
-        self.chat
-            .render(inner, buffer, &self.snapshot.questions, typing);
+        self.chat.render(
+            inner,
+            buffer,
+            &self.snapshot.questions,
+            &self.snapshot.ideas,
+            typing,
+        );
     }
 
     fn paint(&mut self, region: Region, area: Rect) -> Painted {

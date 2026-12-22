@@ -379,6 +379,7 @@
   "tandem/src/foundry/orchestrator/act.rs",
   "tandem/src/foundry/orchestrator/cleanup.rs",
   "tandem/src/foundry/orchestrator/contract.rs",
+  "tandem/src/foundry/orchestrator/intake.rs",
   "tandem/src/foundry/orchestrator/integrator.rs",
   "tandem/src/foundry/orchestrator/kb_resolver.rs",
   "tandem/src/foundry/orchestrator/mod.rs",

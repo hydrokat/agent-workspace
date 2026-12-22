@@ -10,11 +10,14 @@ use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::commands::lookup_tmux_pane_role;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
+use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
 use crate::foundry::orchestrator::integrator::{Integrator, IntegratorConfig};
+use crate::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use crate::foundry::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerControl};
 use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
 use crate::foundry::orchestrator::vcs_poller::repository_of;
 use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
+use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::env::SignIn;
 use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
 use crate::foundry::runner::sidecar::InstalledRunner;
@@ -38,6 +41,17 @@ pub enum Action {
         answer: String,
     },
     Idea(String),
+    /// The user's pick on a feasibility card.
+    Choose {
+        idea: String,
+        option: String,
+    },
+    /// Free text typed while a feasibility card waits.
+    IdeaNote {
+        idea: String,
+        note: String,
+    },
+    Retry(String),
     Plan(Option<String>),
     Build(Option<String>),
     Hotfix(String),
@@ -94,11 +108,9 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 /// Gives the preemptor the workers of a runner this screen also uses.
-type Workers<D> = WorkerRunner<D, InstalledRunner<D>>;
+struct SharedRunner<D: FoundryDb, R: AgentRunner + 'static>(Arc<WorkerRunner<D, R>>);
 
-struct SharedRunner<D: FoundryDb>(Arc<Workers<D>>);
-
-impl<D: FoundryDb> WorkerControl for SharedRunner<D> {
+impl<D: FoundryDb, R: AgentRunner + 'static> WorkerControl for SharedRunner<D, R> {
     fn request_checkpoint(&self, slot: &AgentSlot, task: &str) -> Result<(), OrchestratorError> {
         self.0.request_checkpoint(slot, task)
     }
@@ -131,11 +143,12 @@ fn request_label(evidence: &MergeGateEvidence) -> String {
     }
 }
 
-pub struct Executor<D: FoundryDb> {
+pub struct Executor<D: FoundryDb, R: AgentRunner + 'static = InstalledRunner<D>> {
     repo: Repo<D>,
     workspace: PathBuf,
     orchestrator: Arc<Orchestrator<D>>,
-    runner: Arc<Workers<D>>,
+    runner: Arc<WorkerRunner<D, R>>,
+    intake: Arc<IdeaIntake<D, R>>,
     env: Env,
     pane_role: PaneRoles,
     merge_runners: MergeRunners,
@@ -143,16 +156,41 @@ pub struct Executor<D: FoundryDb> {
 
 impl<D: FoundryDb> Executor<D> {
     pub fn new(repo: Repo<D>, sync: Arc<MarkdownSync<D>>, workspace: PathBuf) -> Self {
+        let factory_dir = factory_root(&workspace);
+        let agents = InstalledRunner::discover(repo.clone(), factory_dir, SignIn::ApiKey);
+        Self::with_agents(repo, sync, workspace, Arc::new(agents))
+    }
+}
+
+impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
+    /// An executor whose workers and planner run on `agents`.
+    pub fn with_agents(
+        repo: Repo<D>,
+        sync: Arc<MarkdownSync<D>>,
+        workspace: PathBuf,
+        agents: Arc<R>,
+    ) -> Self {
         let orchestrator = Arc::new(Orchestrator::new(repo.clone(), sync.clone()));
         let factory_dir = factory_root(&workspace);
-        let agents = InstalledRunner::discover(repo.clone(), factory_dir.clone(), SignIn::ApiKey);
         let runner = Arc::new(WorkerRunner::new(
             repo.clone(),
             sync,
             factory_dir,
-            Arc::new(agents),
+            agents.clone(),
             None,
             RunnerConfig::default(),
+        ));
+        let planner = Arc::new(Planner::new(
+            repo.clone(),
+            agents,
+            workspace.clone(),
+            PlannerConfig::default(),
+        ));
+        let intake = Arc::new(IdeaIntake::new(
+            repo.clone(),
+            orchestrator.clone(),
+            planner,
+            workspace.clone(),
         ));
         let tmux_at = workspace.clone();
         Self {
@@ -161,6 +199,7 @@ impl<D: FoundryDb> Executor<D> {
             workspace,
             orchestrator,
             runner,
+            intake,
             env: Arc::new(|name| std::env::var(name).ok()),
             merge_runners: Arc::new(gated_merge::default_merge_runner),
         }
@@ -252,6 +291,9 @@ impl<D: FoundryDb> Executor<D> {
         match action {
             Action::Answer { question, answer } => self.answer(&question, &answer).await,
             Action::Idea(idea) => self.idea(&idea).await,
+            Action::Choose { idea, option } => self.choose(&idea, &option).await,
+            Action::IdeaNote { idea, note } => self.note(&idea, &note).await,
+            Action::Retry(idea) => self.retry(&idea).await,
             Action::Plan(spec) => self.plan(spec).await,
             Action::Build(sprint) => self.build(sprint).await,
             Action::Hotfix(description) => self.hotfix(&description).await,
@@ -294,10 +336,79 @@ impl<D: FoundryDb> Executor<D> {
 
     async fn idea(&self, idea: &str) -> Result<Reply, String> {
         self.log("idea", json!({ "text": idea })).await?;
-        self.apply(TransitionCommand::IdeaReceived, user()).await?;
-        Ok(Reply::Said(
-            "Idea noted. No planning agent is connected to this screen yet.".to_string(),
-        ))
+        let record = self.intake.submit(idea, &user()).await.map_err(text)?;
+        self.assess(&label(&record.id)).await
+    }
+
+    /// Assesses every queued idea and says how each went.
+    async fn assess(&self, queued: &str) -> Result<Reply, String> {
+        let done = self.intake.drain().await.map_err(text)?;
+        if done.is_empty() {
+            return Ok(Reply::Said(format!(
+                "{queued} is queued: ideas are assessed one at a time."
+            )));
+        }
+        let mut said = Vec::new();
+        let mut failed = false;
+        for assessment in done {
+            match assessment {
+                Assessment::Ready { idea } => said.push(format!(
+                    "{} is assessed: pick an option on its card.",
+                    label(&idea)
+                )),
+                Assessment::Unreadable { idea, reason } => {
+                    failed = true;
+                    said.push(format!(
+                        "{0}: the feasibility report could not be read ({reason}). Type /retry {0} to assess it again.",
+                        label(&idea)
+                    ));
+                }
+                Assessment::Failed { idea, failure } => {
+                    failed = true;
+                    said.push(format!(
+                        "{0}: the assessment failed ({failure}). Type /retry {0} to try again.",
+                        label(&idea)
+                    ));
+                }
+            }
+        }
+        let said = said.join("\n");
+        Ok(if failed {
+            Reply::Failed(said)
+        } else {
+            Reply::Said(said)
+        })
+    }
+
+    async fn choose(&self, idea: &str, option: &str) -> Result<Reply, String> {
+        self.log("choose", json!({ "idea": idea, "option": option }))
+            .await?;
+        match self
+            .intake
+            .choose(idea, option, &user())
+            .await
+            .map_err(text)?
+        {
+            Choice::Planned { idea, spec } => Ok(Reply::Said(format!(
+                "{}: planning {spec} with \"{option}\".",
+                label(&idea)
+            ))),
+            Choice::Rejected { idea } => Ok(Reply::Said(format!("{} is rejected.", label(&idea)))),
+        }
+    }
+
+    async fn note(&self, idea: &str, note: &str) -> Result<Reply, String> {
+        self.intake.note(idea, note, &user()).await.map_err(text)?;
+        Ok(Reply::Said(format!(
+            "Noted on {}. Pick an option with its number, or type /idea <text> for a new idea.",
+            label(idea)
+        )))
+    }
+
+    async fn retry(&self, idea: &str) -> Result<Reply, String> {
+        self.log("retry", json!({ "idea": idea })).await?;
+        let record = self.intake.retry(idea, &user()).await.map_err(text)?;
+        self.assess(&label(&record.id)).await
     }
 
     async fn plan(&self, spec: Option<String>) -> Result<Reply, String> {

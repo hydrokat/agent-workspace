@@ -187,7 +187,7 @@ describe('Factory Mode deprecation and the Foundry docs', () => {
   it('describes the Foundry as the coming idea-to-production factory without dates', () => {
     for (const text of [section(readme, '### The Foundry'), foundryDoc].map(flat)) {
       assert.match(text, /idea to production/i);
-      assert.match(text, /does not start agents yet/);
+      assert.match(text, /does not start workers yet/);
       assert.ok(!/\b20\d\d\b|\bQ[1-4]\b/.test(text), 'no dates promised');
     }
   });
