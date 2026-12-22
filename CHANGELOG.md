@@ -11,6 +11,8 @@
 
 - **Foundry settings in `.factory/config.toml` (Version impact: Minor)**: worker limit, token budget, review and CI-fix caps, forge, base branch, required-checks file and the staging check, written with commented defaults on first start (owner-only) and validated on every start: unknown keys, out-of-range values, symlinks and files over 64 KiB are refused with the key named. See [docs/foundry.md](docs/foundry.md#settings).
 
+- **Foundry agent worker (Internal)**: `tandem/sidecar/` holds `tandem-agent`, a Bun program on the official TypeScript Agent SDK (pinned to `0.3.355`) that runs one agent per run and streams it to tandem as JSON lines. Requests are validated strictly, unattended permission modes are refused, every tool call that falls through is answered by tandem (denied after 30 s), file writes outside the run's paths are refused, Bash runs sandboxed on macOS and Linux, forge tokens and the SSH agent never reach the agent, and the agent cannot push or run `gh` or `glab`. Nothing starts it yet. CI type-checks and tests it.
+
 ### Changed
 
 - **Foundry dashboard budget (Version impact: Minor)**: the footer's ceiling is now `token_budget` in `.factory/config.toml` (500 000 by default), so a warning shows without setting anything. An existing `.factory/budget.toml` `token_limit` is copied into the new file once and then no longer read.
