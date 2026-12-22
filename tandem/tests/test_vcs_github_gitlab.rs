@@ -138,7 +138,7 @@ fn task(id: &str, branch: &str) -> TaskRecord {
         owned_paths: vec![],
         depends_on: vec![],
         verify_cmd: None,
-        status: TaskStatus::InProgress,
+        status: TaskStatus::Coding,
         objectives_done: 0,
         objectives_total: 0,
         progress_pct: 0.0,

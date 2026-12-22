@@ -244,9 +244,9 @@ impl<D: FoundryDb, G: GitRunner + 'static, C: WorkerControl> Preemptor<D, G, C> 
                 .get::<TaskRecord>(&task_id)
                 .await
                 .map_err(storage)?
-                && task.status == TaskStatus::InProgress
+                && task.status == TaskStatus::Coding
             {
-                task.status = TaskStatus::Pending;
+                task.status = TaskStatus::Queued;
                 self.repo.put(task).await.map_err(storage)?;
             }
             slot.last_task = Some(task_id.clone());

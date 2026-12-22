@@ -173,7 +173,7 @@ fn open_worktrees(snapshot: &Snapshot) -> usize {
     snapshot
         .tasks
         .values()
-        .filter(|t| !matches!(t.status, TaskStatus::Done | TaskStatus::Merged))
+        .filter(|t| !t.status.is_finished())
         .filter_map(|t| t.worktree_path.as_deref())
         .collect::<BTreeSet<_>>()
         .len()
@@ -188,10 +188,7 @@ fn progress(snapshot: &Snapshot) -> (usize, usize, u64) {
         .values()
         .filter(|t| sprint.is_none() || t.sprint.as_deref() == sprint)
         .collect();
-    let done = tasks
-        .iter()
-        .filter(|t| matches!(t.status, TaskStatus::Done | TaskStatus::Merged))
-        .count();
+    let done = tasks.iter().filter(|t| t.status.is_finished()).count();
     let (ticked, objectives) = tasks.iter().fold((0u64, 0u64), |(a, b), t| {
         (
             a + u64::from(t.objectives_done),

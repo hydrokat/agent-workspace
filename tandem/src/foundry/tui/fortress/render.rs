@@ -93,6 +93,7 @@ fn badge(slot: &AgentSlot, snapshot: &Snapshot, sim: &Sim) -> (&'static str, Str
     match slot.status {
         SlotStatus::BlockedUser => ("🧔", "💬❓ [BLOCKED]".to_string()),
         SlotStatus::PausedHotfix => ("🧔", "💤 [PAUSED]".to_string()),
+        SlotStatus::Error => ("🧔", "⚠ [ERROR]".to_string()),
         // Waking ends at the forge; a worker starting is what changes the status.
         SlotStatus::WakingUp => {
             let arrived = sim

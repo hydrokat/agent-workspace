@@ -8,8 +8,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, MutexGuard};
 
+use super::migrate::SCHEMA_VERSION_ID;
 use super::models::*;
-use super::{FoundryDb, FoundryDbError};
+use super::{FoundryDb, FoundryDbError, SumFilter, Table};
 use crate::factory::redact::RedactContext;
 
 pub const KB_CACHE_TTL_SECS: u64 = 3600;
@@ -22,6 +23,40 @@ pub struct Usage {
     pub tokens_used: u64,
     pub cost_usd: f64,
 }
+
+/// Tokens and cost added up from `token_ledger` rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LedgerSum {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: f64,
+}
+
+impl LedgerSum {
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LedgerTotals {
+    pub sprint: LedgerSum,
+    pub session: LedgerSum,
+    pub all_time: LedgerSum,
+}
+
+const LEDGER_FIELDS: [&str; 5] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cost_usd",
+];
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -324,6 +359,58 @@ impl<D: FoundryDb> Repo<D> {
                 tokens_used: total.tokens_used.saturating_add(run.tokens_used),
                 cost_usd: total.cost_usd + run.cost_usd,
             }))
+    }
+
+    /// The store layout version, 1 when the store was never stamped.
+    pub async fn schema_version(&self) -> Result<u32, FoundryDbError> {
+        let stored = self.db.get(Table::SchemaVersion, SCHEMA_VERSION_ID).await?;
+        Ok(stored
+            .and_then(|doc| doc.get("version").and_then(Value::as_u64))
+            .map_or(1, |v| u32::try_from(v).unwrap_or(u32::MAX)))
+    }
+
+    async fn ledger_sum(&self, filter: SumFilter) -> Result<LedgerSum, FoundryDbError> {
+        let sums = self
+            .db
+            .sum(Table::TokenLedger, &LEDGER_FIELDS, &filter)
+            .await?;
+        let tokens = |i: usize| sums.get(i).copied().unwrap_or(0.0).max(0.0) as u64;
+        Ok(LedgerSum {
+            input_tokens: tokens(0),
+            output_tokens: tokens(1),
+            cache_read_tokens: tokens(2),
+            cache_write_tokens: tokens(3),
+            cost_usd: sums.get(4).copied().unwrap_or(0.0),
+        })
+    }
+
+    /// Ledger totals for `sprint` (zero without one), for rows since
+    /// `session_since`, and for all time, each summed by the database.
+    pub async fn ledger_totals(
+        &self,
+        sprint: Option<&str>,
+        session_since: f64,
+    ) -> Result<LedgerTotals, FoundryDbError> {
+        let sprint = match sprint {
+            Some(sprint) => {
+                self.ledger_sum(SumFilter {
+                    equals: Some(("sprint", sprint.to_string())),
+                    since: None,
+                })
+                .await?
+            }
+            None => LedgerSum::default(),
+        };
+        Ok(LedgerTotals {
+            sprint,
+            session: self
+                .ledger_sum(SumFilter {
+                    equals: None,
+                    since: Some(("at", session_since)),
+                })
+                .await?,
+            all_time: self.ledger_sum(SumFilter::default()).await?,
+        })
     }
 
     /// Appends an audit entry.

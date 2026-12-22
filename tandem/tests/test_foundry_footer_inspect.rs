@@ -40,7 +40,7 @@ fn task(id: &str, sprint: &str, done: u32, total: u32, status: TaskStatus) -> Ta
         objectives_done: done,
         objectives_total: total,
         progress_pct: 0.0,
-        worktree_path: (status == TaskStatus::InProgress).then(|| format!("/w/{id}")),
+        worktree_path: (status == TaskStatus::Coding).then(|| format!("/w/{id}")),
         branch_name: None,
         retry_count: 0,
         review_rounds: 0,
@@ -93,9 +93,9 @@ fn busy_snapshot() -> Snapshot {
     let mut s = Snapshot::default();
     s.state.current_sprint = Some("s-001".into());
     for t in [
-        task("a", "s-001", 3, 4, TaskStatus::InProgress),
-        task("b", "s-001", 4, 4, TaskStatus::Done),
-        task("c", "s-000", 0, 8, TaskStatus::Pending),
+        task("a", "s-001", 3, 4, TaskStatus::Coding),
+        task("b", "s-001", 4, 4, TaskStatus::PrOpen),
+        task("c", "s-000", 0, 8, TaskStatus::Queued),
     ] {
         s.tasks.insert(t.id.clone(), t);
     }
@@ -117,6 +117,7 @@ fn busy_snapshot() -> Snapshot {
     s.questions.insert(
         "q".into(),
         QuestionRecord {
+            severity: None,
             id: "q".into(),
             sprint: None,
             task: Some("task-18".into()),
@@ -276,7 +277,7 @@ fn a_ticked_checkbox_moves_the_progress_at_once() {
     app.load(busy_snapshot());
     assert!(screen(&mut app, 180, 40).contains("1/2 · 87%"));
 
-    let ticked = task("a", "s-001", 4, 4, TaskStatus::Done);
+    let ticked = task("a", "s-001", 4, 4, TaskStatus::PrOpen);
     app.apply(FoundryEvent::TaskUpdated(ticked));
     let shown = screen(&mut app, 180, 40);
     assert!(shown.contains("2/2 · 100%"), "{shown}");

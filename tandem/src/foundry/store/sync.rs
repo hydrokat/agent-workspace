@@ -407,12 +407,12 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .find_map(|l| checkbox(l.text))
             .map(|(checked, label)| {
                 parse_status(label).unwrap_or(if checked {
-                    TaskStatus::Done
+                    TaskStatus::Merged
                 } else {
-                    TaskStatus::Pending
+                    TaskStatus::Queued
                 })
             })
-            .unwrap_or(TaskStatus::Pending);
+            .unwrap_or(TaskStatus::Queued);
         let verify_cmd = lines
             .iter()
             .filter(|l| l.section.starts_with("verify"))
@@ -502,7 +502,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
                     .and_then(|v| code_spans(v).first().map(|s| s.to_string())),
                 status: field("Status")
                     .and_then(parse_status)
-                    .unwrap_or(TaskStatus::Pending),
+                    .unwrap_or(TaskStatus::Queued),
                 hash: sha256_hex(format!("{title}\n{}", body.join("\n")).as_bytes()),
                 file_path: rel.clone(),
                 code,
@@ -641,8 +641,8 @@ impl<D: FoundryDb> MarkdownSync<D> {
             let id = format!("{}/{}", spec.id, task.code);
             let old = existing.remove(&id);
             let running = old.as_ref().map(|o| o.status).filter(|status| {
-                matches!(status, TaskStatus::InProgress | TaskStatus::Merged)
-                    || (*status == TaskStatus::Failed && task.status == TaskStatus::Blocked)
+                status.is_foundry_owned()
+                    || (*status == TaskStatus::Failed && task.status == TaskStatus::BlockedUser)
             });
             let new = self.repo.scrubbed(TaskRecord {
                 id: id.clone(),
@@ -679,7 +679,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
             }
         }
         for (id, task) in existing {
-            if matches!(task.status, TaskStatus::InProgress | TaskStatus::Merged) {
+            if task.status.is_foundry_owned() {
                 diff.orphaned.push(id);
             } else {
                 self.repo.delete::<TaskRecord>(&id).await?;
@@ -721,10 +721,10 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .into_iter()
             .filter(|t| t.spec.as_deref() == Some(spec))
             .collect();
-        let finished = |t: &TaskRecord| matches!(t.status, TaskStatus::Done | TaskStatus::Merged);
+        let finished = |t: &TaskRecord| t.status.is_finished();
         let status = if !tasks.is_empty() && tasks.iter().all(finished) {
             "done"
-        } else if tasks.iter().any(|t| t.status == TaskStatus::InProgress) {
+        } else if tasks.iter().any(|t| t.status == TaskStatus::Coding) {
             "in_progress"
         } else {
             "pending"

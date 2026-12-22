@@ -646,7 +646,7 @@ fn pull(rounds: u32, open: Option<u32>, ci: &str, staging: &str) -> PullRequestR
 
 async fn seeded() -> Db {
     let repo = new_db();
-    repo.put(task("t-001", TaskStatus::Done)).await.unwrap();
+    repo.put(task("t-001", TaskStatus::PrOpen)).await.unwrap();
     repo.put(pull(0, None, "PASSED", "NOT_CONFIGURED"))
         .await
         .unwrap();
@@ -721,7 +721,7 @@ async fn a_clean_review_approves_and_a_clear_finding_goes_back_to_a_worker() {
     );
     assert_eq!(after.review_status, "CHANGES_REQUESTED");
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::Pending);
+    assert_eq!(task.status, TaskStatus::Queued);
     let messages: Vec<AgentMessageRecord> = repo.list().await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].task.as_deref(), Some("t-001"));
@@ -780,7 +780,7 @@ async fn a_vague_or_multi_path_finding_asks_the_user_with_numbered_choices() {
     assert!(vague.options.iter().all(|o| o.starts_with(['1', '2'])));
 
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.status, TaskStatus::BlockedUser);
     let after = pr(&repo).await;
     assert_eq!(after.review_status, "BLOCKED_USER");
     assert_eq!(after.open_review_issues, Some(3));
@@ -928,7 +928,7 @@ async fn a_code_failure_is_remediated_once_per_head_and_the_breaker_stops_the_lo
         "polling again must not count a second failure"
     );
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!((task.status, task.retry_count), (TaskStatus::Pending, 1));
+    assert_eq!((task.status, task.retry_count), (TaskStatus::Queued, 1));
 
     for (n, sha) in ["a", "b"].iter().enumerate() {
         let head = sha.repeat(40);
@@ -947,7 +947,10 @@ async fn a_code_failure_is_remediated_once_per_head_and_the_breaker_stops_the_lo
         );
     }
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!((task.status, task.retry_count), (TaskStatus::Blocked, 3));
+    assert_eq!(
+        (task.status, task.retry_count),
+        (TaskStatus::BlockedUser, 3)
+    );
     assert!(
         audits(&repo)
             .await

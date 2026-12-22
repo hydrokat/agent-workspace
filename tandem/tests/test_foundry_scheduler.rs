@@ -51,8 +51,8 @@ fn ready(tasks: &[TaskRecord], max_workers: usize) -> Vec<String> {
 #[test]
 fn a_task_is_ready_only_when_every_dependency_is_merged() {
     let mut tasks = vec![
-        task("t-001", TaskStatus::Done, &["src/a"], &[]),
-        task("t-002", TaskStatus::Pending, &["src/b"], &["t-001"]),
+        task("t-001", TaskStatus::PrOpen, &["src/a"], &[]),
+        task("t-002", TaskStatus::Queued, &["src/b"], &["t-001"]),
     ];
     assert!(ready(&tasks, 5).is_empty());
     tasks[0].status = TaskStatus::Merged;
@@ -64,13 +64,13 @@ fn a_task_is_ready_only_when_every_dependency_is_merged() {
 
 #[test]
 fn only_pending_tasks_of_the_sprint_are_scheduled() {
-    let mut other = task("t-003", TaskStatus::Pending, &["src/c"], &[]);
+    let mut other = task("t-003", TaskStatus::Queued, &["src/c"], &[]);
     other.sprint = Some("s-002-other".into());
     let tasks = vec![
         task("t-001", TaskStatus::Failed, &["src/a"], &[]),
-        task("t-002", TaskStatus::Blocked, &["src/b"], &[]),
+        task("t-002", TaskStatus::BlockedUser, &["src/b"], &[]),
         other,
-        task("t-004", TaskStatus::Pending, &["src/d"], &[]),
+        task("t-004", TaskStatus::Queued, &["src/d"], &[]),
     ];
     assert_eq!(ready(&tasks, 5), ["p-001-demo/t-004"]);
 }
@@ -78,12 +78,12 @@ fn only_pending_tasks_of_the_sprint_are_scheduled() {
 #[test]
 fn tasks_that_share_files_never_run_together() {
     let tasks = vec![
-        task("t-001", TaskStatus::Pending, &["src/a.rs"], &[]),
-        task("t-002", TaskStatus::Pending, &["src/a.rs"], &[]),
-        task("t-003", TaskStatus::Pending, &["src"], &[]),
-        task("t-004", TaskStatus::Pending, &["docs/"], &[]),
-        task("t-005", TaskStatus::Pending, &["docs/guide.md"], &[]),
-        task("t-006", TaskStatus::Pending, &["lib"], &[]),
+        task("t-001", TaskStatus::Queued, &["src/a.rs"], &[]),
+        task("t-002", TaskStatus::Queued, &["src/a.rs"], &[]),
+        task("t-003", TaskStatus::Queued, &["src"], &[]),
+        task("t-004", TaskStatus::Queued, &["docs/"], &[]),
+        task("t-005", TaskStatus::Queued, &["docs/guide.md"], &[]),
+        task("t-006", TaskStatus::Queued, &["lib"], &[]),
     ];
     assert_eq!(
         ready(&tasks, 9),
@@ -94,9 +94,9 @@ fn tasks_that_share_files_never_run_together() {
 #[test]
 fn running_tasks_hold_their_paths() {
     let tasks = vec![
-        task("t-001", TaskStatus::InProgress, &["src/a"], &[]),
-        task("t-002", TaskStatus::Pending, &["src/a/b.rs"], &[]),
-        task("t-003", TaskStatus::Pending, &["src/other"], &[]),
+        task("t-001", TaskStatus::Coding, &["src/a"], &[]),
+        task("t-002", TaskStatus::Queued, &["src/a/b.rs"], &[]),
+        task("t-003", TaskStatus::Queued, &["src/other"], &[]),
     ];
     assert_eq!(ready(&tasks, 5), ["p-001-demo/t-003"]);
 }
@@ -114,20 +114,20 @@ fn path_overlap_is_decided_by_whole_components() {
 #[test]
 fn a_task_without_owned_paths_runs_alone() {
     let tasks = vec![
-        task("t-001", TaskStatus::Pending, &[], &[]),
-        task("t-002", TaskStatus::Pending, &["src/b"], &[]),
+        task("t-001", TaskStatus::Queued, &[], &[]),
+        task("t-002", TaskStatus::Queued, &["src/b"], &[]),
     ];
     assert_eq!(ready(&tasks, 5), ["p-001-demo/t-001"]);
 
     let running = vec![
-        task("t-001", TaskStatus::InProgress, &[], &[]),
-        task("t-002", TaskStatus::Pending, &["src/b"], &[]),
+        task("t-001", TaskStatus::Coding, &[], &[]),
+        task("t-002", TaskStatus::Queued, &["src/b"], &[]),
     ];
     assert!(ready(&running, 5).is_empty());
 
     let busy = vec![
-        task("t-001", TaskStatus::InProgress, &["src/a"], &[]),
-        task("t-002", TaskStatus::Pending, &[], &[]),
+        task("t-001", TaskStatus::Coding, &["src/a"], &[]),
+        task("t-002", TaskStatus::Queued, &[], &[]),
     ];
     assert!(ready(&busy, 5).is_empty());
 }
@@ -138,7 +138,7 @@ fn workers_are_capped_and_one_slot_is_kept_for_the_integrator() {
         .map(|n| {
             task(
                 &format!("t-00{n}"),
-                TaskStatus::Pending,
+                TaskStatus::Queued,
                 &[&format!("src/{n}")],
                 &[],
             )
@@ -153,8 +153,8 @@ fn workers_are_capped_and_one_slot_is_kept_for_the_integrator() {
     assert_eq!(ready_tasks(&tasks, "s-001-demo", reserved).len(), 2);
 
     let mut running = tasks.clone();
-    running[0].status = TaskStatus::InProgress;
-    running[1].status = TaskStatus::InProgress;
+    running[0].status = TaskStatus::Coding;
+    running[1].status = TaskStatus::Coding;
     assert_eq!(ready(&running, 3).len(), 1);
     assert_eq!(ready(&running, 2).len(), 0);
 }
@@ -165,7 +165,7 @@ fn the_ready_set_does_not_depend_on_input_order() {
         .map(|n| {
             task(
                 &format!("t-00{n}"),
-                TaskStatus::Pending,
+                TaskStatus::Queued,
                 &[&format!("src/{n}")],
                 &[],
             )
@@ -178,7 +178,7 @@ fn the_ready_set_does_not_depend_on_input_order() {
 
 #[test]
 fn task_slugs_keep_tasks_of_different_specs_apart() {
-    let mut first = task("t-001", TaskStatus::Pending, &[], &[]);
+    let mut first = task("t-001", TaskStatus::Queued, &[], &[]);
     first.spec = Some("p-039-agent-workspace-package".into());
     assert_eq!(task_slug(&first), "p-039-t-001");
     let mut second = first.clone();
@@ -417,6 +417,7 @@ fn a_real_repository_gets_an_isolated_worktree_on_a_new_branch() {
 
 fn slot(index: u32, current: Option<&str>, status: SlotStatus) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: format!("Dwarf {index}"),
@@ -445,10 +446,10 @@ fn user() -> Actor {
 
 async fn running() -> (TaskScheduler<FakeFoundryDb>, Repo<FakeFoundryDb>) {
     let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
-    repo.put(task("t-001", TaskStatus::InProgress, &["src/a"], &[]))
+    repo.put(task("t-001", TaskStatus::Coding, &["src/a"], &[]))
         .await
         .unwrap();
-    repo.put(task("t-002", TaskStatus::Pending, &["src/b"], &[]))
+    repo.put(task("t-002", TaskStatus::Queued, &["src/b"], &[]))
         .await
         .unwrap();
     repo.put(slot(1, Some("p-001-demo/t-001"), SlotStatus::Working))
@@ -476,7 +477,7 @@ async fn circuit_breaker_halts_at_three_failures() {
             .unwrap();
         assert_eq!((outcome.retry_count, outcome.blocked), (expected, false));
         let stored: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-        assert_eq!(stored.status, TaskStatus::InProgress);
+        assert_eq!(stored.status, TaskStatus::Coding);
     }
     let outcome = scheduler
         .fail_verification("p-001-demo/t-001")
@@ -485,7 +486,7 @@ async fn circuit_breaker_halts_at_three_failures() {
     assert_eq!((outcome.retry_count, outcome.blocked), (MAX_RETRIES, true));
 
     let stored: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(stored.status, TaskStatus::Blocked);
+    assert_eq!(stored.status, TaskStatus::BlockedUser);
     let freed: AgentSlot = repo.get("slot-1").await.unwrap().unwrap();
     assert_eq!(freed.current_task, None);
     assert_eq!(freed.last_task.as_deref(), Some("p-001-demo/t-001"));
@@ -535,10 +536,7 @@ async fn a_user_can_release_a_task_the_breaker_blocked() {
         .await
         .unwrap();
     let stored: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(
-        (stored.status, stored.retry_count),
-        (TaskStatus::Pending, 0)
-    );
+    assert_eq!((stored.status, stored.retry_count), (TaskStatus::Queued, 0));
     assert!(matches!(
         scheduler.reset_blocked("p-001-demo/t-002", &user()).await,
         Err(OrchestratorError::NotReady(_))
@@ -560,7 +558,7 @@ async fn blocked_question_frees_worker_slot() {
         .unwrap();
 
     let blocked: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(blocked.status, TaskStatus::Blocked);
+    assert_eq!(blocked.status, TaskStatus::BlockedUser);
     let freed: AgentSlot = repo.get("slot-1").await.unwrap().unwrap();
     assert_eq!(
         (freed.current_task, freed.status),
@@ -601,7 +599,7 @@ async fn an_answer_requeues_the_task_and_is_available_for_its_next_run() {
         .unwrap();
 
     let stored: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(stored.status, TaskStatus::Pending);
+    assert_eq!(stored.status, TaskStatus::Queued);
     assert_eq!(
         scheduler.answers_for("p-001-demo/t-001").await.unwrap(),
         [("A?".to_string(), "yes".to_string())]
@@ -630,14 +628,14 @@ async fn a_task_stays_blocked_until_all_its_questions_are_answered() {
         .await
         .unwrap();
     let still: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(still.status, TaskStatus::Blocked);
+    assert_eq!(still.status, TaskStatus::BlockedUser);
 
     scheduler
         .answer_question("second", "ok", &user())
         .await
         .unwrap();
     let done: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(done.status, TaskStatus::Pending);
+    assert_eq!(done.status, TaskStatus::Queued);
 }
 
 #[tokio::test]
@@ -688,7 +686,7 @@ async fn the_service_schedules_within_the_configured_limit_and_reserves_the_inte
             .is_empty()
     );
 
-    repo.put(task("t-003", TaskStatus::Done, &["src/c"], &[]))
+    repo.put(task("t-003", TaskStatus::PrOpen, &["src/c"], &[]))
         .await
         .unwrap();
     assert!(scheduler.ready("s-001-demo").await.unwrap().is_empty());

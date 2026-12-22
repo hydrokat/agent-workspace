@@ -14,7 +14,12 @@
 ### Changed
 
 - **Foundry dashboard budget (Version impact: Minor)**: the footer's ceiling is now `token_budget` in `.factory/config.toml` (500 000 by default), so a warning shows without setting anything. An existing `.factory/budget.toml` `token_limit` is copied into the new file once and then no longer read.
+- **Foundry store version 2 (Version impact: Minor)**: `.factory/state.db` now records its layout version and is upgraded in place, in one transaction, the first time it is opened; a store that cannot be upgraded is left as it was. Task statuses follow the delivery loop (`QUEUED`, `CODING`, `PR_OPEN`, `IN_REVIEW`, `REMEDIATING`, `WAITING_CI`, `MERGE_READY`, `MERGED`, `BLOCKED_USER`, `FAILED`), agent slots carry a delivery role, questions a severity, and new tables hold the token ledger, review rounds, staging deploys and ideas. The database refuses any status outside these lists. An agent reporting a task done now leaves it coding until its pull request is opened. See [docs/foundry.md](docs/foundry.md#where-the-data-lives).
 - **Internal**: Foundry code moved from `tandem/src/factory/` and `tandem/src/foundry_tui/` into `tandem/src/foundry/`, so Factory Mode can later be removed by deleting `src/factory/`.
+
+### Fixed
+
+- **`gh` and `glab` runs (Version impact: Patch)**: a run is retried briefly when Linux reports the program busy (`ETXTBSY`), which happens when the file was just written or replaced, so it no longer fails as "could not be run".
 
 ## [1.33.0] — 2026-12-12
 

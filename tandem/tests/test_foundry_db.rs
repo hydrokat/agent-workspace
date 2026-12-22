@@ -31,7 +31,7 @@ impl Drop for TempDir {
 fn task_doc(title: &str) -> serde_json::Value {
     json!({
         "sprint": "s-1", "code": "t-001", "title": title, "owned_paths": ["src/a.rs"],
-        "depends_on": [], "status": "PENDING", "objectives_done": 0, "objectives_total": 2,
+        "depends_on": [], "status": "QUEUED", "objectives_done": 0, "objectives_total": 2,
         "progress_pct": 0.0, "retry_count": 0, "review_rounds": 0, "worktree_path": null,
     })
 }
@@ -144,6 +144,7 @@ fn agent() -> Actor {
 
 fn question(id: &str, prompt: &str) -> QuestionRecord {
     QuestionRecord {
+        severity: None,
         id: id.into(),
         sprint: Some("s-1".into()),
         task: None,
@@ -254,7 +255,7 @@ async fn every_record_type_round_trips_through_the_schema() {
         owned_paths: vec!["src/a.rs".into()],
         depends_on: vec![],
         verify_cmd: Some("cargo test".into()),
-        status: TaskStatus::InProgress,
+        status: TaskStatus::Coding,
         objectives_done: 1,
         objectives_total: 4,
         progress_pct: 25.0,
@@ -265,6 +266,7 @@ async fn every_record_type_round_trips_through_the_schema() {
     });
     round_trip!(question("q-1", "which?"));
     round_trip!(AgentSlot {
+        role: None,
         id: "slot-1".into(),
         slot_index: 1,
         dwarf_name: "Urist".into(),

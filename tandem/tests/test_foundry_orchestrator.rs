@@ -556,6 +556,7 @@ async fn the_phase_survives_a_restart_of_the_database() {
 
 fn slot(index: u32, role: &str, status: SlotStatus) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: format!("Dwarf {index}"),
@@ -631,7 +632,7 @@ async fn finished_coding_summons_the_integrator_and_reviewer_with_a_delivery_not
     executing(
         &orch,
         &repo,
-        &[("t-001", TaskStatus::Done), ("t-002", TaskStatus::Merged)],
+        &[("t-001", TaskStatus::PrOpen), ("t-002", TaskStatus::Merged)],
     )
     .await;
 
@@ -671,10 +672,7 @@ async fn the_handoff_waits_for_every_coding_task_and_for_the_sprint_to_be_runnin
     executing(
         &orch,
         &repo,
-        &[
-            ("t-001", TaskStatus::Done),
-            ("t-002", TaskStatus::InProgress),
-        ],
+        &[("t-001", TaskStatus::PrOpen), ("t-002", TaskStatus::Coding)],
     )
     .await;
     assert!(matches!(

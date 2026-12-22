@@ -61,6 +61,25 @@ git. Specs, sprints and task files stay the Markdown source of truth: they are
 read into the database when the dashboard starts, and status and checklist
 changes are written back to them. The screen follows the database live.
 
+The database records its layout version. A `.factory/state.db` written by
+tandem 1.33.0 or earlier is upgraded to version 2 the first time a newer tandem
+opens it, in one transaction, and the upgrade is recorded in the audit log. If
+anything in it cannot be read, nothing is changed and the dashboard does not
+start. Task statuses become the delivery statuses:
+
+| 1.33.0 | Now |
+|---|---|
+| `PENDING` | `QUEUED` |
+| `IN_PROGRESS` | `CODING` |
+| `BLOCKED` | `BLOCKED_USER` |
+| `DONE` with an open pull request | `PR_OPEN` |
+| `DONE` with a merged pull request, and `MERGED` | `MERGED` |
+| `DONE` with no open pull request | `CODING`, so it is published again |
+| `FAILED` | `FAILED` |
+
+A task marked Done in its Markdown file counts as merged: the Foundry does not
+deliver it again.
+
 ## Pull and merge requests
 
 GitHub is read through `gh` and GitLab through `glab`, whichever the `origin`

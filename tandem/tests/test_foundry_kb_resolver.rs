@@ -411,6 +411,7 @@ async fn kb_query_cache_redacts_secrets_before_storing() {
 
 fn slot(index: u32, task: &str) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: "D".into(),
@@ -444,7 +445,7 @@ async fn running(fx: &Fixture) -> TaskScheduler<FakeFoundryDb> {
             owned_paths: vec![],
             depends_on: vec![],
             verify_cmd: None,
-            status: TaskStatus::InProgress,
+            status: TaskStatus::Coding,
             objectives_done: 0,
             objectives_total: 0,
             progress_pct: 0.0,
@@ -488,7 +489,7 @@ async fn an_answered_question_goes_back_to_the_agent_and_the_user_is_not_asked()
         "knowledgebase/logging.md:3"
     );
     let task: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::InProgress);
+    assert_eq!(task.status, TaskStatus::Coding);
     let questions: Vec<QuestionRecord> = fx.repo.list().await.unwrap();
     assert!(questions.is_empty());
     let slot: AgentSlot = fx.repo.get("slot-1").await.unwrap().unwrap();
@@ -535,7 +536,7 @@ async fn an_unanswered_question_blocks_only_that_task_and_records_what_was_check
             .is_some_and(|r| r.contains("conflict"))
     );
     let task: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.status, TaskStatus::BlockedUser);
     let slot: AgentSlot = fx.repo.get("slot-1").await.unwrap().unwrap();
     assert_eq!(slot.status, SlotStatus::IdlePub);
     assert!(fx.repo.unread_messages(1).await.unwrap().is_empty());

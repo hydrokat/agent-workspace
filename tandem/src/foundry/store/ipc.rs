@@ -180,9 +180,10 @@ impl<D: FoundryDb> Service<D> {
             }
             Request::SetStatus { spec, task, status } => {
                 let status = match status {
-                    AgentStatus::InProgress => TaskStatus::InProgress,
-                    AgentStatus::Blocked => TaskStatus::Blocked,
-                    AgentStatus::Done => TaskStatus::Done,
+                    // An agent finishing leaves the task coding: the host moves
+                    // it on when it opens the pull request.
+                    AgentStatus::InProgress | AgentStatus::Done => TaskStatus::Coding,
+                    AgentStatus::Blocked => TaskStatus::BlockedUser,
                 };
                 let change = WriteBack {
                     spec,

@@ -46,6 +46,7 @@ pub fn room_for(slot: &AgentSlot, snapshot: &Snapshot) -> RoomId {
         SlotStatus::Working
         | SlotStatus::BlockedUser
         | SlotStatus::PausedHotfix
+        | SlotStatus::Error
         | SlotStatus::WakingUp => working_room(slot, snapshot),
     }
 }

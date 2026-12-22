@@ -393,6 +393,7 @@ impl<D: FoundryDb> Integrator<D> {
             let id = uuid::Uuid::new_v4().to_string();
             self.repo
                 .put(QuestionRecord {
+                    severity: None,
                     id: id.clone(),
                     sprint: task.as_ref().and_then(|t| t.sprint.clone()),
                     task: pull.task.clone(),
@@ -427,9 +428,9 @@ impl<D: FoundryDb> Integrator<D> {
         }
 
         if !ask.is_empty() {
-            self.set_task(&pull.task, TaskStatus::Blocked).await?;
+            self.set_task(&pull.task, TaskStatus::BlockedUser).await?;
         } else if !clear.is_empty() {
-            self.set_task(&pull.task, TaskStatus::Pending).await?;
+            self.set_task(&pull.task, TaskStatus::Queued).await?;
         }
         if let Some(id) = &pull.task {
             self.repo
@@ -591,9 +592,9 @@ impl<D: FoundryDb> Integrator<D> {
             .update::<TaskRecord>(&task.id, |t| {
                 t.retry_count = retries;
                 t.status = if breaker {
-                    TaskStatus::Blocked
+                    TaskStatus::BlockedUser
                 } else {
-                    TaskStatus::Pending
+                    TaskStatus::Queued
                 };
             })
             .await
@@ -678,6 +679,7 @@ impl<D: FoundryDb> Integrator<D> {
         let id = uuid::Uuid::new_v4().to_string();
         self.repo
             .put(QuestionRecord {
+                severity: None,
                 id: id.clone(),
                 sprint: task.and_then(|t| t.sprint),
                 task: pull.task.clone(),

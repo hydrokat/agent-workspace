@@ -43,10 +43,15 @@ pub enum Table {
     KbQueryCache,
     AgentMessage,
     AuditLog,
+    SchemaVersion,
+    TokenLedger,
+    ReviewCycle,
+    DeployRun,
+    Idea,
 }
 
 impl Table {
-    pub const ALL: [Table; 11] = [
+    pub const ALL: [Table; 16] = [
         Table::FactoryState,
         Table::Spec,
         Table::Sprint,
@@ -58,6 +63,11 @@ impl Table {
         Table::KbQueryCache,
         Table::AgentMessage,
         Table::AuditLog,
+        Table::SchemaVersion,
+        Table::TokenLedger,
+        Table::ReviewCycle,
+        Table::DeployRun,
+        Table::Idea,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -73,8 +83,38 @@ impl Table {
             Table::KbQueryCache => "kb_query_cache",
             Table::AgentMessage => "agent_message",
             Table::AuditLog => "audit_log",
+            Table::SchemaVersion => "schema_version",
+            Table::TokenLedger => "token_ledger",
+            Table::ReviewCycle => "review_cycle",
+            Table::DeployRun => "deploy_run",
+            Table::Idea => "idea",
         }
     }
+}
+
+/// One write of a batch that `FoundryDb::apply` makes all or nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Write {
+    Upsert {
+        table: Table,
+        id: String,
+        doc: Value,
+    },
+    Delete {
+        table: Table,
+        id: String,
+    },
+}
+
+/// The most writes one batch may hold, so a transaction stays bounded.
+pub const MAX_BATCH_WRITES: usize = 10_000;
+
+/// Which records `FoundryDb::sum` adds up: all of them, or those whose `equals`
+/// field holds the value and whose `since` field is at least the number.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SumFilter {
+    pub equals: Option<(&'static str, String)>,
+    pub since: Option<(&'static str, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +199,18 @@ pub trait FoundryDb: Send + Sync + 'static {
         id: &str,
     ) -> impl Future<Output = Result<(), FoundryDbError>> + Send;
 
+    /// Applies every write or none of them.
+    fn apply(&self, writes: Vec<Write>) -> impl Future<Output = Result<(), FoundryDbError>> + Send;
+
+    /// The sum of each numeric field over the records the filter selects, computed
+    /// by the database. A field that is missing or not a number counts as 0.
+    fn sum(
+        &self,
+        table: Table,
+        fields: &[&'static str],
+        filter: &SumFilter,
+    ) -> impl Future<Output = Result<Vec<f64>, FoundryDbError>> + Send;
+
     /// Changes committed after this call returns.
     fn watch(
         &self,
@@ -171,6 +223,41 @@ pub(crate) fn validate_id(id: &str) -> Result<(), FoundryDbError> {
         return Err(FoundryDbError::InvalidInput(format!(
             "record id must be 1 to {MAX_RECORD_ID_BYTES} bytes with no control characters"
         )));
+    }
+    Ok(())
+}
+
+/// Field names are written into queries, so only plain lowercase names pass.
+pub(crate) fn validate_field(name: &str) -> Result<(), FoundryDbError> {
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    if plain {
+        return Ok(());
+    }
+    Err(FoundryDbError::InvalidInput(format!(
+        "field name {name:?} is not a plain lowercase name"
+    )))
+}
+
+pub(crate) fn check_batch(writes: &[Write]) -> Result<(), FoundryDbError> {
+    if writes.len() > MAX_BATCH_WRITES {
+        return Err(FoundryDbError::InvalidInput(format!(
+            "a batch holds at most {MAX_BATCH_WRITES} writes"
+        )));
+    }
+    for write in writes {
+        match write {
+            Write::Upsert { id, doc, .. } => {
+                validate_id(id)?;
+                if !doc.is_object() {
+                    return Err(FoundryDbError::InvalidInput(
+                        "record must be a JSON object".to_string(),
+                    ));
+                }
+            }
+            Write::Delete { id, .. } => validate_id(id)?,
+        }
     }
     Ok(())
 }

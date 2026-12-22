@@ -39,7 +39,7 @@ fn task(id: &str, retries: u32) -> TaskRecord {
         owned_paths: vec![],
         depends_on: vec![],
         verify_cmd: None,
-        status: TaskStatus::InProgress,
+        status: TaskStatus::Coding,
         objectives_done: 2,
         objectives_total: 4,
         progress_pct: 50.0,

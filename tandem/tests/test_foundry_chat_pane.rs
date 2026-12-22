@@ -59,6 +59,7 @@ fn app() -> FoundryApp {
 
 fn question(id: &str, kind: QuestionKind, prompt: &str, options: &[&str]) -> QuestionRecord {
     QuestionRecord {
+        severity: None,
         id: id.into(),
         sprint: None,
         task: None,
@@ -805,6 +806,7 @@ async fn a_dwarf_is_dismissed_and_woken_by_name_or_slot() {
     let desk = desk(&[]);
     desk.repo
         .put(AgentSlot {
+            role: None,
             id: "slot-2".into(),
             slot_index: 2,
             dwarf_name: "Doren Runecarver".into(),

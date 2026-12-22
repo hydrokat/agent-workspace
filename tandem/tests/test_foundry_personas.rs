@@ -190,7 +190,7 @@ async fn the_gate_warden_is_summoned_to_deliver_a_finished_sprint() {
         owned_paths: vec![],
         depends_on: vec![],
         verify_cmd: None,
-        status: TaskStatus::Done,
+        status: TaskStatus::PrOpen,
         objectives_done: 1,
         objectives_total: 1,
         progress_pct: 100.0,

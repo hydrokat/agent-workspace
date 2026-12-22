@@ -4,7 +4,7 @@
 pub const SCHEMA: &str = r#"-- Canonical Foundry schema. tandem applies it on every open.
 
 DEFINE TABLE OVERWRITE factory_state SCHEMAFULL;
-DEFINE FIELD OVERWRITE status ON factory_state TYPE string;
+DEFINE FIELD OVERWRITE status ON factory_state TYPE string ASSERT $value INSIDE ['IDLE', 'IDEA_INTAKE', 'PLANNING', 'PLAN_REVIEW', 'EXECUTING_SPRINT', 'VERIFYING', 'CLEANUP', 'HOTFIX_PREEMPT'];
 DEFINE FIELD OVERWRITE current_spec ON factory_state TYPE option<string>;
 DEFINE FIELD OVERWRITE current_sprint ON factory_state TYPE option<string>;
 DEFINE FIELD OVERWRITE max_workers ON factory_state TYPE int;
@@ -39,7 +39,7 @@ DEFINE FIELD OVERWRITE content_hash ON task TYPE option<string>;
 DEFINE FIELD OVERWRITE owned_paths ON task TYPE array<string>;
 DEFINE FIELD OVERWRITE depends_on ON task TYPE array<string>;
 DEFINE FIELD OVERWRITE verify_cmd ON task TYPE option<string>;
-DEFINE FIELD OVERWRITE status ON task TYPE string;
+DEFINE FIELD OVERWRITE status ON task TYPE string ASSERT $value INSIDE ['QUEUED', 'CODING', 'PR_OPEN', 'IN_REVIEW', 'REMEDIATING', 'WAITING_CI', 'MERGE_READY', 'MERGED', 'BLOCKED_USER', 'FAILED'];
 DEFINE FIELD OVERWRITE objectives_done ON task TYPE int;
 DEFINE FIELD OVERWRITE objectives_total ON task TYPE int;
 DEFINE FIELD OVERWRITE progress_pct ON task TYPE number;
@@ -57,7 +57,8 @@ DEFINE FIELD OVERWRITE options ON question TYPE array<string>;
 DEFINE FIELD OVERWRITE answer ON question TYPE option<string>;
 DEFINE FIELD OVERWRITE kb_checked_paths ON question TYPE array<string>;
 DEFINE FIELD OVERWRITE kb_vagueness_reason ON question TYPE option<string>;
-DEFINE FIELD OVERWRITE status ON question TYPE string ASSERT $value INSIDE ['PENDING', 'ANSWERED'];
+DEFINE FIELD OVERWRITE severity ON question TYPE option<string> ASSERT $value = NONE OR $value INSIDE ['CRITICAL', 'DESTRUCTIVE', 'ESCALATED'];
+DEFINE FIELD OVERWRITE status ON question TYPE string ASSERT $value INSIDE ['PENDING', 'ANSWERED', 'DISMISSED'];
 DEFINE FIELD OVERWRITE actor ON question TYPE object FLEXIBLE;
 
 DEFINE TABLE OVERWRITE agent_slot SCHEMAFULL;
@@ -65,7 +66,8 @@ DEFINE FIELD OVERWRITE slot_index ON agent_slot TYPE int;
 DEFINE FIELD OVERWRITE dwarf_name ON agent_slot TYPE string;
 DEFINE FIELD OVERWRITE dwarf_role ON agent_slot TYPE string;
 DEFINE FIELD OVERWRITE tech_role ON agent_slot TYPE string;
-DEFINE FIELD OVERWRITE status ON agent_slot TYPE string ASSERT $value INSIDE ['WORKING', 'IDLE_PUB', 'BLOCKED_USER', 'PAUSED_HOTFIX', 'TERMINATED_QUARTERS', 'WAKING_UP'];
+DEFINE FIELD OVERWRITE role ON agent_slot TYPE option<string> ASSERT $value = NONE OR $value INSIDE ['PLANNER', 'CODER', 'REVIEWER', 'INTEGRATOR', 'HOTFIXER'];
+DEFINE FIELD OVERWRITE status ON agent_slot TYPE string ASSERT $value INSIDE ['WORKING', 'IDLE_PUB', 'BLOCKED_USER', 'PAUSED_HOTFIX', 'TERMINATED_QUARTERS', 'WAKING_UP', 'ERROR'];
 DEFINE FIELD OVERWRITE current_task ON agent_slot TYPE option<string>;
 DEFINE FIELD OVERWRITE pid ON agent_slot TYPE option<int>;
 DEFINE FIELD OVERWRITE heartbeat_at ON agent_slot TYPE option<number>;
@@ -131,4 +133,59 @@ DEFINE FIELD OVERWRITE actor ON audit_log TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE action ON audit_log TYPE string;
 DEFINE FIELD OVERWRITE subject ON audit_log TYPE string;
 DEFINE FIELD OVERWRITE details ON audit_log TYPE object FLEXIBLE;
+
+DEFINE TABLE OVERWRITE schema_version SCHEMAFULL;
+DEFINE FIELD OVERWRITE version ON schema_version TYPE int;
+DEFINE FIELD OVERWRITE migrated_at ON schema_version TYPE number;
+
+DEFINE TABLE OVERWRITE token_ledger SCHEMAFULL;
+DEFINE FIELD OVERWRITE run ON token_ledger TYPE option<string>;
+DEFINE FIELD OVERWRITE task ON token_ledger TYPE option<string>;
+DEFINE FIELD OVERWRITE sprint ON token_ledger TYPE option<string>;
+DEFINE FIELD OVERWRITE slot ON token_ledger TYPE option<int>;
+DEFINE FIELD OVERWRITE model ON token_ledger TYPE string;
+DEFINE FIELD OVERWRITE input_tokens ON token_ledger TYPE int ASSERT $value >= 0;
+DEFINE FIELD OVERWRITE output_tokens ON token_ledger TYPE int ASSERT $value >= 0;
+DEFINE FIELD OVERWRITE cache_read_tokens ON token_ledger TYPE int ASSERT $value >= 0;
+DEFINE FIELD OVERWRITE cache_write_tokens ON token_ledger TYPE int ASSERT $value >= 0;
+DEFINE FIELD OVERWRITE cost_usd ON token_ledger TYPE number;
+DEFINE FIELD OVERWRITE at ON token_ledger TYPE number;
+DEFINE INDEX IF NOT EXISTS token_ledger_sprint ON token_ledger FIELDS sprint;
+DEFINE INDEX IF NOT EXISTS token_ledger_at ON token_ledger FIELDS at;
+
+DEFINE TABLE OVERWRITE review_cycle SCHEMAFULL;
+DEFINE FIELD OVERWRITE task ON review_cycle TYPE string;
+DEFINE FIELD OVERWRITE pull_request ON review_cycle TYPE string;
+DEFINE FIELD OVERWRITE head_sha ON review_cycle TYPE string;
+DEFINE FIELD OVERWRITE round ON review_cycle TYPE int;
+DEFINE FIELD OVERWRITE verdict ON review_cycle TYPE string ASSERT $value INSIDE ['PASS', 'CHANGES_REQUESTED', 'BLOCKED'];
+DEFINE FIELD OVERWRITE blocking_issues ON review_cycle TYPE int;
+DEFINE FIELD OVERWRITE summary ON review_cycle TYPE option<string>;
+DEFINE FIELD OVERWRITE reviewer_slot ON review_cycle TYPE option<int>;
+DEFINE FIELD OVERWRITE at ON review_cycle TYPE number;
+DEFINE INDEX IF NOT EXISTS review_cycle_pull_request ON review_cycle FIELDS pull_request;
+
+DEFINE TABLE OVERWRITE deploy_run SCHEMAFULL;
+DEFINE FIELD OVERWRITE sprint ON deploy_run TYPE string;
+DEFINE FIELD OVERWRITE status ON deploy_run TYPE string ASSERT $value INSIDE ['PENDING', 'DEPLOYING', 'PROBING', 'HEALTHY', 'FAILED', 'TIMED_OUT'];
+DEFINE FIELD OVERWRITE workflow ON deploy_run TYPE option<string>;
+DEFINE FIELD OVERWRITE external_run_id ON deploy_run TYPE option<string>;
+DEFINE FIELD OVERWRITE health_url ON deploy_run TYPE option<string>;
+DEFINE FIELD OVERWRITE http_status ON deploy_run TYPE option<int>;
+DEFINE FIELD OVERWRITE version ON deploy_run TYPE option<string>;
+DEFINE FIELD OVERWRITE error_log ON deploy_run TYPE option<string>;
+DEFINE FIELD OVERWRITE started_at ON deploy_run TYPE number;
+DEFINE FIELD OVERWRITE finished_at ON deploy_run TYPE option<number>;
+
+DEFINE TABLE OVERWRITE idea SCHEMAFULL;
+DEFINE FIELD OVERWRITE title ON idea TYPE string;
+DEFINE FIELD OVERWRITE text ON idea TYPE string;
+DEFINE FIELD OVERWRITE status ON idea TYPE string ASSERT $value INSIDE ['INBOX', 'ASSESSING', 'ASSESSED', 'CHOSEN', 'REJECTED'];
+DEFINE FIELD OVERWRITE feasibility_path ON idea TYPE option<string>;
+DEFINE FIELD OVERWRITE verdict ON idea TYPE option<string>;
+DEFINE FIELD OVERWRITE options ON idea TYPE array<string>;
+DEFINE FIELD OVERWRITE chosen_option ON idea TYPE option<int>;
+DEFINE FIELD OVERWRITE spec ON idea TYPE option<string>;
+DEFINE FIELD OVERWRITE actor ON idea TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE created_at ON idea TYPE number;
 "#;

@@ -62,7 +62,7 @@ pub fn ready_tasks(tasks: &[TaskRecord], sprint: &str, limits: Limits) -> Vec<St
     let running: Vec<&TaskRecord> = tasks
         .iter()
         .filter(in_sprint)
-        .filter(|t| t.status == TaskStatus::InProgress)
+        .filter(|t| t.status == TaskStatus::Coding)
         .collect();
 
     let reserved = usize::from(limits.reserve_integrator);
@@ -80,7 +80,7 @@ pub fn ready_tasks(tasks: &[TaskRecord], sprint: &str, limits: Limits) -> Vec<St
     let mut pending: Vec<&TaskRecord> = tasks
         .iter()
         .filter(in_sprint)
-        .filter(|t| t.status == TaskStatus::Pending)
+        .filter(|t| t.status == TaskStatus::Queued)
         .collect();
     pending.sort_by(|a, b| a.id.cmp(&b.id));
 
@@ -140,7 +140,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
         let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
         let pull_requests_waiting = tasks
             .iter()
-            .any(|t| t.sprint.as_deref() == Some(sprint) && t.status == TaskStatus::Done);
+            .any(|t| t.sprint.as_deref() == Some(sprint) && t.status.awaits_merge());
         let limits = Limits {
             max_workers: self.max_workers,
             reserve_integrator: pull_requests_waiting,
@@ -150,7 +150,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
 
     pub(crate) async fn running_task(&self, id: &str) -> Result<TaskRecord, OrchestratorError> {
         match self.repo.get::<TaskRecord>(id).await.map_err(storage)? {
-            Some(task) if task.status == TaskStatus::InProgress => Ok(task),
+            Some(task) if task.status == TaskStatus::Coding => Ok(task),
             _ => Err(OrchestratorError::NotReady(format!(
                 "{id} is not a running task"
             ))),
@@ -187,7 +187,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
         task.retry_count += 1;
         let blocked = task.retry_count >= MAX_RETRIES;
         if blocked {
-            task.status = TaskStatus::Blocked;
+            task.status = TaskStatus::BlockedUser;
         }
         let outcome = Failure {
             retry_count: task.retry_count,
@@ -223,7 +223,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
         }
         let _writes = self.repo.write_guard().await;
         let blocked = |task: &TaskRecord| {
-            task.status == TaskStatus::Blocked && task.retry_count >= MAX_RETRIES
+            task.status == TaskStatus::BlockedUser && task.retry_count >= MAX_RETRIES
         };
         let mut task = match self
             .repo
@@ -238,7 +238,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
                 )));
             }
         };
-        task.status = TaskStatus::Pending;
+        task.status = TaskStatus::Queued;
         task.retry_count = 0;
         self.repo.put(task).await.map_err(storage)?;
         self.repo
@@ -288,6 +288,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
         let id = uuid::Uuid::new_v4().to_string();
         self.repo
             .put(QuestionRecord {
+                severity: None,
                 id: id.clone(),
                 sprint: task.sprint.clone(),
                 task: Some(task_id.to_string()),
@@ -305,7 +306,7 @@ impl<D: FoundryDb> TaskScheduler<D> {
             })
             .await
             .map_err(storage)?;
-        task.status = TaskStatus::Blocked;
+        task.status = TaskStatus::BlockedUser;
         self.repo.put(task).await.map_err(storage)?;
         self.free_slot(task_id).await?;
         Ok(id)
@@ -344,10 +345,10 @@ impl<D: FoundryDb> TaskScheduler<D> {
             .await
             .map_err(storage)?
             && !waiting
-            && task.status == TaskStatus::Blocked
+            && task.status == TaskStatus::BlockedUser
             && task.retry_count < MAX_RETRIES
         {
-            task.status = TaskStatus::Pending;
+            task.status = TaskStatus::Queued;
             self.repo.put(task).await.map_err(storage)?;
         }
         Ok(question)

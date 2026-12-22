@@ -493,7 +493,7 @@ impl<D: FoundryDb> WorkerRunner<D> {
         let worktree = cwd.display().to_string();
         self.repo
             .update::<TaskRecord>(&spec.task, |record| {
-                record.status = TaskStatus::InProgress;
+                record.status = TaskStatus::Coding;
                 record.worktree_path = Some(worktree);
             })
             .await

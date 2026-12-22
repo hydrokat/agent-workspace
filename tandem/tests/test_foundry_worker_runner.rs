@@ -205,6 +205,7 @@ async fn fixture(script: Script, config: RunnerConfig) -> Fixture {
 
 fn slot(index: u32, status: SlotStatus) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: format!("Dwarf {index}"),
@@ -317,7 +318,7 @@ async fn a_worker_run_is_recorded_with_its_tokens_and_cost() {
     assert_eq!(slot.current_task, None);
     assert_eq!(slot.last_task.as_deref(), Some(TASK_ID));
     let task: TaskRecord = fx.repo.get(TASK_ID).await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::InProgress);
+    assert_eq!(task.status, TaskStatus::Coding);
     assert_eq!(
         task.worktree_path.as_deref(),
         Some(worktree.canonicalize().unwrap().to_str().unwrap())

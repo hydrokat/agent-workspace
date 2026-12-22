@@ -1,0 +1,50 @@
+{
+  "factory_state": {
+    "main": {"status": "EXECUTING_SPRINT", "current_spec": "p-001-demo", "current_sprint": "s-001-demo", "max_workers": 4, "preempt_stack": []}
+  },
+  "spec": {
+    "p-001-demo": {"file_path": "specs/p-001-demo/impl.md", "content_hash": "h-spec", "status": "in_progress", "progress_pct": 40.0, "is_hotfix": false, "synced_at": 10.0}
+  },
+  "sprint": {
+    "s-001-demo": {"file_path": "sprints/s-001-demo/sprint.md", "content_hash": "h-sprint", "status": "open", "progress_pct": 40.0, "is_hotfix": false, "staging_url": "https://staging.example.test", "synced_at": 10.0}
+  },
+  "task": {
+    "p-001-demo/t-001": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-001", "title": "Queued", "owned_paths": ["src/a"], "depends_on": [], "status": "PENDING", "objectives_done": 0, "objectives_total": 3, "progress_pct": 0.0, "retry_count": 0, "review_rounds": 0},
+    "p-001-demo/t-002": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-002", "title": "Coding", "owned_paths": ["src/b"], "depends_on": ["t-001"], "status": "IN_PROGRESS", "objectives_done": 1, "objectives_total": 3, "progress_pct": 33.3, "worktree_path": ".factory/worktrees/t-002", "branch_name": "foundry/t-002", "retry_count": 1, "review_rounds": 0},
+    "p-001-demo/t-003": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-003", "title": "Blocked", "owned_paths": ["src/c"], "depends_on": [], "verify_cmd": "cargo test", "status": "BLOCKED", "objectives_done": 0, "objectives_total": 2, "progress_pct": 0.0, "retry_count": 3, "review_rounds": 0},
+    "p-001-demo/t-004": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-004", "title": "Done with a pull request", "owned_paths": ["src/d"], "depends_on": [], "status": "DONE", "objectives_done": 2, "objectives_total": 2, "progress_pct": 100.0, "branch_name": "foundry/t-004", "retry_count": 0, "review_rounds": 1},
+    "p-001-demo/t-005": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-005", "title": "Done, not yet published", "owned_paths": ["src/e"], "depends_on": [], "status": "DONE", "objectives_done": 2, "objectives_total": 2, "progress_pct": 100.0, "retry_count": 0, "review_rounds": 0},
+    "p-001-demo/t-006": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-006", "title": "Merged", "owned_paths": ["src/f"], "depends_on": [], "status": "MERGED", "objectives_done": 2, "objectives_total": 2, "progress_pct": 100.0, "retry_count": 0, "review_rounds": 2},
+    "p-001-demo/t-007": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-007", "title": "Failed", "owned_paths": ["src/g"], "depends_on": [], "status": "FAILED", "objectives_done": 0, "objectives_total": 1, "progress_pct": 0.0, "retry_count": 3, "review_rounds": 0},
+    "p-001-demo/t-008": {"spec": "p-001-demo", "sprint": "s-001-demo", "code": "t-008", "title": "Done, pull request closed", "owned_paths": ["src/h"], "depends_on": [], "status": "DONE", "objectives_done": 1, "objectives_total": 1, "progress_pct": 100.0, "retry_count": 0, "review_rounds": 0}
+  },
+  "pull_request": {
+    "pr-41": {"task": "p-001-demo/t-004", "provider": "github", "pr_number": 41, "url": "https://github.com/o/r/pull/41", "head_branch": "foundry/t-004", "head_sha": "0123456789abcdef0123456789abcdef01234567", "ci_status": "PENDING", "review_status": "PENDING", "staging_status": "NOT_CONFIGURED", "state": "OPEN", "review_rounds": 1},
+    "pr-40": {"task": "p-001-demo/t-006", "provider": "github", "pr_number": 40, "url": "https://github.com/o/r/pull/40", "head_branch": "foundry/t-006", "head_sha": "89abcdef0123456789abcdef0123456789abcdef", "ci_status": "SUCCESS", "review_status": "APPROVED", "staging_status": "PASSED", "state": "MERGED", "review_rounds": 2, "open_review_issues": 0},
+    "pr-39": {"task": "p-001-demo/t-008", "provider": "github", "pr_number": 39, "url": "https://github.com/o/r/pull/39", "head_branch": "foundry/t-008", "head_sha": "fedcba9876543210fedcba9876543210fedcba98", "ci_status": "FAILURE", "review_status": "PENDING", "staging_status": "NOT_CONFIGURED", "state": "CLOSED", "review_rounds": 0}
+  },
+  "question": {
+    "q-1": {"sprint": "s-001-demo", "task": "p-001-demo/t-003", "kind": "DECISION", "prompt": "Which cache?", "options": ["redis", "memory"], "kb_checked_paths": ["knowledgebase/cache.md"], "status": "PENDING", "actor": {"kind": "agent", "id": "slot-2"}},
+    "q-2": {"sprint": "s-001-demo", "kind": "CI_RUNNER_ISSUE", "prompt": "Runner offline", "options": [], "answer": "retry", "kb_checked_paths": [], "status": "ANSWERED", "actor": {"kind": "system", "id": "poller"}}
+  },
+  "agent_slot": {
+    "slot-0": {"slot_index": 0, "dwarf_name": "Urist", "dwarf_role": "Overseer", "tech_role": "orchestrator", "status": "WORKING", "room": "hall", "pos_x": 1, "pos_y": 1, "activity": "", "mood": "upbeat", "prs_merged": 0},
+    "slot-1": {"slot_index": 1, "dwarf_name": "Mim", "dwarf_role": "Master of Forges", "tech_role": "backend developer", "status": "WORKING", "current_task": "p-001-demo/t-002", "pid": 4242, "heartbeat_at": 12.5, "room": "forge", "pos_x": 3, "pos_y": 4, "activity": "hammering", "mood": "focused", "last_task": "p-001-demo/t-006", "prs_merged": 1},
+    "slot-2": {"slot_index": 2, "dwarf_name": "Kib", "dwarf_role": "Scribe", "tech_role": "planner", "status": "IDLE_PUB", "room": "pub", "pos_x": 0, "pos_y": 0, "activity": "", "mood": "upbeat", "prs_merged": 0},
+    "slot-3": {"slot_index": 3, "dwarf_name": "Zon", "dwarf_role": "Inspector", "tech_role": "qa engineer", "status": "BLOCKED_USER", "room": "pub", "pos_x": 0, "pos_y": 0, "activity": "", "mood": "worried", "prs_merged": 0},
+    "slot-4": {"slot_index": 4, "dwarf_name": "Tun", "dwarf_role": "Gatekeeper", "tech_role": "integrator / qa", "status": "PAUSED_HOTFIX", "room": "pub", "pos_x": 0, "pos_y": 0, "activity": "", "mood": "upbeat", "prs_merged": 3},
+    "slot-5": {"slot_index": 5, "dwarf_name": "Ast", "dwarf_role": "Wanderer", "tech_role": "frontend developer", "status": "TERMINATED_QUARTERS", "room": "quarters", "pos_x": 0, "pos_y": 0, "activity": "", "mood": "sleepy", "prs_merged": 0}
+  },
+  "worker_run": {
+    "run-1": {"task": "p-001-demo/t-006", "sprint": "s-001-demo", "runner_type": "LOCAL_WORKTREE", "status": "DONE", "tokens_used": 1200, "cost_usd": 0.42, "log_path": ".factory/logs/run-1.log"}
+  },
+  "kb_query_cache": {
+    "kb-1": {"query_hash": "abc", "query_text": "Which cache?", "kb_fingerprint": "fp", "resolution": "VAGUE", "cited_paths": ["knowledgebase/cache.md"], "created_at": 1.0, "expires_at": 9999999999.0}
+  },
+  "agent_message": {
+    "msg-1": {"from_slot": 1, "to_slot": 4, "sprint": "s-001-demo", "task": "p-001-demo/t-006", "kind": "PR_READY", "payload": {"pr": 40}, "status": "ACKED", "created_at": 5.0}
+  },
+  "audit_log": {
+    "audit-1": {"at": 3.0, "actor": {"kind": "user", "id": "me"}, "action": "sprint.approve", "subject": "s-001-demo", "details": {}}
+  }
+}

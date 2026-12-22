@@ -141,10 +141,11 @@ pub(super) fn is_task_code(word: &str) -> bool {
 pub(super) fn parse_status(label: &str) -> Option<TaskStatus> {
     let label = label.trim_matches(['*', '_', ' ']).to_ascii_lowercase();
     [
-        ("pending", TaskStatus::Pending),
-        ("in progress", TaskStatus::InProgress),
-        ("blocked", TaskStatus::Blocked),
-        ("done", TaskStatus::Done),
+        ("pending", TaskStatus::Queued),
+        ("in progress", TaskStatus::Coding),
+        ("blocked", TaskStatus::BlockedUser),
+        // Done by hand means delivered outside the Foundry.
+        ("done", TaskStatus::Merged),
     ]
     .into_iter()
     .find(|(name, _)| label.starts_with(name))
@@ -153,10 +154,14 @@ pub(super) fn parse_status(label: &str) -> Option<TaskStatus> {
 
 pub(super) fn status_label(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Pending => "Pending",
-        TaskStatus::InProgress => "In Progress",
-        TaskStatus::Blocked | TaskStatus::Failed => "Blocked",
-        TaskStatus::Done | TaskStatus::Merged => "Done",
+        TaskStatus::Queued => "Pending",
+        TaskStatus::Coding | TaskStatus::Remediating => "In Progress",
+        TaskStatus::BlockedUser | TaskStatus::Failed => "Blocked",
+        TaskStatus::PrOpen
+        | TaskStatus::InReview
+        | TaskStatus::WaitingCi
+        | TaskStatus::MergeReady
+        | TaskStatus::Merged => "Done",
     }
 }
 

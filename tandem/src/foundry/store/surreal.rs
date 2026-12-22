@@ -16,8 +16,9 @@ use tokio::task::JoinSet;
 
 use super::SCHEMA;
 use super::{
-    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table,
-    guard_symlink, private_dir, private_file, storable, validate_id,
+    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, SumFilter, Table,
+    Write, check_batch, guard_symlink, private_dir, private_file, storable, validate_field,
+    validate_id,
 };
 
 const ENGINE_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,6 +61,11 @@ const fn live_query(table: Table) -> &'static str {
         Table::KbQueryCache => "LIVE SELECT * FROM kb_query_cache",
         Table::AgentMessage => "LIVE SELECT * FROM agent_message",
         Table::AuditLog => "LIVE SELECT * FROM audit_log",
+        Table::SchemaVersion => "LIVE SELECT * FROM schema_version",
+        Table::TokenLedger => "LIVE SELECT * FROM token_ledger",
+        Table::ReviewCycle => "LIVE SELECT * FROM review_cycle",
+        Table::DeployRun => "LIVE SELECT * FROM deploy_run",
+        Table::Idea => "LIVE SELECT * FROM idea",
     }
 }
 
@@ -120,11 +126,19 @@ impl SurrealKvDb {
             .await
             .and_then(|response| response.check())
             .map_err(backend)?;
-        Ok(Self {
+        let opened = Self {
             db,
             engine_lock,
             lock,
-        })
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        if let Err(error) = super::migrate::upgrade_schema(&opened, now).await {
+            opened.close().await;
+            return Err(error);
+        }
+        Ok(opened)
     }
 
     /// Returns once the engine has shut down and another writer may open the database.
@@ -198,6 +212,97 @@ impl FoundryDb for SurrealKvDb {
             .and_then(|response| response.check())
             .map_err(backend)?;
         Ok(())
+    }
+
+    async fn apply(&self, writes: Vec<Write>) -> Result<(), FoundryDbError> {
+        check_batch(&writes)?;
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let mut sql = String::from("BEGIN TRANSACTION;\n");
+        for (i, write) in writes.iter().enumerate() {
+            sql.push_str(&match write {
+                Write::Upsert { .. } => {
+                    format!("UPSERT type::record($tb{i}, $id{i}) CONTENT $doc{i} RETURN NONE;\n")
+                }
+                Write::Delete { .. } => format!("DELETE type::record($tb{i}, $id{i});\n"),
+            });
+        }
+        sql.push_str("COMMIT TRANSACTION;");
+        let mut query = self.db.query(sql);
+        for (i, write) in writes.into_iter().enumerate() {
+            let (table, id) = match &write {
+                Write::Upsert { table, id, .. } | Write::Delete { table, id } => {
+                    (*table, id.clone())
+                }
+            };
+            query = query
+                .bind((format!("tb{i}"), table.name()))
+                .bind((format!("id{i}"), id));
+            if let Write::Upsert { doc, .. } = write {
+                query = query.bind((format!("doc{i}"), storable(doc)?));
+            }
+        }
+        query
+            .await
+            .and_then(|response| response.check())
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn sum(
+        &self,
+        table: Table,
+        fields: &[&'static str],
+        filter: &SumFilter,
+    ) -> Result<Vec<f64>, FoundryDbError> {
+        if fields.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut columns = Vec::with_capacity(fields.len());
+        for (i, field) in fields.iter().enumerate() {
+            validate_field(field)?;
+            columns.push(format!("math::sum({field} ?? 0) AS s{i}"));
+        }
+        let mut conditions = Vec::new();
+        if let Some((field, _)) = &filter.equals {
+            validate_field(field)?;
+            conditions.push(format!("{field} = $equals"));
+        }
+        if let Some((field, _)) = &filter.since {
+            validate_field(field)?;
+            conditions.push(format!("{field} >= $since"));
+        }
+        let mut sql = format!("SELECT {} FROM type::table($tb)", columns.join(", "));
+        if !conditions.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conditions.join(" AND "));
+        }
+        sql.push_str(" GROUP ALL");
+        let mut query = self.db.query(sql).bind(("tb", table.name()));
+        if let Some((_, value)) = &filter.equals {
+            query = query.bind(("equals", value.clone()));
+        }
+        if let Some((_, since)) = filter.since {
+            query = query.bind(("since", since));
+        }
+        let mut response = query
+            .await
+            .and_then(|response| response.check())
+            .map_err(backend)?;
+        let value: DbValue = response.take(0).map_err(backend)?;
+        let row = match value.into_json_value() {
+            Value::Array(mut rows) if !rows.is_empty() => rows.swap_remove(0),
+            Value::Object(row) => Value::Object(row),
+            _ => Value::Null,
+        };
+        Ok((0..fields.len())
+            .map(|i| {
+                row.get(format!("s{i}"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+            })
+            .collect())
     }
 
     async fn watch(&self, tables: &[Table]) -> Result<ChangeStream, FoundryDbError> {

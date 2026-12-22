@@ -323,11 +323,7 @@ impl<D: FoundryDb> Orchestrator<D> {
         let mut tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
         tasks.retain(|task| task.sprint.as_deref() == Some(sprint));
         tasks.sort_by(|a, b| a.id.cmp(&b.id));
-        if tasks.is_empty()
-            || !tasks
-                .iter()
-                .all(|task| matches!(task.status, TaskStatus::Done | TaskStatus::Merged))
-        {
+        if tasks.is_empty() || !tasks.iter().all(|task| task.status.is_finished()) {
             return Err(OrchestratorError::NotReady(format!(
                 "coding for {sprint} is not finished"
             )));

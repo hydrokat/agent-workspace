@@ -186,6 +186,7 @@ fn task(code: &str, status: TaskStatus) -> TaskRecord {
 
 fn slot(index: u32, current: Option<&str>, status: SlotStatus) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: format!("Dwarf {index}"),
@@ -212,9 +213,9 @@ async fn executing(fx: &Fixture) {
     state.current_sprint = Some("s-001-demo".into());
     fx.repo.put(state).await.unwrap();
     for (code, status) in [
-        ("t-001", TaskStatus::InProgress),
-        ("t-002", TaskStatus::InProgress),
-        ("t-003", TaskStatus::Pending),
+        ("t-001", TaskStatus::Coding),
+        ("t-002", TaskStatus::Coding),
+        ("t-003", TaskStatus::Queued),
         ("t-004", TaskStatus::Merged),
     ] {
         fx.repo.put(task(code, status)).await.unwrap();
@@ -290,7 +291,7 @@ async fn a_hotfix_pauses_the_workers_and_pushes_the_interrupted_sprint() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(paused.status, TaskStatus::Pending);
+        assert_eq!(paused.status, TaskStatus::Queued);
         assert_eq!(
             paused.worktree_path.as_deref(),
             Some(&*format!("/work/{code}"))
@@ -432,7 +433,7 @@ async fn agent_cannot_preempt_sprint() {
     assert_eq!(state.status, FactoryStatus::ExecutingSprint);
     assert!(state.preempt_stack.is_empty());
     let running: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(running.status, TaskStatus::InProgress);
+    assert_eq!(running.status, TaskStatus::Coding);
     assert_eq!(audits(&fx.repo, "orchestrator.refused").await.len(), 2);
 }
 
@@ -525,7 +526,7 @@ async fn a_finished_hotfix_resumes_the_sprint_it_interrupted() {
     assert_eq!(fx.repo.factory_state().await.unwrap(), resumed);
 
     let paused: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(paused.status, TaskStatus::Pending);
+    assert_eq!(paused.status, TaskStatus::Queued);
     assert_eq!(paused.worktree_path.as_deref(), Some("/work/t-001"));
     let freed: AgentSlot = fx.repo.get("slot-1").await.unwrap().unwrap();
     assert_eq!(freed.status, SlotStatus::IdlePub);

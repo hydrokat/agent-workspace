@@ -111,7 +111,14 @@ impl Snapshot {
                 self.progress.remove(&(table, id.to_string()));
             }
             Table::AgentMessage => self.messages.retain(|m| m.id != id),
-            Table::FactoryState | Table::KbQueryCache | Table::AuditLog => {}
+            Table::FactoryState
+            | Table::KbQueryCache
+            | Table::AuditLog
+            | Table::SchemaVersion
+            | Table::TokenLedger
+            | Table::ReviewCycle
+            | Table::DeployRun
+            | Table::Idea => {}
         }
     }
 }
@@ -158,6 +165,7 @@ fn status_label(status: FactoryStatus) -> &'static str {
         FactoryStatus::Planning => "PLANNING",
         FactoryStatus::PlanReview => "PLAN_REVIEW",
         FactoryStatus::ExecutingSprint => "EXECUTING_SPRINT",
+        FactoryStatus::Verifying => "VERIFYING",
         FactoryStatus::Cleanup => "CLEANUP",
         FactoryStatus::HotfixPreempt => "HOTFIX_PREEMPT",
     }
@@ -395,6 +403,11 @@ impl FoundryApp {
                 snapshot.tasks.insert(task.id.clone(), task);
                 self.touch(&[Canvas, Strip]);
             }
+            FoundryEvent::LedgerUpdated(_) => self.touch(&[Footer]),
+            // Shown once the dashboard draws reviews, deploys and ideas (p-045).
+            FoundryEvent::ReviewCycleUpdated(_)
+            | FoundryEvent::DeployRunUpdated(_)
+            | FoundryEvent::IdeaUpdated(_) => {}
             FoundryEvent::ProgressUpdated {
                 table,
                 id,

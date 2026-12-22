@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
-use crate::foundry::store::models::{AgentSlot, SlotStatus};
+use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus};
 use crate::sanitize::clean;
 
 pub const MAX_NAME_CHARS: usize = 32;
@@ -160,6 +160,7 @@ impl DwarfPersona {
             dwarf_name: self.dwarf_name.clone(),
             dwarf_role: self.dwarf_role.clone(),
             tech_role: self.tech_role.clone(),
+            role: SlotRole::for_tech_role(&self.tech_role),
             status,
             current_task: None,
             pid: None,

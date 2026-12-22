@@ -107,23 +107,58 @@ screaming!(FactoryStatus {
     Planning,
     PlanReview,
     ExecutingSprint,
+    Verifying,
     Cleanup,
     HotfixPreempt,
 });
 screaming!(TaskStatus {
-    Pending,
-    InProgress,
-    Blocked,
-    Done,
+    Queued,
+    Coding,
+    PrOpen,
+    InReview,
+    Remediating,
+    WaitingCi,
+    MergeReady,
     Merged,
+    BlockedUser,
     Failed,
 });
+
+impl TaskStatus {
+    /// Coding is finished and the pull request is on its way to the merge.
+    pub fn awaits_merge(self) -> bool {
+        matches!(
+            self,
+            Self::PrOpen | Self::InReview | Self::Remediating | Self::WaitingCi | Self::MergeReady
+        )
+    }
+
+    /// Coding is finished: the pull request is open or merged.
+    pub fn is_finished(self) -> bool {
+        self.awaits_merge() || self == Self::Merged
+    }
+
+    /// From coding on, the Foundry owns the status and a Markdown edit does not
+    /// override it.
+    pub fn is_foundry_owned(self) -> bool {
+        self == Self::Coding || self.is_finished()
+    }
+}
 screaming!(QuestionKind {
     Decision,
     ReviewAmbiguity,
     CiRunnerIssue,
 });
-screaming!(QuestionStatus { Pending, Answered });
+screaming!(QuestionStatus {
+    Pending,
+    Answered,
+    Dismissed,
+});
+screaming!(QuestionSeverity {
+    Critical,
+    Destructive,
+    Escalated,
+});
 screaming!(SlotStatus {
     Working,
     IdlePub,
@@ -131,6 +166,54 @@ screaming!(SlotStatus {
     PausedHotfix,
     TerminatedQuarters,
     WakingUp,
+    Error,
+});
+screaming!(SlotRole {
+    Planner,
+    Coder,
+    Reviewer,
+    Integrator,
+    Hotfixer,
+});
+
+impl SlotRole {
+    /// The delivery role of a slot's fixed technical role; the orchestrator has none.
+    pub fn for_tech_role(tech_role: &str) -> Option<Self> {
+        let role = tech_role.to_ascii_lowercase();
+        if role == "orchestrator" {
+            None
+        } else if role.contains("integrator") {
+            Some(Self::Integrator)
+        } else if role.contains("planner") {
+            Some(Self::Planner)
+        } else if role.contains("qa") || role.contains("review") {
+            Some(Self::Reviewer)
+        } else if role.contains("hotfix") {
+            Some(Self::Hotfixer)
+        } else {
+            Some(Self::Coder)
+        }
+    }
+}
+screaming!(ReviewVerdict {
+    Pass,
+    ChangesRequested,
+    Blocked,
+});
+screaming!(DeployStatus {
+    Pending,
+    Deploying,
+    Probing,
+    Healthy,
+    Failed,
+    TimedOut,
+});
+screaming!(IdeaStatus {
+    Inbox,
+    Assessing,
+    Assessed,
+    Chosen,
+    Rejected,
 });
 screaming!(RunnerType {
     LocalWorktree,
@@ -292,6 +375,8 @@ pub struct QuestionRecord {
     pub kb_vagueness_reason: Option<String>,
     pub status: QuestionStatus,
     pub actor: Actor,
+    #[serde(default)]
+    pub severity: Option<QuestionSeverity>,
 }
 
 impl Record for QuestionRecord {
@@ -314,6 +399,8 @@ pub struct AgentSlot {
     pub dwarf_name: String,
     pub dwarf_role: String,
     pub tech_role: String,
+    #[serde(default)]
+    pub role: Option<SlotRole>,
     pub status: SlotStatus,
     pub current_task: Option<String>,
     pub pid: Option<u32>,
@@ -473,5 +560,121 @@ impl Record for AuditRecord {
     fn scrub(&mut self, context: &RedactContext) {
         scrub_text(&mut self.subject, context);
         scrub_json(&mut self.details, context);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenLedgerRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub run: Option<String>,
+    pub task: Option<String>,
+    pub sprint: Option<String>,
+    pub slot: Option<u32>,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: f64,
+    pub at: f64,
+}
+
+impl Record for TokenLedgerRecord {
+    const TABLE: Table = Table::TokenLedger;
+    record_id!();
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.cost_usd, self.at])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewCycleRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub task: String,
+    pub pull_request: String,
+    pub head_sha: String,
+    pub round: u32,
+    pub verdict: ReviewVerdict,
+    pub blocking_issues: u32,
+    pub summary: Option<String>,
+    pub reviewer_slot: Option<u32>,
+    pub at: f64,
+}
+
+impl Record for ReviewCycleRecord {
+    const TABLE: Table = Table::ReviewCycle;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_option(&mut self.summary, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.at])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeployRunRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub sprint: String,
+    pub status: DeployStatus,
+    pub workflow: Option<String>,
+    pub external_run_id: Option<String>,
+    pub health_url: Option<String>,
+    pub http_status: Option<u16>,
+    pub version: Option<String>,
+    pub error_log: Option<String>,
+    pub started_at: f64,
+    pub finished_at: Option<f64>,
+}
+
+impl Record for DeployRunRecord {
+    const TABLE: Table = Table::DeployRun;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_option(&mut self.health_url, context);
+        scrub_option(&mut self.error_log, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.started_at, self.finished_at.unwrap_or(0.0)])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdeaRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    pub status: IdeaStatus,
+    pub feasibility_path: Option<String>,
+    pub verdict: Option<String>,
+    pub options: Vec<String>,
+    pub chosen_option: Option<u32>,
+    pub spec: Option<String>,
+    pub actor: Actor,
+    pub created_at: f64,
+}
+
+impl Record for IdeaRecord {
+    const TABLE: Table = Table::Idea;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.title, context);
+        scrub_text(&mut self.text, context);
+        self.options.iter_mut().for_each(|o| scrub_text(o, context));
+        scrub_option(&mut self.verdict, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        require_finite(&[self.created_at])
     }
 }

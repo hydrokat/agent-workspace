@@ -15,8 +15,9 @@ use super::{Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table
 pub const BUS_CAPACITY: usize = 1024;
 pub const COALESCE_WINDOW: Duration = Duration::from_millis(33);
 
-/// The knowledgebase cache and the audit log are too chatty or too internal to push.
-const WATCHED: [Table; 9] = [
+/// The knowledgebase cache, the audit log and the schema stamp are too chatty or
+/// too internal to push.
+const WATCHED: [Table; 13] = [
     Table::FactoryState,
     Table::Spec,
     Table::Sprint,
@@ -26,6 +27,10 @@ const WATCHED: [Table; 9] = [
     Table::WorkerRun,
     Table::PullRequest,
     Table::AgentMessage,
+    Table::TokenLedger,
+    Table::ReviewCycle,
+    Table::DeployRun,
+    Table::Idea,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +49,10 @@ pub enum FoundryEvent {
     AgentSlotUpdated(AgentSlot),
     WorkerRunUpdated(WorkerRunRecord),
     PrUpdated(PullRequestRecord),
+    LedgerUpdated(TokenLedgerRecord),
+    ReviewCycleUpdated(ReviewCycleRecord),
+    DeployRunUpdated(DeployRunRecord),
+    IdeaUpdated(IdeaRecord),
     Removed {
         table: Table,
         id: String,
@@ -81,7 +90,9 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         Table::Task => record(id, doc).map(FoundryEvent::TaskUpdated),
         Table::Question => record::<QuestionRecord>(id, doc).map(|q| match q.status {
             QuestionStatus::Pending => FoundryEvent::QuestionPosted(q),
-            QuestionStatus::Answered => FoundryEvent::QuestionAnswered(q),
+            QuestionStatus::Answered | QuestionStatus::Dismissed => {
+                FoundryEvent::QuestionAnswered(q)
+            }
         }),
         // Only a new message is news; an acknowledgement is not.
         Table::AgentMessage if action == ChangeAction::Update => return None,
@@ -89,7 +100,11 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         Table::AgentSlot => record(id, doc).map(FoundryEvent::AgentSlotUpdated),
         Table::WorkerRun => record(id, doc).map(FoundryEvent::WorkerRunUpdated),
         Table::PullRequest => record(id, doc).map(FoundryEvent::PrUpdated),
-        Table::KbQueryCache | Table::AuditLog => return None,
+        Table::TokenLedger => record(id, doc).map(FoundryEvent::LedgerUpdated),
+        Table::ReviewCycle => record(id, doc).map(FoundryEvent::ReviewCycleUpdated),
+        Table::DeployRun => record(id, doc).map(FoundryEvent::DeployRunUpdated),
+        Table::Idea => record(id, doc).map(FoundryEvent::IdeaUpdated),
+        Table::KbQueryCache | Table::AuditLog | Table::SchemaVersion => return None,
     };
     Some(event.unwrap_or(FoundryEvent::ResyncRequired))
 }

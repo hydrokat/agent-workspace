@@ -744,6 +744,7 @@ async fn a_finished_hotfix_is_cleaned_and_the_interrupted_sprint_resumes() {
     });
     fx.repo.put(state).await.unwrap();
     let mut paused = AgentSlot {
+        role: None,
         id: "slot-1".into(),
         slot_index: 1,
         dwarf_name: "D".into(),
