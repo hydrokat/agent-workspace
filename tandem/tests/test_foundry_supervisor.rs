@@ -432,9 +432,14 @@ async fn while_one_coder_runs_no_other_task_starts() {
     fx.agents.push_hold(vec![]);
     fx.agents.push_hold(vec![]);
     let running = fx.start();
-    fx.until("the first run", async |fx| fx.agents.requests().len() == 1).await;
+    fx.until("the first run", async |fx| fx.agents.requests().len() == 1)
+        .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(fx.agents.requests().len(), 1, "a second coder started while the first runs");
+    assert_eq!(
+        fx.agents.requests().len(),
+        1,
+        "a second coder started while the first runs"
+    );
     assert_eq!(fx.task("t-002").await.status, TaskStatus::Queued);
     running.stop().await;
 }
