@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::commands::lookup_tmux_pane_role;
+use crate::foundry::config::FactoryConfig;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
@@ -16,6 +17,7 @@ use crate::foundry::orchestrator::integrator::{Integrator, IntegratorConfig};
 use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
 use crate::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use crate::foundry::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerControl};
+use crate::foundry::orchestrator::scheduler::TaskScheduler;
 use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
 use crate::foundry::orchestrator::vcs_poller::repository_of;
 use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
@@ -364,11 +366,24 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         {
             return Ok(built(step));
         }
-        self.repo
-            .answer_question(question, answer, user())
+        let answered = TaskScheduler::new(self.repo.clone(), &FactoryConfig::default())
+            .answer_question(question, answer, &user())
             .await
             .map_err(text)?;
-        Ok(Reply::Said("Answer recorded.".to_string()))
+        let requeued = match &answered.task {
+            Some(task) => self
+                .repo
+                .get::<TaskRecord>(task)
+                .await
+                .map_err(text)?
+                .is_some_and(|t| t.status == TaskStatus::Queued),
+            None => false,
+        };
+        Ok(Reply::Said(if requeued {
+            "Answer recorded. The task runs again with it.".to_string()
+        } else {
+            "Answer recorded.".to_string()
+        }))
     }
 
     async fn apply(&self, command: TransitionCommand, actor: Actor) -> Result<(), String> {

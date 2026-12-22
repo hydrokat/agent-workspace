@@ -323,8 +323,29 @@ failed run names why, such as `deadline`, `budget`, `api_key_source`,
 `invalid_output` or `line_too_large`. A run that goes past its deadline (an hour
 by default), or past its token budget, is stopped in steps: it is interrupted,
 then closed, then sent SIGTERM and finally SIGKILL, with every process it
-started. A decision the agent cannot take alone becomes a question in your inbox,
-and its task waits as `BLOCKED_USER` until the question is answered.
+started.
+
+Every agent's prompt carries the escalation policy:
+
+- An agent fixes compiler, lint and test failures, review findings, merge
+  conflicts, CI failures and staging configuration on its own, and never asks
+  about them.
+- It stops and asks, with 2 to 8 short options, before a destructive schema or
+  data change (`DESTRUCTIVE`), or before an authentication or security boundary
+  change, a breaking public API change or a paid dependency (`CRITICAL`). It
+  also asks about business rules that contradict each other (`ESCALATED`).
+
+The question is linked to its task, keeps at most nine options of 200
+characters, and blocks only that task: its slot is freed and other tasks keep
+going.
+
+- An `ESCALATED` question is first looked up in `knowledgebase/` and `docs/`.
+  If they settle it, the question is answered from there, with the files cited.
+- A `DESTRUCTIVE` or `CRITICAL` question always waits for you.
+- Your answer, or the knowledgebase's, puts the task back in the queue in the
+  worktree it already has, with the question and answer in its next prompt.
+- An agent cannot answer or dismiss a question. A dismissed question fails its
+  task.
 
 ### The planner
 

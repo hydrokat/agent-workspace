@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tandem::foundry::orchestrator::act::{SOCKET_VAR, TOKEN_VAR};
-use tandem::foundry::orchestrator::contract::BEHAVIORAL_CONTRACT;
+use tandem::foundry::orchestrator::contract::{BEHAVIORAL_CONTRACT, ESCALATION_POLICY};
 use tandem::foundry::orchestrator::preempt::WorkerControl;
 use tandem::foundry::runner::events::{Finding, FindingSeverity};
 use tandem::foundry::runner::mock::MockAgentRunner;
@@ -597,4 +597,46 @@ async fn a_missing_slot_or_task_is_refused_before_an_agent_starts() {
         Err(WorkerError::NoSuchTask(_))
     ));
     assert!(fx.agents.requests().is_empty());
+}
+
+#[tokio::test]
+async fn every_worker_prompt_carries_the_escalation_policy() {
+    let fx = fixture(config()).await;
+    fx.agents.push(vec![completed()]);
+    fx.agents.push(vec![completed()]);
+    fx.runner.run_worker(fx.spec(fx.worktree())).await.unwrap();
+    let mut review = fx.spec(fx.worktree());
+    review.read_only = true;
+    fx.runner.run_worker(review).await.unwrap();
+
+    let requests = fx.agents.requests();
+    assert_eq!(requests[0].role, SlotRole::Coder);
+    assert_eq!(requests[1].role, SlotRole::Reviewer);
+    for request in requests {
+        assert!(
+            request.prompt.contains(ESCALATION_POLICY),
+            "{:?}",
+            request.role
+        );
+    }
+    assert!(ESCALATION_POLICY.contains("DESTRUCTIVE") && ESCALATION_POLICY.contains("CRITICAL"));
+}
+
+#[tokio::test]
+async fn a_decision_keeps_at_most_nine_short_options() {
+    let fx = fixture(config()).await;
+    fx.agents.push(vec![RunnerEvent::DecisionRequired {
+        severity: QuestionSeverity::Critical,
+        prompt: "Which auth boundary?\u{1b}[2J".into(),
+        options: (0..12).map(|i| format!("{i}{}", "o".repeat(300))).collect(),
+    }]);
+
+    fx.runner.run_worker(fx.spec(fx.worktree())).await.unwrap();
+
+    let question: QuestionRecord = fx.repo.list().await.unwrap().remove(0);
+    assert_eq!(question.options.len(), 9);
+    assert!(question.options.iter().all(|o| o.chars().count() <= 200));
+    assert!(!question.prompt.contains('\u{1b}'), "{:?}", question.prompt);
+    assert_eq!(question.severity, Some(QuestionSeverity::Critical));
+    assert_eq!(question.task.as_deref(), Some(TASK_ID));
 }

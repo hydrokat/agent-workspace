@@ -16,7 +16,8 @@ use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use super::scheduler::{TaskScheduler, task_slug};
+use super::kb_resolver::KbResolver;
+use super::scheduler::{TaskScheduler, answers_for, task_slug};
 use super::state_machine::OrchestratorError;
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::git::GitManager;
@@ -143,6 +144,7 @@ pub struct Supervisor<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'st
     config: SupervisorConfig,
     done: mpsc::Sender<CodingDone>,
     delivery: Option<Arc<dyn TaskDelivery>>,
+    kb: Option<Arc<KbResolver<D>>>,
 }
 
 type Runs = JoinSet<CodingDone>;
@@ -167,7 +169,15 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             config,
             done,
             delivery: None,
+            kb: None,
         }
+    }
+
+    /// A decision a coder raises is looked up in the knowledgebase first, unless it
+    /// is destructive or critical. Without it, every decision goes to the user.
+    pub fn with_kb(mut self, kb: Arc<KbResolver<D>>) -> Self {
+        self.kb = Some(kb);
+        self
     }
 
     /// Every task whose coder succeeds is then delivered by `delivery`, before the
@@ -262,7 +272,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         }
     }
 
-    /// The task's coding worktree, recorded on the task, which leaves the queue.
+    /// The task's coding worktree, recorded on the task, which leaves the queue. A
+    /// task that runs again, after an answer, goes back into the worktree it has.
     async fn cut(&self, sprint: &str, task: &TaskRecord) -> Result<Worktree, OrchestratorError> {
         let git = self.git.clone();
         let (sprint, slug, base) = (
@@ -270,9 +281,17 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             task_slug(task),
             self.config.base_branch.clone(),
         );
-        let worktree = tokio::task::spawn_blocking(move || git.coding(&sprint, &slug, &base))
-            .await
-            .map_err(|e| OrchestratorError::Git(e.to_string()))??;
+        let earlier = task
+            .worktree_path
+            .clone()
+            .zip(task.branch_name.clone())
+            .filter(|(path, _)| std::path::Path::new(path).is_dir());
+        let worktree = tokio::task::spawn_blocking(move || match earlier {
+            Some((path, branch)) => git.existing(std::path::Path::new(&path), &branch),
+            None => git.coding(&sprint, &slug, &base),
+        })
+        .await
+        .map_err(|e| OrchestratorError::Git(e.to_string()))??;
         let (path, branch) = (worktree.path.display().to_string(), worktree.branch.clone());
         self.repo
             .update::<TaskRecord>(&task.id, |record| {
@@ -287,21 +306,26 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
 
     fn start(&self, runs: &mut Runs, task: String, slot: u32, worktree: Worktree) {
         let (workers, repo) = (self.workers.clone(), self.repo.clone());
-        let delivery = self.delivery.clone();
+        let (delivery, kb) = (self.delivery.clone(), self.kb.clone());
         runs.spawn(async move {
             let spec = WorkerSpec {
                 slot,
                 task: task.clone(),
                 worktree: worktree.path.clone(),
                 read_only: false,
-                answers: Vec::new(),
+                answers: answers_for(&repo, &task).await.unwrap_or_default(),
                 brief: None,
             };
             let outcome = workers.run_worker(spec).await.map_err(|e| e.to_string());
             if outcome.is_err() {
                 let _ = release_slot(&repo, slot, &task).await;
             }
-            let succeeded = matches!(&outcome, Ok(run) if run.status == RunStatus::Success);
+            let question = outcome.as_ref().ok().and_then(|run| run.question.clone());
+            if let (Some(question), Some(kb)) = (&question, &kb) {
+                let _ = kb.settle(question).await;
+            }
+            let succeeded = question.is_none()
+                && matches!(&outcome, Ok(run) if run.status == RunStatus::Success);
             let delivery = match delivery {
                 Some(delivery) if succeeded => Some(delivery.deliver(&task, slot, &worktree).await),
                 _ => None,

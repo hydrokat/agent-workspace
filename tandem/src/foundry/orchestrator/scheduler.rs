@@ -354,18 +354,73 @@ impl<D: FoundryDb> TaskScheduler<D> {
         Ok(question)
     }
 
+    /// Drops the user's question: the task it blocks will not be done, so it
+    /// fails and gives back any slot it still holds. Agents cannot dismiss.
+    pub async fn dismiss_question(&self, id: &str, actor: &Actor) -> Result<(), OrchestratorError> {
+        if actor.kind != ActorKind::User {
+            return Err(OrchestratorError::UserOnlyGate {
+                command: "DismissQuestion",
+            });
+        }
+        let task = {
+            let _writes = self.repo.write_guard().await;
+            let mut question = match self.repo.get::<QuestionRecord>(id).await.map_err(storage)? {
+                Some(question) if question.status == QuestionStatus::Pending => question,
+                _ => {
+                    return Err(OrchestratorError::NotReady(format!(
+                        "{id} is not a pending question"
+                    )));
+                }
+            };
+            question.status = QuestionStatus::Dismissed;
+            question.actor = actor.clone();
+            let task = question.task.clone();
+            self.repo.put(question).await.map_err(storage)?;
+            if let Some(task_id) = &task {
+                if let Some(mut record) = self
+                    .repo
+                    .get::<TaskRecord>(task_id)
+                    .await
+                    .map_err(storage)?
+                {
+                    record.status = TaskStatus::Failed;
+                    self.repo.put(record).await.map_err(storage)?;
+                }
+                self.free_slot(task_id).await?;
+            }
+            task
+        };
+        self.repo
+            .audit(
+                actor.clone(),
+                "question.dismissed",
+                id,
+                json!({ "task": task }),
+            )
+            .await
+            .map_err(storage)
+    }
+
     /// `(question, answer)` pairs to give the task's next run as context.
     pub async fn answers_for(
         &self,
         task_id: &str,
     ) -> Result<Vec<(String, String)>, OrchestratorError> {
-        let questions: Vec<QuestionRecord> = self.repo.list().await.map_err(storage)?;
-        let mut answered: Vec<(String, String)> = questions
-            .into_iter()
-            .filter(|q| q.task.as_deref() == Some(task_id))
-            .filter_map(|q| q.answer.map(|answer| (q.prompt, answer)))
-            .collect();
-        answered.sort();
-        Ok(answered)
+        answers_for(&self.repo, task_id).await
     }
+}
+
+/// `(question, answer)` pairs of the task's answered questions, for its next run.
+pub async fn answers_for<D: FoundryDb>(
+    repo: &Repo<D>,
+    task_id: &str,
+) -> Result<Vec<(String, String)>, OrchestratorError> {
+    let questions: Vec<QuestionRecord> = repo.list().await.map_err(storage)?;
+    let mut answered: Vec<(String, String)> = questions
+        .into_iter()
+        .filter(|q| q.task.as_deref() == Some(task_id) && q.status == QuestionStatus::Answered)
+        .filter_map(|q| q.answer.map(|answer| (q.prompt, answer)))
+        .collect();
+    answered.sort();
+    Ok(answered)
 }

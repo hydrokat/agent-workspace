@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use tandem::foundry::orchestrator::contract::ESCALATION_POLICY;
 use tandem::foundry::orchestrator::planner::{
     PLANNER_COMMANDS, Planner, PlannerConfig, PlannerError, PlannerMode,
 };
@@ -158,6 +159,7 @@ async fn a_planner_run_is_built_with_fixed_rules_and_recorded() {
     assert_eq!(req.deadline, Duration::from_secs(20));
     assert!(req.prompt.contains("Add dark mode"), "{}", req.prompt);
     assert!(req.prompt.contains("feasibility"), "{}", req.prompt);
+    assert!(req.prompt.contains(ESCALATION_POLICY), "{}", req.prompt);
 
     let run: WorkerRunRecord = ws.repo.get(&outcome.run_id).await.unwrap().unwrap();
     assert_eq!(run.status, "SUCCESS");

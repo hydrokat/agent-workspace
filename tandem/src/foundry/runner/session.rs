@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 use crate::foundry::orchestrator::act::{SOCKET_VAR, TOKEN_VAR};
-use crate::foundry::orchestrator::contract::BEHAVIORAL_CONTRACT;
+use crate::foundry::orchestrator::contract::{BEHAVIORAL_CONTRACT, ESCALATION_POLICY};
 use crate::foundry::orchestrator::preempt::WorkerControl;
 use crate::foundry::orchestrator::state_machine::OrchestratorError;
 #[cfg(unix)]
@@ -36,6 +36,10 @@ const MAX_PROMPT_FIELD: usize = 500;
 /// The most of a brief an agent is shown; a longer one keeps its end, where a CI
 /// log has its failure.
 pub const MAX_BRIEF_CHARS: usize = 32 * 1024;
+/// A question keeps at most this many options, each cut to [`MAX_OPTION_CHARS`].
+pub const MAX_OPTIONS: usize = 9;
+pub const MAX_OPTION_CHARS: usize = 200;
+const MAX_QUESTION_CHARS: usize = 4000;
 const EVENT_BUFFER: usize = 64;
 const DEFAULT_MODEL: &str = "claude-sonnet-4-6";
 
@@ -223,15 +227,16 @@ fn activity_label(text: &str) -> String {
 }
 
 fn one_line(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_PROMPT_FIELD)
-        .collect()
+    clean_line(text, MAX_PROMPT_FIELD)
+}
+
+fn clean_line(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 fn build_prompt(task: &TaskRecord, spec: &WorkerSpec) -> String {
     let mut prompt = format!(
-        "{BEHAVIORAL_CONTRACT}\n\nTask: {} ({})\nWork only inside the current directory, your task worktree.\n",
+        "{BEHAVIORAL_CONTRACT}\n{ESCALATION_POLICY}\n\nTask: {} ({})\nWork only inside the current directory, your task worktree.\n",
         task.id,
         one_line(&task.title)
     );
@@ -545,8 +550,12 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                         sprint: task.sprint.clone(),
                         task: Some(spec.task.clone()),
                         kind: QuestionKind::Decision,
-                        prompt,
-                        options,
+                        prompt: clean_line(&prompt, MAX_QUESTION_CHARS),
+                        options: options
+                            .iter()
+                            .take(MAX_OPTIONS)
+                            .map(|option| clean_line(option, MAX_OPTION_CHARS))
+                            .collect(),
                         answer: None,
                         kb_checked_paths: Vec::new(),
                         kb_vagueness_reason: None,

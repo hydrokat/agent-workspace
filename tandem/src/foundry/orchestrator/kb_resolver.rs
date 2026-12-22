@@ -14,6 +14,7 @@ use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::TaskScheduler;
 use super::state_machine::OrchestratorError;
 use crate::factory::redact::{RedactContext, redact};
+use crate::foundry::config::FactoryConfig;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
@@ -95,6 +96,15 @@ pub enum Routed {
     Escalated {
         question_id: String,
     },
+}
+
+/// Where a decision an agent raised went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    /// The knowledgebase answered it, and the task is queued again.
+    Answered { answer: String },
+    /// It waits for the user.
+    ToUser,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,6 +284,102 @@ impl<D: FoundryDb> KbResolver<D> {
                 cache_hit: false,
             },
         })
+    }
+
+    /// Settles a decision an agent raised, whose task already waits with its slot
+    /// free. A `DESTRUCTIVE` or `CRITICAL` decision always goes to the user, and
+    /// the knowledgebase is not read for it. Any other is looked up first: an
+    /// answer is recorded as the system's and queues the task again, with the
+    /// answer in its next prompt; otherwise the question records what was checked.
+    pub async fn settle(&self, question_id: &str) -> Result<Settled, OrchestratorError> {
+        let question = match self
+            .repo
+            .get::<QuestionRecord>(question_id)
+            .await
+            .map_err(storage)?
+        {
+            Some(question) if question.status == QuestionStatus::Pending => question,
+            _ => {
+                return Err(OrchestratorError::NotReady(format!(
+                    "{question_id} is not a pending question"
+                )));
+            }
+        };
+        let system = Actor {
+            kind: ActorKind::System,
+            id: "kb_resolver".to_string(),
+        };
+        if matches!(
+            question.severity,
+            Some(QuestionSeverity::Destructive | QuestionSeverity::Critical)
+        ) {
+            self.repo
+                .audit(
+                    system,
+                    "question.to_user",
+                    question_id,
+                    json!({ "reason": "severity", "severity": question.severity, "task": question.task }),
+                )
+                .await
+                .map_err(storage)?;
+            return Ok(Settled::ToUser);
+        }
+        let outcome = self
+            .resolve(&KbQuestion {
+                kind: question.kind,
+                prompt: question.prompt.clone(),
+            })
+            .await?;
+        match outcome {
+            KbOutcome::AnsweredFromKb {
+                answer,
+                cited_paths,
+                cache_hit,
+            } => {
+                let cited = cited_paths.clone();
+                self.repo
+                    .update::<QuestionRecord>(question_id, |q| q.kb_checked_paths = cited)
+                    .await
+                    .map_err(storage)?;
+                TaskScheduler::new(self.repo.clone(), &FactoryConfig::default())
+                    .answer_question(question_id, &answer, &system)
+                    .await?;
+                self.repo
+                    .audit(
+                        system,
+                        "question.kb_answered",
+                        question_id,
+                        json!({ "cited_paths": cited_paths, "cache_hit": cache_hit, "task": question.task }),
+                    )
+                    .await
+                    .map_err(storage)?;
+                Ok(Settled::Answered { answer })
+            }
+            KbOutcome::EscalateToUser {
+                kb_checked_paths,
+                vagueness_reason,
+                ..
+            } => {
+                let reason = vagueness_reason.clone();
+                self.repo
+                    .update::<QuestionRecord>(question_id, |q| {
+                        q.kb_checked_paths = kb_checked_paths;
+                        q.kb_vagueness_reason = Some(reason);
+                    })
+                    .await
+                    .map_err(storage)?;
+                self.repo
+                    .audit(
+                        system,
+                        "question.to_user",
+                        question_id,
+                        json!({ "reason": vagueness_reason, "task": question.task }),
+                    )
+                    .await
+                    .map_err(storage)?;
+                Ok(Settled::ToUser)
+            }
+        }
     }
 
     /// Resolves the question of a running task. An answer goes to the agent's

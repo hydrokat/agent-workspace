@@ -38,6 +38,7 @@ use crate::foundry::git::worktrees::SystemGit;
 use crate::foundry::orchestrator::delivery::{
     ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
 };
+use crate::foundry::orchestrator::kb_resolver::KbResolver;
 use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
 use crate::foundry::runner::AgentRunner;
@@ -314,7 +315,8 @@ impl Runtime {
             max_workers: self.config.max_workers,
         };
         let (done_tx, mut done) = mpsc::channel(SUPERVISOR_BUFFER);
-        let mut supervisor = Supervisor::new(self.repo.clone(), workers, git, config, done_tx);
+        let mut supervisor =
+            Supervisor::new(self.repo.clone(), workers, git, config, done_tx).with_kb(self.kb());
         if let Some(delivery) = delivery {
             supervisor = supervisor.with_delivery(delivery);
         }
@@ -356,6 +358,14 @@ impl Runtime {
         warning
     }
 
+    fn kb(&self) -> Arc<KbResolver<SurrealKvDb>> {
+        Arc::new(KbResolver::new(
+            self.repo.clone(),
+            self.sync.clone(),
+            self.workspace.clone(),
+        ))
+    }
+
     fn delivery<R: AgentRunner + 'static>(
         &self,
         workers: Arc<WorkerRunner<SurrealKvDb, R>>,
@@ -369,22 +379,28 @@ impl Runtime {
         let config = DeliveryConfig::new(&self.config, base);
         let repo = self.repo.clone();
         match remote.provider {
-            crate::prs::VcsProvider::GitHub => Arc::new(Delivery::new(
-                repo,
-                workers,
-                Arc::new(GhCli::system(code, remote)),
-                git,
-                checks,
-                config,
-            )),
-            crate::prs::VcsProvider::GitLab => Arc::new(Delivery::new(
-                repo,
-                workers,
-                Arc::new(GlabCli::system(code, remote)),
-                git,
-                checks,
-                config,
-            )),
+            crate::prs::VcsProvider::GitHub => Arc::new(
+                Delivery::new(
+                    repo,
+                    workers,
+                    Arc::new(GhCli::system(code, remote)),
+                    git,
+                    checks,
+                    config,
+                )
+                .with_kb(self.kb()),
+            ),
+            crate::prs::VcsProvider::GitLab => Arc::new(
+                Delivery::new(
+                    repo,
+                    workers,
+                    Arc::new(GlabCli::system(code, remote)),
+                    git,
+                    checks,
+                    config,
+                )
+                .with_kb(self.kb()),
+            ),
         }
     }
 

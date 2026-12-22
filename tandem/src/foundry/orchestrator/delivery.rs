@@ -28,7 +28,9 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::kb_resolver::{KbResolver, Settled};
 use super::preempt::ORCHESTRATOR_SLOT;
+use super::scheduler::answers_for;
 use super::state_machine::OrchestratorError;
 use super::supervisor::{DeliveryFuture, TaskDelivery, claim_slot, release_slot, slot_role};
 use super::vcs_poller::pull_request_id;
@@ -294,6 +296,9 @@ pub enum Delivered {
     MergeReady(String),
     /// The task waits for the user's answer to this question.
     Escalated(String),
+    /// A fix run asked this question: the task waits for its answer, or runs
+    /// again with it when the knowledgebase answered.
+    Asked(String),
 }
 
 /// Where the next pass of the loop stands.
@@ -330,6 +335,7 @@ pub struct Delivery<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: G
     git: Arc<GitManager<G>>,
     checks: Arc<dyn HostChecks>,
     config: DeliveryConfig,
+    kb: Option<Arc<KbResolver<D>>>,
 }
 
 impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'static>
@@ -351,7 +357,15 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             git,
             checks,
             config,
+            kb: None,
         }
+    }
+
+    /// A decision a fix run raises is looked up in the knowledgebase first, unless
+    /// it is destructive or critical.
+    pub fn with_kb(mut self, kb: Arc<KbResolver<D>>) -> Self {
+        self.kb = Some(kb);
+        self
     }
 
     /// Delivers `task`, whose coder has just finished in `worktree`. Anything that
@@ -367,10 +381,23 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             .await
             .map_err(storage)?
             .ok_or_else(|| OrchestratorError::NotReady(format!("no task {task}")))?;
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        let pull = pulls
+            .into_iter()
+            .find(|p| {
+                p.task.as_deref() == Some(task)
+                    && p.state == PrState::Open
+                    && p.head_branch == worktree.branch
+            })
+            .map(|p| Pull {
+                number: p.pr_number,
+                id: p.id,
+                url: p.url,
+            });
         let mut job = Job {
             worktree: worktree.path.clone(),
             branch: worktree.branch.clone(),
-            pull: None,
+            pull,
             review_fixes: 0,
             ci_fixes: record.retry_count,
             infra_reruns: 0,
@@ -828,6 +855,20 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             .run_agent(job, SlotRole::Coder, worktree, brief)
             .await?
         {
+            Ok((_, outcome)) if outcome.question.is_some() => {
+                let question = outcome.question.unwrap_or_default();
+                let answered = match &self.kb {
+                    Some(kb) => matches!(kb.settle(&question).await, Ok(Settled::Answered { .. })),
+                    None => false,
+                };
+                self.note(
+                    "delivery.asked",
+                    job,
+                    json!({ "question": question, "kb_answered": answered }),
+                )
+                .await?;
+                Ok(Next::Done(Delivered::Asked(question)))
+            }
             Ok((_, outcome)) if outcome.status == RunStatus::Success => {
                 job.summary = outcome.summary.or(job.summary.take());
                 Ok(Next::Again)
@@ -954,12 +995,17 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             }
             tokio::time::sleep(self.config.tick).await;
         };
+        let answers = if role == SlotRole::Coder {
+            answers_for(&self.repo, &task).await?
+        } else {
+            Vec::new()
+        };
         let spec = WorkerSpec {
             slot,
             task: task.clone(),
             worktree,
             read_only: role == SlotRole::Reviewer,
-            answers: Vec::new(),
+            answers,
             brief: Some(brief),
         };
         match self.workers.run_worker(spec).await {
@@ -1052,7 +1098,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         Box::pin(async move {
             match self.deliver_task(task, worktree).await {
                 Ok(Delivered::MergeReady(pr)) => Ok(format!("{pr} is ready to merge")),
-                Ok(Delivered::Escalated(question)) => {
+                Ok(Delivered::Escalated(question) | Delivered::Asked(question)) => {
                     Ok(format!("waiting for the answer to {question}"))
                 }
                 Err(error) => Err(error.to_string()),

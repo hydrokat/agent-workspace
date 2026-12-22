@@ -8,8 +8,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tandem::foundry::config::FactoryConfig;
 use tandem::foundry::git::GitManager;
 use tandem::foundry::git::worktrees::SystemGit;
+use tandem::foundry::orchestrator::scheduler::TaskScheduler;
 use tandem::foundry::orchestrator::supervisor::{
     CodingDone, Supervisor, SupervisorConfig, claim_coder_slot,
 };
@@ -155,6 +157,10 @@ impl Fixture {
     }
 
     fn start(&self) -> Running {
+        self.start_with(1)
+    }
+
+    fn start_with(&self, coders: usize) -> Running {
         let git = Arc::new(GitManager::new(
             self.root.join("code"),
             self.root.join(".factory"),
@@ -163,7 +169,7 @@ impl Fixture {
         let (done_tx, done) = mpsc::channel(4);
         let config = SupervisorConfig {
             base_branch: "trunk".into(),
-            coders: 1,
+            coders,
             tick: Duration::from_millis(20),
             max_workers: 5,
         };
@@ -441,5 +447,108 @@ async fn while_one_coder_runs_no_other_task_starts() {
         "a second coder started while the first runs"
     );
     assert_eq!(fx.task("t-002").await.status, TaskStatus::Queued);
+    running.stop().await;
+}
+
+fn decision() -> RunnerEvent {
+    RunnerEvent::DecisionRequired {
+        severity: QuestionSeverity::Destructive,
+        prompt: "Drop the legacy users table?".into(),
+        options: vec!["Keep it".into(), "Drop it".into()],
+    }
+}
+
+#[tokio::test]
+async fn a_decision_blocks_only_its_task_and_frees_its_slot() {
+    let fx = fixture().await;
+    fx.executing().await;
+    fx.agents.push(vec![decision()]);
+    fx.agents.push_hold(vec![]);
+    let running = fx.start_with(2);
+
+    fx.until("the sibling runs", async |fx| {
+        fx.agents.requests().len() == 2
+    })
+    .await;
+    fx.until("the task blocks", async |fx| {
+        fx.task("t-001").await.status == TaskStatus::BlockedUser
+    })
+    .await;
+    let slots: Vec<AgentSlot> = fx.repo.list().await.unwrap();
+    assert!(
+        slots
+            .iter()
+            .all(|s| s.current_task.as_deref() != Some("p-001-demo/t-001")),
+        "the blocked task holds no slot: {slots:?}"
+    );
+    let sibling = slots
+        .iter()
+        .find(|s| s.current_task.as_deref() == Some("p-001-demo/t-002"))
+        .expect("the sibling keeps its slot");
+    assert_eq!(sibling.status, SlotStatus::Working);
+    let questions: Vec<QuestionRecord> = fx.repo.list().await.unwrap();
+    let [question] = &questions[..] else {
+        panic!("{questions:?}")
+    };
+    assert_eq!(question.task.as_deref(), Some("p-001-demo/t-001"));
+    assert_eq!(question.severity, Some(QuestionSeverity::Destructive));
+    assert_eq!(question.status, QuestionStatus::Pending);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        fx.agents.requests().len(),
+        2,
+        "the blocked task is not started again"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_requeues_the_task_into_its_worktree_with_the_answer() {
+    let fx = fixture().await;
+    fx.repo
+        .update::<TaskRecord>("p-001-demo/t-002", |t| t.status = TaskStatus::Failed)
+        .await
+        .unwrap();
+    fx.executing().await;
+    fx.agents.push(vec![decision()]);
+    fx.agents.push(vec![RunnerEvent::Completed {
+        summary: "kept it".into(),
+        files_changed: vec![],
+    }]);
+    let running = fx.start();
+    fx.until("the task blocks", async |fx| {
+        fx.task("t-001").await.status == TaskStatus::BlockedUser
+    })
+    .await;
+    let question = fx.repo.list::<QuestionRecord>().await.unwrap().remove(0);
+    let scheduler = TaskScheduler::new(fx.repo.clone(), &FactoryConfig::default());
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "me".into(),
+    };
+    scheduler
+        .answer_question(&question.id, "Keep it", &user)
+        .await
+        .unwrap();
+
+    fx.until("the task runs again", async |fx| {
+        fx.agents.requests().len() == 2
+    })
+    .await;
+    let requests = fx.agents.requests();
+    assert_eq!(requests[1].cwd, requests[0].cwd, "the same worktree");
+    assert!(
+        requests[1].prompt.contains("Drop the legacy users table?")
+            && requests[1].prompt.contains("A: Keep it"),
+        "{}",
+        requests[1].prompt
+    );
+    assert_ne!(fx.task("t-001").await.status, TaskStatus::Failed);
+    let audit: Vec<AuditRecord> = fx.repo.list().await.unwrap();
+    assert!(
+        audit
+            .iter()
+            .all(|a| a.action != "supervisor.dispatch_failed")
+    );
     running.stop().await;
 }

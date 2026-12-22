@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use tandem::foundry::config::FactoryConfig;
 
 use tandem::foundry::orchestrator::kb_resolver::{
-    KbOutcome, KbQuestion, KbResolver, MAX_KB_FILE_BYTES, MAX_KB_FILES, Routed,
+    KbOutcome, KbQuestion, KbResolver, MAX_KB_FILE_BYTES, MAX_KB_FILES, Routed, Settled,
 };
 use tandem::foundry::orchestrator::scheduler::TaskScheduler;
 use tandem::foundry::store::models::*;
@@ -577,4 +577,214 @@ async fn the_roots_are_read_only() {
         .unwrap()
         .collect();
     assert_eq!(entries.len(), 1);
+}
+
+const TASK: &str = "p-001-demo/t-001";
+
+/// A decision the task's coder raised: the task waits and its slot is free, as
+/// the worker runner leaves them.
+async fn decided(
+    fx: &Fixture,
+    severity: QuestionSeverity,
+    prompt: &str,
+) -> TaskScheduler<FakeFoundryDb> {
+    let scheduler = running(fx).await;
+    fx.repo
+        .update::<TaskRecord>(TASK, |t| t.status = TaskStatus::BlockedUser)
+        .await
+        .unwrap();
+    fx.repo
+        .update::<AgentSlot>("slot-1", |s| {
+            s.current_task = None;
+            s.status = SlotStatus::IdlePub;
+        })
+        .await
+        .unwrap();
+    fx.repo
+        .put(QuestionRecord {
+            id: "question-run-1".into(),
+            sprint: Some("s-001-demo".into()),
+            task: Some(TASK.into()),
+            kind: QuestionKind::Decision,
+            prompt: prompt.into(),
+            options: vec!["Keep them".into(), "Drop them".into()],
+            answer: None,
+            kb_checked_paths: Vec::new(),
+            kb_vagueness_reason: None,
+            status: QuestionStatus::Pending,
+            actor: Actor {
+                kind: ActorKind::Agent,
+                id: "slot-1".into(),
+            },
+            severity: Some(severity),
+        })
+        .await
+        .unwrap();
+    scheduler
+}
+
+async fn question(fx: &Fixture) -> QuestionRecord {
+    fx.repo.get("question-run-1").await.unwrap().unwrap()
+}
+
+async fn task_status(fx: &Fixture) -> TaskStatus {
+    fx.repo
+        .get::<TaskRecord>(TASK)
+        .await
+        .unwrap()
+        .unwrap()
+        .status
+}
+
+async fn actions(fx: &Fixture) -> Vec<String> {
+    let rows: Vec<AuditRecord> = fx.repo.list().await.unwrap();
+    rows.into_iter().map(|a| a.action).collect()
+}
+
+#[tokio::test]
+async fn a_destructive_or_critical_decision_never_goes_to_the_knowledgebase() {
+    for severity in [QuestionSeverity::Destructive, QuestionSeverity::Critical] {
+        let fx = Fixture::new();
+        fx.write("knowledgebase/logging.md", POLICY);
+        decided(&fx, severity, "Can logs contain access tokens?").await;
+
+        let settled = fx.resolver.settle("question-run-1").await.unwrap();
+
+        assert_eq!(settled, Settled::ToUser, "{severity:?}");
+        assert_eq!(fx.resolver.scans(), 0, "the knowledgebase is not read");
+        let question = question(&fx).await;
+        assert_eq!(question.status, QuestionStatus::Pending);
+        assert_eq!(question.answer, None);
+        assert_eq!(task_status(&fx).await, TaskStatus::BlockedUser);
+        assert!(
+            fx.repo
+                .list::<KbQueryCacheRecord>()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(actions(&fx).await.contains(&"question.to_user".to_string()));
+    }
+}
+
+#[tokio::test]
+async fn an_ambiguity_the_knowledgebase_settles_requeues_the_task_with_the_answer() {
+    let fx = Fixture::new();
+    fx.write("knowledgebase/logging.md", POLICY);
+    let scheduler = decided(
+        &fx,
+        QuestionSeverity::Escalated,
+        "Can logs contain access tokens?",
+    )
+    .await;
+
+    let settled = fx.resolver.settle("question-run-1").await.unwrap();
+
+    let Settled::Answered { answer } = settled else {
+        panic!("expected an answer: {settled:?}")
+    };
+    assert!(answer.contains("never contain access tokens"), "{answer}");
+    let question = question(&fx).await;
+    assert_eq!(question.status, QuestionStatus::Answered);
+    assert_eq!(question.actor.kind, ActorKind::System);
+    assert_eq!(question.kb_checked_paths, ["knowledgebase/logging.md:3"]);
+    assert_eq!(task_status(&fx).await, TaskStatus::Queued);
+    let answers = scheduler.answers_for(TASK).await.unwrap();
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0].1.contains("never contain access tokens"));
+    assert_eq!(
+        fx.repo.list::<KbQueryCacheRecord>().await.unwrap().len(),
+        1,
+        "the lookup is cached"
+    );
+    assert!(
+        actions(&fx)
+            .await
+            .contains(&"question.kb_answered".to_string())
+    );
+}
+
+#[tokio::test]
+async fn an_ambiguity_the_knowledgebase_cannot_settle_waits_for_the_user() {
+    let fx = Fixture::new();
+    fx.write("knowledgebase/logging.md", POLICY);
+    decided(
+        &fx,
+        QuestionSeverity::Escalated,
+        "Which colour should the dashboard use?",
+    )
+    .await;
+
+    assert_eq!(
+        fx.resolver.settle("question-run-1").await.unwrap(),
+        Settled::ToUser
+    );
+    let question = question(&fx).await;
+    assert_eq!(question.status, QuestionStatus::Pending);
+    assert!(question.kb_vagueness_reason.is_some());
+    assert_eq!(task_status(&fx).await, TaskStatus::BlockedUser);
+}
+
+#[tokio::test]
+async fn an_agent_cannot_answer_or_dismiss_a_question() {
+    let fx = Fixture::new();
+    let scheduler = decided(&fx, QuestionSeverity::Destructive, "Drop the users table?").await;
+    let agent = Actor {
+        kind: ActorKind::Agent,
+        id: "slot-1".into(),
+    };
+    assert!(
+        scheduler
+            .answer_question("question-run-1", "Drop them", &agent)
+            .await
+            .is_err()
+    );
+    assert!(
+        scheduler
+            .dismiss_question("question-run-1", &agent)
+            .await
+            .is_err()
+    );
+    assert_eq!(question(&fx).await.status, QuestionStatus::Pending);
+    assert_eq!(task_status(&fx).await, TaskStatus::BlockedUser);
+}
+
+#[tokio::test]
+async fn the_users_answer_requeues_the_task_and_a_dismissal_fails_it() {
+    let fx = Fixture::new();
+    let scheduler = decided(&fx, QuestionSeverity::Destructive, "Drop the users table?").await;
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "me".into(),
+    };
+    scheduler
+        .answer_question("question-run-1", "Keep them", &user)
+        .await
+        .unwrap();
+    assert_eq!(task_status(&fx).await, TaskStatus::Queued);
+    assert_eq!(
+        scheduler.answers_for(TASK).await.unwrap(),
+        [("Drop the users table?".to_string(), "Keep them".to_string())]
+    );
+
+    let fx = Fixture::new();
+    let scheduler = decided(&fx, QuestionSeverity::Destructive, "Drop the users table?").await;
+    scheduler
+        .dismiss_question("question-run-1", &user)
+        .await
+        .unwrap();
+    assert_eq!(question(&fx).await.status, QuestionStatus::Dismissed);
+    assert_eq!(task_status(&fx).await, TaskStatus::Failed);
+    assert!(
+        actions(&fx)
+            .await
+            .contains(&"question.dismissed".to_string())
+    );
+    assert!(
+        scheduler
+            .dismiss_question("question-run-1", &user)
+            .await
+            .is_err(),
+        "a settled question cannot be dismissed again"
+    );
 }

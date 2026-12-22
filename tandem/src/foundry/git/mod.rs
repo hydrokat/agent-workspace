@@ -186,6 +186,34 @@ impl<G: GitRunner> GitManager<G> {
         Ok(path)
     }
 
+    /// The coding worktree a task already has, for a task that runs again: it
+    /// must be one of the Foundry's coding worktrees with `branch` checked out.
+    pub fn existing(&self, path: &Path, branch: &str) -> Result<Worktree, OrchestratorError> {
+        if !is_foundry_branch(branch) {
+            return Err(OrchestratorError::InvalidId(format!(
+                "{branch} is not a Foundry branch"
+            )));
+        }
+        let wt = self.inside(path)?;
+        if wt.parent() != Some(self.kind_root("coding")?.as_path()) {
+            return Err(OrchestratorError::Unsafe(format!(
+                "{} is not a coding worktree",
+                path.display()
+            )));
+        }
+        let checked_out = self.git(AllowedGitSubcommand::SymbolicRef, &["--short", "HEAD"], &wt)?;
+        if checked_out.trim() != branch {
+            return Err(OrchestratorError::Unsafe(format!(
+                "{} is not on {branch}",
+                path.display()
+            )));
+        }
+        Ok(Worktree {
+            path: wt,
+            branch: branch.to_string(),
+        })
+    }
+
     /// The commit `worktree` is at.
     pub fn head(&self, worktree: &Path) -> Result<String, OrchestratorError> {
         let wt = self.inside(worktree)?;
