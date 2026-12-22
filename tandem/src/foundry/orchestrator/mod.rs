@@ -7,6 +7,7 @@ pub mod contract;
 pub mod intake;
 pub mod integrator;
 pub mod kb_resolver;
+pub mod plan_diff;
 pub mod plan_review;
 pub mod planner;
 pub mod preempt;

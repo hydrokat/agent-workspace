@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 use serde_json::json;
 use tandem::foundry::orchestrator::Orchestrator;
 use tandem::foundry::orchestrator::intake::IdeaIntake;
+use tandem::foundry::orchestrator::plan_diff::{Change, TaskView, card, diff};
 use tandem::foundry::orchestrator::plan_review::{
     Lint, MAX_REVISIONS, PlanResult, PlanReview, ReviewError,
 };
@@ -25,7 +26,6 @@ use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::{MarkdownSync, PlannedTask};
 use tandem::foundry::tui::actions::{Action, Executor, Reply};
 use tandem::foundry::tui::app::{FoundryApp, Snapshot};
-use tandem::foundry::tui::plan_diff::{Change, TaskView, card, diff};
 
 const REPORT: &str = "# Feasibility: dark mode\n<!-- feasibility: {\"verdict\": \"feasible\", \"effort\": \"M\", \"recommended\": \"A\", \"unknowns\": 0} -->\n\n**Verdict**: Feasible — one stylesheet\n**Effort**: M — three components\n\n## Approaches\n| | Approach | Pros | Cons | Effort |\n|---|---|---|---|---|\n| A (Recommended) | CSS variables + toggle | a | b | M |\n\n## Risks & regressions\n- none known\n";
 

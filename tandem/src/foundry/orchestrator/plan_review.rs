@@ -12,6 +12,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::intake::label;
+use super::plan_diff::{self, TaskView};
 use super::planner::{Planner, PlannerError, PlannerMode, PlannerOutcome};
 use super::state_machine::{OrchestratorError, TransitionCommand};
 use super::{Orchestrator, StateEffect, TransitionRequest};
@@ -24,7 +25,6 @@ use crate::foundry::store::models::{
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
-use crate::foundry::tui::plan_diff::{self, TaskView};
 
 /// How many times one plan may be sent back with `/revise`.
 pub const MAX_REVISIONS: usize = 5;
