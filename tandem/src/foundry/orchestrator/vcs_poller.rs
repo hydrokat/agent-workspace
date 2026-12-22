@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use crate::factory::broker::git::is_foundry_branch;
+use crate::foundry::git::refs::is_foundry_branch;
 use crate::foundry::store::models::{
     PrState, PullRequestRecord, RunnerType, TaskRecord, VcsProvider as DbProvider, WorkerRunRecord,
 };

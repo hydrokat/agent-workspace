@@ -22,7 +22,8 @@ use crossterm::event::{Event, KeyEventKind};
 use futures_util::FutureExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use tokio::sync::mpsc;
+use serde_json::json;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 use self::actions::{Executor, Reply};
@@ -31,7 +32,12 @@ use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
 use self::footer::BudgetConfig;
 use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use crate::foundry::config::{ConfigError, FactoryConfig, Seed};
+use crate::foundry::git::GitManager;
+use crate::foundry::git::worktrees::SystemGit;
+use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
+use crate::foundry::runner::AgentRunner;
+use crate::foundry::runner::session::WorkerRunner;
 use crate::foundry::store::bootstrap::{ensure_factory_layout, factory_root};
 use crate::foundry::store::ipc::IpcServer;
 use crate::foundry::store::live::{EventReceiver, LiveBridge};
@@ -42,6 +48,9 @@ use crate::foundry::store::{FoundryDb, FoundryDbError, SurrealKvDb, Table};
 use crate::prs::{Runners, glab};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+const SUPERVISOR_TICK: Duration = Duration::from_secs(2);
+/// Finished runs waiting for the delivery loop; the supervisor waits when it is full.
+const SUPERVISOR_BUFFER: usize = 16;
 const ACTIVITIES_CHECK: Duration = Duration::from_secs(2);
 const ACTIVITIES_DIR: &str = "idle-activities";
 const INPUT_WAIT: Duration = Duration::from_millis(50);
@@ -154,6 +163,7 @@ pub struct Runtime {
     bridge: LiveBridge,
     ipc: IpcServer,
     poller: Option<JoinHandle<()>>,
+    supervisor: Option<(watch::Sender<bool>, JoinHandle<()>)>,
     notices: Vec<String>,
     config: FactoryConfig,
 }
@@ -210,6 +220,7 @@ impl Runtime {
             bridge,
             ipc,
             poller: None,
+            supervisor: None,
             notices,
             config,
         })
@@ -257,6 +268,64 @@ impl Runtime {
         }));
     }
 
+    /// Hands the executing sprint's ready tasks to coders until shutdown. Each
+    /// store change wakes it, besides its tick. Finished runs are audited for the
+    /// delivery loop.
+    pub fn start_supervisor<R: AgentRunner + 'static>(
+        &mut self,
+        workers: Arc<WorkerRunner<SurrealKvDb, R>>,
+        code: PathBuf,
+    ) {
+        let git = Arc::new(GitManager::new(
+            code,
+            factory_root(&self.workspace),
+            SystemGit,
+        ));
+        let config = SupervisorConfig {
+            base_branch: self
+                .config
+                .base_branch
+                .clone()
+                .unwrap_or_else(|| "HEAD".to_string()),
+            coders: 1,
+            tick: SUPERVISOR_TICK,
+            max_workers: self.config.max_workers,
+        };
+        let (done_tx, mut done) = mpsc::channel(SUPERVISOR_BUFFER);
+        let supervisor = Supervisor::new(self.repo.clone(), workers, git, config, done_tx);
+        let (stop, stopped) = watch::channel(false);
+        let (nudge, nudges) = mpsc::channel(1);
+        let mut changes = self.bridge.subscribe();
+        let repo = self.repo.clone();
+        let handle = tokio::spawn(async move {
+            let forward = tokio::spawn(async move {
+                while changes.recv().await.is_some() {
+                    let _ = nudge.try_send(());
+                }
+            });
+            let record = tokio::spawn(async move {
+                while let Some(finished) = done.recv().await {
+                    let actor = Actor {
+                        kind: ActorKind::System,
+                        id: "supervisor".to_string(),
+                    };
+                    let details = json!({
+                        "slot": finished.slot,
+                        "branch": finished.worktree.branch,
+                        "status": finished.outcome.as_ref().map(|o| o.status.as_str()).unwrap_or("error"),
+                    });
+                    let _ = repo
+                        .audit(actor, "supervisor.coding_done", &finished.task, details)
+                        .await;
+                }
+            });
+            let _ = supervisor.run(nudges, stopped).await;
+            forward.abort();
+            let _ = record.await;
+        });
+        self.supervisor = Some((stop, handle));
+    }
+
     /// The idle activities now, then again each time a script file changes. Files
     /// are read away from the render loop; the watch ends with the receiver.
     pub fn watch_activities(&mut self, every: Duration) -> mpsc::Receiver<Library> {
@@ -297,8 +366,13 @@ impl Runtime {
             bridge,
             ipc,
             poller,
+            supervisor,
             ..
         } = self;
+        if let Some((stop, handle)) = supervisor {
+            let _ = stop.send(true);
+            let _ = handle.await;
+        }
         if let Some(poller) = poller {
             poller.abort();
             let _ = poller.await;
@@ -446,6 +520,10 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     }
     runtime.start_polling();
     let executor = Arc::new(runtime.executor());
+    match executor.code_repository() {
+        Ok(code) => runtime.start_supervisor(executor.workers(), code),
+        Err(reason) => app.reply(Reply::Failed(format!("No task will be started: {reason}"))),
+    }
     let mut running = JoinSet::new();
     let mut libraries = runtime.watch_activities(ACTIVITIES_CHECK);
     let outcome = event_loop(

@@ -1,3 +1,277 @@
 //! Git operations the Foundry performs on the target repository.
+//!
+//! [`GitManager`] owns them: coding worktrees under
+//! `.factory/worktrees/coding/`, read-only review worktrees under
+//! `.factory/worktrees/review/`, WIP checkpoints, rebase, removal and prune. Every
+//! call is a fixed argv with a timeout, run with [`HARDENED_CONFIG`].
 
+pub mod refs;
 pub mod worktrees;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::factory::broker::git::AllowedGitSubcommand;
+use crate::foundry::orchestrator::state_machine::OrchestratorError;
+use refs::{coding_branch, hotfix_branch, is_foundry_branch, valid_ref};
+use worktrees::{GitRunner, SystemGit, Worktree};
+
+/// Settings that override the repository's own config on every Foundry git
+/// call, so that a hook, an fsmonitor command or a local-file remote planted in
+/// the repository never runs with the host's credentials.
+pub const HARDENED_CONFIG: &[&str] = &[
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "protocol.file.allow=never",
+    "protocol.ext.allow=never",
+];
+
+const MAX_MESSAGE_CHARS: usize = 200;
+
+/// How a rebase ended. A conflict is aborted, so the branch is as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rebase {
+    Clean { head: String },
+    Conflicts { files: Vec<String> },
+}
+
+pub struct GitManager<G: GitRunner = SystemGit> {
+    repo: PathBuf,
+    factory_dir: PathBuf,
+    git: G,
+}
+
+impl<G: GitRunner> GitManager<G> {
+    /// `repo` is the repository the worktrees are cut from; `factory_dir` is `.factory/`.
+    pub fn new(repo: PathBuf, factory_dir: PathBuf, git: G) -> Self {
+        Self {
+            repo,
+            factory_dir,
+            git,
+        }
+    }
+
+    fn git(
+        &self,
+        subcommand: AllowedGitSubcommand,
+        args: &[&str],
+        cwd: &Path,
+    ) -> Result<String, OrchestratorError> {
+        self.git
+            .run(subcommand, args, cwd)
+            .map_err(|e| OrchestratorError::Git(e.to_string()))
+    }
+
+    /// `.factory/worktrees/<kind>`, created when missing, never through a link.
+    fn kind_root(&self, kind: &str) -> Result<PathBuf, OrchestratorError> {
+        let root = self.factory_dir.join("worktrees");
+        let dir = root.join(kind);
+        for path in [&root, &dir] {
+            if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(OrchestratorError::Unsafe(format!(
+                    "{} is a symlink",
+                    path.display()
+                )));
+            }
+        }
+        fs::create_dir_all(&dir)
+            .and_then(|()| fs::canonicalize(&dir))
+            .map_err(|e| OrchestratorError::Unsafe(format!("{}: {e}", dir.display())))
+    }
+
+    /// `path`, when it is one worktree directly under `coding/` or `review/`.
+    fn inside(&self, path: &Path) -> Result<PathBuf, OrchestratorError> {
+        let unsafe_path =
+            || OrchestratorError::Unsafe(format!("{} is not a Foundry worktree", path.display()));
+        if fs::symlink_metadata(path).map_or(true, |m| m.file_type().is_symlink()) {
+            return Err(unsafe_path());
+        }
+        let real = fs::canonicalize(path).map_err(|_| unsafe_path())?;
+        for kind in ["coding", "review"] {
+            if real.parent() == Some(self.kind_root(kind)?.as_path()) {
+                return Ok(real);
+            }
+        }
+        Err(unsafe_path())
+    }
+
+    fn add(&self, path: PathBuf, branch: &str, base: &str) -> Result<Worktree, OrchestratorError> {
+        valid_ref(base)?;
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(OrchestratorError::AlreadyExists(path.display().to_string()));
+        }
+        self.git(
+            AllowedGitSubcommand::Worktree,
+            &["add", "-b", branch, "--", utf8(&path)?, base],
+            &self.repo,
+        )?;
+        Ok(Worktree {
+            path,
+            branch: branch.to_string(),
+        })
+    }
+
+    /// A worktree at `coding/<sprint>-<task>` on a new
+    /// `foundry/sprint-<sprint>/<task>` branch cut from `base`.
+    pub fn coding(
+        &self,
+        sprint: &str,
+        task: &str,
+        base: &str,
+    ) -> Result<Worktree, OrchestratorError> {
+        let branch = coding_branch(sprint, task)?;
+        let path = self.kind_root("coding")?.join(format!("{sprint}-{task}"));
+        self.add(path, &branch, base)
+    }
+
+    /// A worktree at `coding/hotfix-<hotfix>-<task>` on a new
+    /// `foundry/hotfix-<hotfix>/<task>` branch cut from `base`.
+    pub fn hotfix_coding(
+        &self,
+        hotfix: &str,
+        task: &str,
+        base: &str,
+    ) -> Result<Worktree, OrchestratorError> {
+        let branch = hotfix_branch(hotfix, task)?;
+        let path = self
+            .kind_root("coding")?
+            .join(format!("hotfix-{hotfix}-{task}"));
+        self.add(path, &branch, base)
+    }
+
+    /// A worktree at `review/pr-<pr>`, detached at `head`, for a reviewer that
+    /// writes nothing. An older checkout of the same PR is replaced. The commit must
+    /// already be in the repository: the Foundry never fetches here.
+    pub fn review(&self, pr: u64, head: &str) -> Result<PathBuf, OrchestratorError> {
+        let is_sha = matches!(head.len(), 40 | 64)
+            && head
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if pr == 0 || !is_sha {
+            return Err(OrchestratorError::InvalidId(format!("PR {pr} at {head}")));
+        }
+        let commit = format!("{head}^{{commit}}");
+        self.git(
+            AllowedGitSubcommand::RevParse,
+            &["--verify", "--quiet", &commit],
+            &self.repo,
+        )
+        .map_err(|_| OrchestratorError::NotReady(format!("{head} is not in the repository")))?;
+        let path = self.kind_root("review")?.join(format!("pr-{pr}"));
+        if fs::symlink_metadata(&path).is_ok() {
+            self.remove(&path)?;
+        }
+        self.git(
+            AllowedGitSubcommand::Worktree,
+            &["add", "--detach", "--", utf8(&path)?, head],
+            &self.repo,
+        )?;
+        Ok(path)
+    }
+
+    /// Commits every change in `worktree`, untracked files included, without
+    /// running hooks. `None` when there was nothing to commit.
+    pub fn checkpoint(
+        &self,
+        worktree: &Path,
+        message: &str,
+    ) -> Result<Option<String>, OrchestratorError> {
+        let message = message.trim();
+        if message.is_empty()
+            || message.chars().count() > MAX_MESSAGE_CHARS
+            || message.chars().any(char::is_control)
+        {
+            return Err(OrchestratorError::InvalidId(
+                "a checkpoint message is one short line".into(),
+            ));
+        }
+        let wt = self.inside(worktree)?;
+        self.git(AllowedGitSubcommand::Add, &["-A"], &wt)?;
+        if self.is_clean(&wt)? {
+            return Ok(None);
+        }
+        self.git(
+            AllowedGitSubcommand::Commit,
+            &["--no-verify", "-q", "-m", message],
+            &wt,
+        )?;
+        let head = self.git(AllowedGitSubcommand::RevParse, &["HEAD"], &wt)?;
+        Ok(Some(head.trim().to_string()))
+    }
+
+    /// Rebases the branch in `worktree` onto `base`. A conflict is aborted and its
+    /// files reported, so no half-done rebase is left behind.
+    pub fn rebase_onto(&self, worktree: &Path, base: &str) -> Result<Rebase, OrchestratorError> {
+        valid_ref(base)?;
+        let wt = self.inside(worktree)?;
+        if self.git(AllowedGitSubcommand::Rebase, &[base], &wt).is_ok() {
+            let head = self.git(AllowedGitSubcommand::RevParse, &["HEAD"], &wt)?;
+            return Ok(Rebase::Clean {
+                head: head.trim().to_string(),
+            });
+        }
+        let conflicts = self
+            .git(
+                AllowedGitSubcommand::Diff,
+                &["--name-only", "--diff-filter=U"],
+                &wt,
+            )
+            .unwrap_or_default();
+        let aborted = self.git(AllowedGitSubcommand::Rebase, &["--abort"], &wt);
+        let files: Vec<String> = conflicts
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        match (files.is_empty(), aborted) {
+            (false, Ok(_)) => Ok(Rebase::Conflicts { files }),
+            (false, Err(abort)) => Err(abort),
+            (true, _) => Err(OrchestratorError::Git(format!(
+                "the rebase onto {base} did not start"
+            ))),
+        }
+    }
+
+    /// Removes a Foundry worktree, with any changes in it.
+    pub fn remove(&self, worktree: &Path) -> Result<(), OrchestratorError> {
+        let wt = self.inside(worktree)?;
+        self.git(
+            AllowedGitSubcommand::Worktree,
+            &["remove", "--force", utf8(&wt)?],
+            &self.repo,
+        )?;
+        Ok(())
+    }
+
+    /// Forgets worktrees whose folders are gone.
+    pub fn prune(&self) -> Result<(), OrchestratorError> {
+        self.git(AllowedGitSubcommand::Worktree, &["prune"], &self.repo)?;
+        Ok(())
+    }
+
+    /// Deletes a local `foundry/…` branch; any other branch is refused.
+    pub fn delete_branch(&self, branch: &str) -> Result<(), OrchestratorError> {
+        if !is_foundry_branch(branch) {
+            return Err(OrchestratorError::InvalidId(branch.to_string()));
+        }
+        self.git(AllowedGitSubcommand::Branch, &["-D", branch], &self.repo)?;
+        Ok(())
+    }
+
+    /// Whether `git status --porcelain` lists nothing, untracked files included.
+    pub fn is_clean(&self, worktree: &Path) -> Result<bool, OrchestratorError> {
+        let wt = self.inside(worktree)?;
+        let status = self.git(
+            AllowedGitSubcommand::Status,
+            &["--porcelain", "--untracked-files=all"],
+            &wt,
+        )?;
+        Ok(status.trim().is_empty())
+    }
+}
+
+fn utf8(path: &Path) -> Result<&str, OrchestratorError> {
+    path.to_str()
+        .ok_or_else(|| OrchestratorError::Unsafe("the worktree path is not UTF-8".into()))
+}

@@ -1024,7 +1024,16 @@ async fn a_full_event_channel_drops_heartbeats_but_never_the_completion() {
     let rig = rig(&steps);
     let (tx, mut rx) = mpsc::channel(2);
     let handle = rig.runner.spawn(request(&rig), tx).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Wait for the channel to fill however slowly the sidecar starts, then give it
+    // time to emit past a full channel.
+    for _ in 0..500 {
+        if rx.len() == rx.max_capacity() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(rx.len(), rx.max_capacity(), "the channel never filled");
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
         events.push(event);

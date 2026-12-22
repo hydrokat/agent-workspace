@@ -5,8 +5,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use tandem::factory::broker::git::{AllowedGitSubcommand, GitError, is_foundry_branch, run_git};
-use tandem::foundry::git::worktrees::{GitRunner, SystemGit};
+use tandem::factory::broker::git::{AllowedGitSubcommand, GitError, run_git, run_git_with_config};
+use tandem::foundry::git::HARDENED_CONFIG;
+use tandem::foundry::git::refs::is_foundry_branch;
+use tandem::foundry::git::worktrees::GitRunner;
 use tandem::foundry::orchestrator::Orchestrator;
 use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
 use tandem::foundry::orchestrator::state_machine::OrchestratorError;
@@ -798,6 +800,26 @@ async fn hotfix_cleanup_needs_that_hotfix_on_top_of_the_stack() {
     ));
 }
 
+/// The host's hardened git, except that it may reach a remote on local disk: the
+/// only remote this test has. Production keeps `protocol.file.allow=never`.
+struct LocalRemoteGit;
+
+impl GitRunner for LocalRemoteGit {
+    fn run(
+        &self,
+        subcommand: AllowedGitSubcommand,
+        args: &[&str],
+        cwd: &Path,
+    ) -> Result<String, GitError> {
+        let config: Vec<&str> = HARDENED_CONFIG
+            .iter()
+            .copied()
+            .filter(|setting| *setting != "protocol.file.allow=never")
+            .collect();
+        run_git_with_config(&config, subcommand, args, cwd, Duration::from_secs(15))
+    }
+}
+
 fn real_git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -846,7 +868,7 @@ async fn a_real_repository_and_remote_end_up_without_foundry_branches_or_worktre
     real_git(&path, &["push", "-q", "origin", BRANCH]);
 
     let (report, state) = fx
-        .cleaner(SystemGit)
+        .cleaner(LocalRemoteGit)
         .cleanup(request(system()))
         .await
         .unwrap();

@@ -19,6 +19,9 @@ pub enum AllowedGitSubcommand {
     Commit,
     Push,
     SparseCheckout,
+    /// The Foundry's rebase onto a base branch; not offered to Factory Mode, so
+    /// `parse` does not accept it.
+    Rebase,
 }
 
 impl AllowedGitSubcommand {
@@ -37,6 +40,7 @@ impl AllowedGitSubcommand {
             Self::Commit => "commit",
             Self::Push => "push",
             Self::SparseCheckout => "sparse-checkout",
+            Self::Rebase => "rebase",
         }
     }
 
@@ -72,30 +76,40 @@ pub enum GitError {
     Io(#[from] std::io::Error),
 }
 
+/// The only branches the Foundry pushes by refspec or deletes:
+/// `foundry/sprint-<x>` and `foundry/hotfix-<x>`, optionally followed by
+/// `/<task>`. Re-exported as `foundry::git::refs::is_foundry_branch`.
+pub fn is_foundry_branch(branch: &str) -> bool {
+    const MAX_LEN: usize = 100;
+    let Some(rest) = branch.strip_prefix("foundry/") else {
+        return false;
+    };
+    let Some(rest) = rest
+        .strip_prefix("sprint-")
+        .or_else(|| rest.strip_prefix("hotfix-"))
+    else {
+        return false;
+    };
+    let part = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let shape = match rest.split_once('/') {
+        None => part(rest),
+        Some((lane, task)) => part(lane) && part(task),
+    };
+    shape && branch.len() <= MAX_LEN
+}
+
 fn is_protected_branch_ref(branch: &str) -> bool {
     let trimmed = branch
         .trim()
         .strip_prefix("refs/heads/")
         .unwrap_or(branch.trim());
     matches!(trimmed, "main" | "master" | "trunk")
-}
-
-/// `foundry/sprint-<x>` and `foundry/hotfix-<x>`, the only branches Foundry may delete.
-pub fn is_foundry_branch(branch: &str) -> bool {
-    let Some(rest) = branch.strip_prefix("foundry/") else {
-        return false;
-    };
-    let name = rest
-        .strip_prefix("sprint-")
-        .or_else(|| rest.strip_prefix("hotfix-"));
-    name.is_some_and(|name| {
-        !name.is_empty()
-            && name.len() <= 100
-            && !name.starts_with('-')
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    })
 }
 
 fn validate_push_args(args: &[&str]) -> Result<(), GitError> {
@@ -112,11 +126,23 @@ fn validate_push_args(args: &[&str]) -> Result<(), GitError> {
             })
         };
     }
+    if let ["origin", refspec] = args
+        && let Some(branch) = refspec.strip_prefix("HEAD:refs/heads/")
+    {
+        return if is_foundry_branch(branch) {
+            Ok(())
+        } else {
+            Err(GitError::Refused {
+                subcommand: "push".to_string(),
+                reason: format!("only a foundry/ branch may be pushed by refspec, not '{refspec}'"),
+            })
+        };
+    }
     if args.len() != 3 || args[0] != "-u" || args[1] != "origin" {
         return Err(GitError::Refused {
             subcommand: "push".to_string(),
             reason:
-                "push only permits `-u origin <branch>` and `origin --delete -- <foundry branch>`"
+                "push only permits `-u origin <branch>`, `origin HEAD:refs/heads/<foundry branch>` and `origin --delete -- <foundry branch>`"
                     .to_string(),
         });
     }
@@ -156,10 +182,38 @@ pub fn run_git(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<String, GitError> {
+    run_git_with_config(&[], subcommand, args, cwd, timeout)
+}
+
+/// [`run_git`] with `key=value` settings that override the repository's own
+/// config. They are passed as `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and
+/// `GIT_CONFIG_VALUE_<n>`, which git reads with the precedence of `-c`.
+pub fn run_git_with_config(
+    config: &[&str],
+    subcommand: AllowedGitSubcommand,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<String, GitError> {
     if subcommand == AllowedGitSubcommand::Push {
         validate_push_args(args)?;
     }
     let mut cmd = Command::new("git");
+    let mut count = 0;
+    for setting in config {
+        let Some((key, value)) = setting.split_once('=') else {
+            return Err(GitError::Refused {
+                subcommand: subcommand.as_str().to_string(),
+                reason: format!("a config setting is `key=value`, not '{setting}'"),
+            });
+        };
+        cmd.env(format!("GIT_CONFIG_KEY_{count}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        count += 1;
+    }
+    if count > 0 {
+        cmd.env("GIT_CONFIG_COUNT", count.to_string());
+    }
     cmd.arg(subcommand.as_str())
         .args(args)
         .current_dir(cwd)

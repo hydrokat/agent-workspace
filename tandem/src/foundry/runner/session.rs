@@ -173,7 +173,8 @@ pub struct WorkerRunner<D: FoundryDb, R: AgentRunner> {
     live: Mutex<HashMap<u32, Arc<Control>>>,
 }
 
-/// The worktree must be a real directory directly under `<factory>/worktrees`.
+/// The worktree must be a real directory directly under `<factory>/worktrees`, or
+/// under its `coding/` or `review/` folder (see `foundry::git::GitManager`).
 fn pin_worktree(factory_dir: &Path, cwd: &Path) -> Result<PathBuf, WorkerError> {
     let refuse = |reason: &str| Err(WorkerError::Cwd(format!("{}: {reason}", cwd.display())));
     if !cwd.is_absolute() {
@@ -192,10 +193,27 @@ fn pin_worktree(factory_dir: &Path, cwd: &Path) -> Result<PathBuf, WorkerError> 
     let (Ok(root), Ok(canonical)) = (root.canonicalize(), cwd.canonicalize()) else {
         return refuse("cannot be resolved");
     };
-    if canonical.parent() != Some(root.as_path()) {
+    let parent = canonical.parent();
+    let allowed = [root.clone(), root.join("coding"), root.join("review")];
+    if !allowed.iter().any(|dir| parent == Some(dir.as_path())) {
         return refuse("not a worktree under .factory/worktrees");
     }
     Ok(canonical)
+}
+
+const MAX_ACTIVITY_CHARS: usize = 80;
+
+/// What an agent says it is doing, as one short line for the dashboard.
+fn activity_label(text: &str) -> String {
+    let clean = crate::sanitize::clean(text);
+    clean
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_ACTIVITY_CHARS)
+        .collect()
 }
 
 fn one_line(text: &str) -> String {
@@ -453,7 +471,17 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         gathered: &mut Gathered,
     ) -> Result<(), WorkerError> {
         match event {
-            RunnerEvent::Heartbeat { .. } => {}
+            RunnerEvent::Heartbeat { activity, .. } => {
+                let activity = activity_label(&activity);
+                let now = self.repo.now();
+                self.repo
+                    .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+                        slot.activity = activity;
+                        slot.heartbeat_at = Some(now);
+                    })
+                    .await
+                    .map_err(storage)?;
+            }
             RunnerEvent::Usage {
                 input_tokens,
                 output_tokens,
@@ -544,6 +572,18 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                 .map_err(storage)?;
         }
         Ok(())
+    }
+
+    /// Stops every running worker through the agent runner's checkpoint, so each
+    /// agent saves its session first, and waits for them. The slots stay usable.
+    pub async fn checkpoint_all(&self) {
+        let handles: Vec<AgentHandle> = locked(&self.live)
+            .values()
+            .filter_map(|control| locked(&control.handle).clone())
+            .collect();
+        for handle in handles {
+            let _ = self.agents.checkpoint_and_stop(&handle).await;
+        }
     }
 
     /// Dismisses the slot: stops its worker, clears its process and refuses further

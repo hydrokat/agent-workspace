@@ -15,6 +15,7 @@ pub mod preempt;
 pub mod scheduler;
 pub mod staging;
 pub mod state_machine;
+pub mod supervisor;
 pub mod vcs_poller;
 
 use std::sync::Arc;

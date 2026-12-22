@@ -87,6 +87,34 @@ start. Task statuses become the delivery statuses:
 A task marked Done in its Markdown file counts as merged: the Foundry does not
 deliver it again.
 
+### Worktrees and branches
+
+The Foundry works on the target repository only through git worktrees under
+`.factory/worktrees/`:
+
+- `coding/<sprint>-<task>` on the branch `foundry/sprint-<sprint>/<task>`, and
+  `coding/hotfix-<id>-<task>` on `foundry/hotfix-<id>/<task>`, one per task;
+- `review/pr-<n>`, detached at the pull request's head, for a reviewer that
+  writes nothing.
+
+Its git never runs the repository's hooks or `core.fsmonitor` command and never
+uses a remote on local disk, whatever the repository's config says
+(`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.file.allow=never`).
+A WIP checkpoint commits every change in a worktree with `--no-verify`. A rebase
+that conflicts is aborted, and the files in conflict are listed. Only `foundry/…`
+branches are ever deleted.
+
+### Starting tasks
+
+While a sprint is executing, the dashboard hands its ready tasks to coders: a
+task whose dependencies are merged and whose paths no running task holds. Each
+coder gets an idle coder slot and its own worktree, and runs one at a time for
+now. The slot shows what the coder last said it was doing, and its token use is
+added to the budget. Quitting the dashboard asks running coders to save their
+session and stop. A task whose worktree cannot be created is marked failed and
+its slot is freed. The tasks come from the one repository linked to the
+workspace, or from the workspace itself.
+
 ## Pull and merge requests
 
 GitHub is read through `gh` and GitLab through `glab`, whichever the `origin`
@@ -100,6 +128,16 @@ are checked every 30 seconds and shown in the strip under the fortress:
 | `[⏳CI]` | CI still running |
 | `[⏸Runner]` | waiting for your answer about a CI runner problem |
 | `[merged]`, `[closed]` | no longer open |
+
+The Foundry pushes only its own `foundry/…` branches, to `origin`, and never
+forces a push. Titles, descriptions and review comments it posts are redacted
+and capped at 64 KiB, and failed CI logs it reads are redacted and cut to their
+last 256 KiB. A review is posted as a comment headed by its verdict, because a
+forge refuses an approval from the request's own author. A merge is always tied
+to the commit that was reviewed, and a refusal (branch protection, for example)
+is reported as it is, never retried with an admin override. Set `forge` in
+`.factory/config.toml` to `github` or `gitlab` when `origin` does not say which
+one it is.
 
 A request is merged automatically only when its review is finished with no open
 issue, CI is green on the head commit, and staging has passed or is not

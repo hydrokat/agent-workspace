@@ -5,12 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::factory::broker::git::{AllowedGitSubcommand, GitError, run_git};
+use crate::factory::broker::git::{AllowedGitSubcommand, GitError, run_git_with_config};
 use crate::foundry::orchestrator::state_machine::OrchestratorError;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_IDENT_LEN: usize = 32;
-const MAX_REF_LEN: usize = 100;
 
 /// Runs git for the manager; tests substitute a recorder.
 pub trait GitRunner: Send + Sync {
@@ -22,6 +20,8 @@ pub trait GitRunner: Send + Sync {
     ) -> Result<String, GitError>;
 }
 
+/// The host's git, with the repository's hooks, fsmonitor and local-file
+/// transport turned off (see [`super::HARDENED_CONFIG`]).
 pub struct SystemGit;
 
 impl GitRunner for SystemGit {
@@ -31,41 +31,11 @@ impl GitRunner for SystemGit {
         args: &[&str],
         cwd: &Path,
     ) -> Result<String, GitError> {
-        run_git(subcommand, args, cwd, GIT_TIMEOUT)
+        run_git_with_config(super::HARDENED_CONFIG, subcommand, args, cwd, GIT_TIMEOUT)
     }
 }
 
-/// `^[a-z0-9][a-z0-9-]{0,31}$`
-pub fn valid_ident(ident: &str) -> Result<(), OrchestratorError> {
-    let first = ident
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    let rest = ident
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if ident.len() > MAX_IDENT_LEN || !first || !rest {
-        return Err(OrchestratorError::InvalidId(ident.to_string()));
-    }
-    Ok(())
-}
-
-/// A branch or ref name that cannot be read as an option or leave the repository.
-pub fn valid_ref(name: &str) -> Result<(), OrchestratorError> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-');
-    let bad = name.is_empty()
-        || name.len() > MAX_REF_LEN
-        || name.starts_with(['-', '/', '.'])
-        || name.ends_with(['/', '.'])
-        || name.ends_with(".lock")
-        || name.contains("..")
-        || name.contains("//")
-        || !name.chars().all(allowed);
-    if bad {
-        return Err(OrchestratorError::InvalidId(name.to_string()));
-    }
-    Ok(())
-}
+pub use super::refs::{valid_ident, valid_ref};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {

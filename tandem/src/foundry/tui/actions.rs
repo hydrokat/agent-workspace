@@ -604,7 +604,14 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
     }
 
     /// The one code repository a hotfix can be cut from.
-    fn code_repository(&self) -> Result<PathBuf, String> {
+    /// The worker runner the dashboard's commands and the supervisor share.
+    pub fn workers(&self) -> Arc<WorkerRunner<D, R>> {
+        self.runner.clone()
+    }
+
+    /// The repository coding and hotfix worktrees are cut from: the one linked
+    /// repository, or the workspace itself when it is the only one.
+    pub fn code_repository(&self) -> Result<PathBuf, String> {
         let home = self
             .workspace
             .canonicalize()
@@ -614,11 +621,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         match (linked.next(), linked.next()) {
             (Some(one), None) => Ok(one.path.clone()),
             (None, _) if !found.is_empty() => Ok(home),
-            (None, _) => Err("There is no git repository to cut a hotfix from.".to_string()),
-            _ => Err(
-                "A hotfix from this screen needs a workspace with one linked repository."
-                    .to_string(),
-            ),
+            (None, _) => Err("There is no git repository to work in.".to_string()),
+            _ => Err("The Foundry needs a workspace with one linked repository.".to_string()),
         }
     }
 
