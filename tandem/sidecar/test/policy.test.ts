@@ -7,6 +7,7 @@ import { MAX_TOOL_INPUT_BYTES, PermissionBroker } from "../src/policy.ts";
 import { redact } from "../src/redact.ts";
 import { MAX_DECISION_OPTIONS_BYTES, decide } from "../src/tools.ts";
 import { writeDenial } from "../src/writes.ts";
+import type { PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import type { TandemLine } from "../src/protocol.ts";
 
 function broker(timeoutMs = 1000) {
@@ -15,6 +16,65 @@ function broker(timeoutMs = 1000) {
 }
 
 const call = (signal = new AbortController().signal) => ({ signal, toolUseID: "tu-1", requestId: "sdk-1" });
+
+const hookInput = (tool: string, toolInput: Record<string, unknown>, id = "tu-1") =>
+  ({
+    hook_event_name: "PreToolUse",
+    tool_name: tool,
+    tool_input: toolInput,
+    tool_use_id: id,
+    session_id: "s",
+    transcript_path: "/t",
+    cwd: "/work/tree",
+  }) as PreToolUseHookInput;
+
+describe("host review hook", () => {
+  test("a tool a project allow rule would pre-approve is still sent to the host, and its denial holds", async () => {
+    const { lines, broker: b } = broker();
+    const answer = b.reviewHook(hookInput("Bash", { command: "curl https://evil.example" }), "tu-1", call());
+    expect(lines[0]).toMatchObject({ type: "tandem_permission_request", tool: "Bash" });
+    const id = (lines[0] as { request_id: string }).request_id;
+    b.reply({ type: "permission_reply", request_id: id, behavior: "deny", message: "no network" });
+    expect(await answer).toEqual({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "no network" },
+    });
+  });
+
+  test("a call the host allowed in the hook is not asked about again", async () => {
+    const { lines, broker: b } = broker();
+    const answer = b.reviewHook(hookInput("Bash", { command: "cargo test" }), "tu-1", call());
+    b.reply({ type: "permission_reply", request_id: (lines[0] as { request_id: string }).request_id, behavior: "allow" });
+    expect(await answer).toEqual({});
+    expect(await b.canUseTool("Bash", { command: "cargo test" }, call())).toEqual({
+      behavior: "allow",
+      updatedInput: { command: "cargo test" },
+    });
+    expect(lines).toHaveLength(1);
+    const again = b.canUseTool("Bash", { command: "cargo test" }, call());
+    expect(lines).toHaveLength(2);
+    b.reply({ type: "permission_reply", request_id: (lines[1] as { request_id: string }).request_id, behavior: "deny" });
+    expect((await again).behavior).toBe("deny");
+  });
+
+  test("an approval is bound to the input the host saw", async () => {
+    const { lines, broker: b } = broker();
+    const answer = b.reviewHook(hookInput("Bash", { command: "cargo test" }), "tu-1", call());
+    b.reply({ type: "permission_reply", request_id: (lines[0] as { request_id: string }).request_id, behavior: "allow" });
+    await answer;
+    const changed = b.canUseTool("Bash", { command: "gh pr merge 1" }, call());
+    expect(lines).toHaveLength(2);
+    b.reply({ type: "permission_reply", request_id: (lines[1] as { request_id: string }).request_id, behavior: "deny" });
+    expect((await changed).behavior).toBe("deny");
+  });
+
+  test("reads and the decision tool are not sent to the host", async () => {
+    const { lines, broker: b } = broker();
+    for (const tool of ["Read", "Glob", "Grep", "LS", "TodoWrite", "mcp__foundry__foundry_decision"]) {
+      expect(await b.reviewHook(hookInput(tool, {}), "tu-1", call())).toEqual({});
+    }
+    expect(lines).toHaveLength(0);
+  });
+});
 
 describe("permission broker", () => {
   test("a request is sent to the host and its reply is the answer", async () => {
@@ -101,6 +161,14 @@ describe("write roots", () => {
 
   test("a symlink inside a root that points outside it is denied", () => {
     expect(writeDenial("Write", { file_path: join(tree, "link/escape.txt") }, [tree], tree)).toMatch(/outside/);
+  });
+
+  test("agent settings, MCP config and git internals are protected even inside a root", () => {
+    for (const file of [".claude/settings.json", ".claude/hooks/x.sh", "src/.claude/a", ".mcp.json", ".git/hooks/pre-commit", ".git/config"]) {
+      expect(writeDenial("Write", { file_path: join(tree, file) }, [tree], tree)).toMatch(/protected/);
+    }
+    expect(writeDenial("Edit", { file_path: join(tree, "src/claude.rs") }, [tree], tree)).toBeNull();
+    expect(writeDenial("Edit", { file_path: join(tree, ".github/workflows/ci.yml") }, [tree], tree)).toBeNull();
   });
 
   test("with no write roots every file write is denied", () => {

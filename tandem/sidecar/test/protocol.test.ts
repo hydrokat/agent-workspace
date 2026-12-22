@@ -67,6 +67,8 @@ describe("run request", () => {
     refused(request({ cwd: "relative/dir" }), /cwd/);
     refused(request({ claude_path: "claude" }), /claude_path/);
     refused(request({ write_roots: ["../escape"] }), /write_roots/);
+    refused(request({ unix_sockets: ["relative.sock"] }), /unix_sockets/);
+    refused(request({ unix_sockets: Array(9).fill("/a.sock") }), /unix_sockets/);
     refused(request({ cwd: "/work/\u0000tree" }), /cwd/);
   });
 

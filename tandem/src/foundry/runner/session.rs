@@ -1,5 +1,8 @@
-//! Runs one worker session per agent slot inside a task worktree, records the run
-//! (tokens, cost, redacted log), and stops it on request, on timeout or on dismissal.
+//! Runs one agent per worker slot inside a task worktree, through an
+//! [`AgentRunner`], and stops it on request or on dismissal.
+//!
+//! The agent runner records the run itself (`worker_run`, the token ledger and the
+//! log); this module owns the slot and the task around it.
 
 use std::collections::HashMap;
 use std::fs;
@@ -9,16 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 use tokio::time::sleep;
 
-use crate::factory::redact::{RedactContext, redact};
-use crate::factory::sdk::claude_sdk::ClaudeSdkSession;
-use crate::factory::sdk::host::append_transcript;
-use crate::factory::sdk::session::NO_WORKTREE_EDITS;
-use crate::factory::sdk::{
-    AgentEvent, AgentSession, PermissionPolicy, PermissionReply, SdkError, SessionConfig,
-};
+use crate::foundry::orchestrator::act::{SOCKET_VAR, TOKEN_VAR};
 use crate::foundry::orchestrator::contract::BEHAVIORAL_CONTRACT;
 use crate::foundry::orchestrator::preempt::WorkerControl;
 use crate::foundry::orchestrator::state_machine::OrchestratorError;
@@ -29,14 +26,18 @@ use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
 
+use super::events::Finding;
+use super::policy::READ_ONLY_TOOLS;
+use super::{AgentHandle, AgentRunRequest, AgentRunner, OutputKind, RunStatus, RunnerEvent};
+
 pub const JOB_TIMEOUT: Duration = Duration::from_secs(3600);
-pub const LOG_CAP_BYTES: u64 = 8 * 1024 * 1024;
 const TERMINATE_WAIT: Duration = Duration::from_secs(10);
 const MAX_PROMPT_FIELD: usize = 500;
+const EVENT_BUFFER: usize = 64;
 const DEFAULT_MODEL: &str = "claude-sonnet-4-6";
 
 #[derive(Debug, thiserror::Error)]
-pub enum RunnerError {
+pub enum WorkerError {
     #[error("working directory refused: {0}")]
     Cwd(String),
     #[error("slot {0} has been dismissed and must be woken first")]
@@ -49,27 +50,12 @@ pub enum RunnerError {
     NoSuchTask(String),
     #[error("storage: {0}")]
     Storage(String),
-    #[error("session: {0}")]
-    Session(String),
+    #[error("agent: {0}")]
+    Agent(#[from] super::RunnerError),
 }
 
-fn storage(error: FoundryDbError) -> RunnerError {
-    RunnerError::Storage(error.to_string())
-}
-
-/// Opens a fresh agent session. Production hands out Claude SDK sessions; tests
-/// hand out scripted ones.
-pub trait SessionFactory: Send + Sync {
-    fn open(&self) -> Box<dyn AgentSession + Send>;
-}
-
-/// Sessions backed by the Claude CLI.
-pub struct ClaudeSessions;
-
-impl SessionFactory for ClaudeSessions {
-    fn open(&self) -> Box<dyn AgentSession + Send> {
-        Box::new(ClaudeSdkSession::new())
-    }
+fn storage(error: FoundryDbError) -> WorkerError {
+    WorkerError::Storage(error.to_string())
 }
 
 /// How a worker reaches the Foundry store: a socket and a per-slot token.
@@ -97,20 +83,16 @@ impl SlotAccess for IpcServer {
 #[derive(Debug, Clone)]
 pub struct RunnerConfig {
     pub job_timeout: Duration,
-    pub poll: Duration,
     pub model: String,
-    pub cli_path: Option<PathBuf>,
-    pub log_cap: u64,
+    pub max_turns: u32,
 }
 
 impl Default for RunnerConfig {
     fn default() -> Self {
         Self {
             job_timeout: JOB_TIMEOUT,
-            poll: Duration::from_millis(200),
             model: DEFAULT_MODEL.to_string(),
-            cli_path: None,
-            log_cap: LOG_CAP_BYTES,
+            max_turns: super::DEFAULT_MAX_TURNS,
         }
     }
 }
@@ -129,19 +111,50 @@ pub struct WorkerSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutcome {
     pub run_id: String,
-    /// `DONE`, `FAILED`, `TIMED_OUT` or `TERMINATED`.
-    pub status: String,
+    pub status: RunStatus,
+    pub failure: Option<String>,
     pub tokens_used: u64,
     pub cost_usd: f64,
-    /// The permission mode the session reported when it was not `auto`.
-    pub permission_fallback: Option<String>,
+    pub summary: Option<String>,
+    pub files_changed: Vec<String>,
+    /// A review run's verdict and findings.
+    pub review: Option<(bool, Vec<Finding>)>,
+    /// The question a decision run left for the user.
+    pub question: Option<String>,
 }
 
 #[derive(Default)]
 struct Control {
     stop: AtomicBool,
-    interrupt: AtomicBool,
+    handle: Mutex<Option<AgentHandle>>,
+    /// Notes asked for before the agent started, sent once it has.
     outbox: Mutex<Vec<String>>,
+}
+
+impl Control {
+    fn send(&self, note: String) {
+        match locked(&self.handle).as_ref() {
+            Some(handle) => handle.send_message(note),
+            None => locked(&self.outbox).push(note),
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = locked(&self.handle).as_ref() {
+            handle.request_stop();
+        }
+    }
+
+    fn attach(&self, handle: AgentHandle) {
+        for note in std::mem::take(&mut *locked(&self.outbox)) {
+            handle.send_message(note);
+        }
+        if self.stop.load(Ordering::SeqCst) {
+            handle.request_stop();
+        }
+        *locked(&self.handle) = Some(handle);
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -150,19 +163,19 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub struct WorkerRunner<D: FoundryDb> {
+pub struct WorkerRunner<D: FoundryDb, R: AgentRunner> {
     repo: Repo<D>,
     sync: Arc<MarkdownSync<D>>,
     factory_dir: PathBuf,
-    sessions: Arc<dyn SessionFactory>,
+    agents: Arc<R>,
     access: Option<Arc<dyn SlotAccess>>,
     config: RunnerConfig,
     live: Mutex<HashMap<u32, Arc<Control>>>,
 }
 
 /// The worktree must be a real directory directly under `<factory>/worktrees`.
-fn pin_worktree(factory_dir: &Path, cwd: &Path) -> Result<PathBuf, RunnerError> {
-    let refuse = |reason: &str| Err(RunnerError::Cwd(format!("{}: {reason}", cwd.display())));
+fn pin_worktree(factory_dir: &Path, cwd: &Path) -> Result<PathBuf, WorkerError> {
+    let refuse = |reason: &str| Err(WorkerError::Cwd(format!("{}: {reason}", cwd.display())));
     if !cwd.is_absolute() {
         return refuse("not an absolute path");
     }
@@ -220,144 +233,23 @@ fn build_prompt(task: &TaskRecord, spec: &WorkerSpec) -> String {
     prompt
 }
 
-struct Drive {
-    status: &'static str,
+/// What the run's events said, gathered while it goes.
+#[derive(Default)]
+struct Gathered {
     tokens: u64,
     cost: f64,
-    fallback: Option<String>,
+    summary: Option<String>,
+    files_changed: Vec<String>,
+    review: Option<(bool, Vec<Finding>)>,
+    question: Option<String>,
 }
 
-struct Job {
-    session: Box<dyn AgentSession + Send>,
-    config: SessionConfig,
-    prompt: String,
-    control: Arc<Control>,
-    timeout: Duration,
-    poll: Duration,
-    log_path: PathBuf,
-    log_cap: u64,
-    run_id: String,
-}
-
-impl Job {
-    fn log(&self, redaction: &RedactContext, line: &str) {
-        let clean = redact(line, redaction).into_string();
-        let entry = json!({ "at": now(), "line": clean }).to_string();
-        let _ = append_transcript(&self.log_path, &entry, self.log_cap);
-    }
-}
-
-fn now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
-}
-
-fn describe(event: &AgentEvent) -> Option<String> {
-    match event {
-        AgentEvent::AssistantText(text) => Some(format!("text: {text}")),
-        AgentEvent::ToolUse { name, summary } => Some(format!("tool: {name} {summary}")),
-        AgentEvent::ToolResult { is_error: true } => Some("tool result: error".to_string()),
-        AgentEvent::Error(error) => Some(format!("error: {error}")),
-        _ => None,
-    }
-}
-
-/// Blocking: the session API is synchronous. Runs on a blocking thread.
-fn drive<D: FoundryDb>(mut job: Job, repo: &Repo<D>, handle: &Handle) -> Drive {
-    let redaction = RedactContext::from_env();
-    let mut out = Drive {
-        status: "DONE",
-        tokens: 0,
-        cost: 0.0,
-        fallback: None,
-    };
-    if let Err(error) = job.session.start(&job.config, &job.prompt) {
-        job.log(&redaction, &format!("start failed: {error}"));
-        out.status = "FAILED";
-        let _ = job.session.close();
-        return out;
-    }
-    let deadline = Instant::now() + job.timeout;
-    loop {
-        if job.control.stop.load(Ordering::SeqCst) {
-            out.status = "TERMINATED";
-            break;
-        }
-        if Instant::now() >= deadline {
-            out.status = "TIMED_OUT";
-            let _ = job.session.interrupt();
-            break;
-        }
-        let queued: Vec<String> = std::mem::take(&mut *locked(&job.control.outbox));
-        for note in queued {
-            let _ = job.session.send(&note);
-        }
-        if job.control.interrupt.swap(false, Ordering::SeqCst) {
-            let _ = job.session.interrupt();
-        }
-        let event = match job.session.next_event(job.poll) {
-            Ok(Some(event)) => event,
-            Ok(None) => continue,
-            Err(SdkError::Closed) => break,
-            Err(error) => {
-                job.log(&redaction, &format!("session failed: {error}"));
-                out.status = "FAILED";
-                break;
-            }
-        };
-        if job.control.stop.load(Ordering::SeqCst) {
-            out.status = "TERMINATED";
-            break;
-        }
-        if let Some(line) = describe(&event) {
-            job.log(&redaction, &line);
-        }
-        match event {
-            AgentEvent::Init {
-                permission_mode: Some(mode),
-                ..
-            } if mode != PermissionPolicy::Auto.as_str() => out.fallback = Some(mode),
-            AgentEvent::Error(_) => out.status = "FAILED",
-            AgentEvent::PermissionRequest { request_id, .. } => {
-                let _ = job.session.respond_permission(
-                    &request_id,
-                    PermissionReply::Deny {
-                        message: "this worker never waits on a permission prompt".to_string(),
-                    },
-                );
-            }
-            AgentEvent::Result {
-                is_error,
-                cost_usd,
-                input_tokens,
-                output_tokens,
-                ..
-            } => {
-                out.tokens += input_tokens.unwrap_or(0) + output_tokens.unwrap_or(0);
-                out.cost += cost_usd.unwrap_or(0.0);
-                if is_error {
-                    out.status = "FAILED";
-                }
-                let (tokens, cost) = (out.tokens, out.cost);
-                let _ = handle.block_on(repo.update::<WorkerRunRecord>(&job.run_id, move |run| {
-                    run.tokens_used = tokens;
-                    run.cost_usd = cost;
-                }));
-            }
-            _ => {}
-        }
-    }
-    let _ = job.session.close();
-    out
-}
-
-impl<D: FoundryDb> WorkerRunner<D> {
+impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
     pub fn new(
         repo: Repo<D>,
         sync: Arc<MarkdownSync<D>>,
         factory_dir: PathBuf,
-        sessions: Arc<dyn SessionFactory>,
+        agents: Arc<R>,
         access: Option<Arc<dyn SlotAccess>>,
         config: RunnerConfig,
     ) -> Self {
@@ -365,65 +257,86 @@ impl<D: FoundryDb> WorkerRunner<D> {
             repo,
             sync,
             factory_dir,
-            sessions,
+            agents,
             access,
             config,
             live: Mutex::new(HashMap::new()),
         }
     }
 
-    async fn slot(&self, index: u32) -> Result<AgentSlot, RunnerError> {
+    async fn slot(&self, index: u32) -> Result<AgentSlot, WorkerError> {
         self.repo
             .get::<AgentSlot>(&format!("slot-{index}"))
             .await
             .map_err(storage)?
-            .ok_or(RunnerError::NoSuchSlot(index))
+            .ok_or(WorkerError::NoSuchSlot(index))
     }
 
-    fn session_config(
+    fn request(
         &self,
         spec: &WorkerSpec,
+        slot: &AgentSlot,
+        task: &TaskRecord,
         cwd: PathBuf,
-        token: Option<(PathBuf, String)>,
-    ) -> SessionConfig {
-        let mut config = SessionConfig::new(cwd, self.config.model.clone());
-        config.cli_path = self.config.cli_path.clone();
-        config.permission = PermissionPolicy::Auto;
-        config.permission_prompts = false;
-        if spec.read_only {
-            config.disallowed_tools = vec![NO_WORKTREE_EDITS.to_string()];
+        run_id: String,
+    ) -> AgentRunRequest {
+        let role = if spec.read_only {
+            SlotRole::Reviewer
+        } else {
+            match slot.role {
+                Some(SlotRole::Reviewer) | None => SlotRole::Coder,
+                Some(role) => role,
+            }
+        };
+        let mut req = AgentRunRequest::new(
+            run_id,
+            role,
+            cwd.clone(),
+            build_prompt(task, spec),
+            self.config.model.clone(),
+        );
+        req.slot = Some(spec.slot);
+        req.task = Some(spec.task.clone());
+        req.sprint = task.sprint.clone();
+        req.allowed_tools = READ_ONLY_TOOLS.iter().map(|t| (*t).to_string()).collect();
+        req.write_roots = if spec.read_only {
+            Vec::new()
+        } else {
+            vec![cwd]
+        };
+        req.output = if role == SlotRole::Reviewer {
+            OutputKind::Review
+        } else {
+            OutputKind::Completion
+        };
+        req.deadline = self.config.job_timeout;
+        req.max_turns = self.config.max_turns;
+        req.run_env = vec![
+            ("TANDEM_RUN_SLOT".into(), spec.slot.to_string()),
+            ("TANDEM_RUN_TASK".into(), spec.task.clone()),
+        ];
+        if let Some(access) = &self.access {
+            let socket = access.socket();
+            req.run_env
+                .push((SOCKET_VAR.into(), socket.display().to_string()));
+            req.run_env
+                .push((TOKEN_VAR.into(), access.issue(spec.slot)));
+            req.unix_sockets = vec![socket];
         }
-        config
-            .tandem_env
-            .insert("TANDEM_ROLE".into(), "worker".into());
-        config
-            .tandem_env
-            .insert("TANDEM_SLOT".into(), spec.slot.to_string());
-        config
-            .tandem_env
-            .insert("TANDEM_TASK".into(), spec.task.clone());
-        if let Some((socket, token)) = token {
-            config
-                .tandem_env
-                .insert("TANDEM_FOUNDRY_SOCKET".into(), socket.display().to_string());
-            config
-                .tandem_env
-                .insert("TANDEM_FOUNDRY_TOKEN".into(), token);
-        }
-        config
+        req
     }
 
-    /// Runs the task in `spec.worktree` to the end of its session and records it.
-    pub async fn run_worker(&self, spec: WorkerSpec) -> Result<RunOutcome, RunnerError> {
+    /// Runs the task in `spec.worktree` until its agent ends.
+    pub async fn run_worker(&self, spec: WorkerSpec) -> Result<RunOutcome, WorkerError> {
         let slot = self.slot(spec.slot).await?;
         let task = self
             .repo
             .get::<TaskRecord>(&spec.task)
             .await
             .map_err(storage)?
-            .ok_or_else(|| RunnerError::NoSuchTask(spec.task.clone()))?;
+            .ok_or_else(|| WorkerError::NoSuchTask(spec.task.clone()))?;
         if slot.status == SlotStatus::TerminatedQuarters {
-            return Err(RunnerError::SlotTerminated(spec.slot));
+            return Err(WorkerError::SlotTerminated(spec.slot));
         }
         let cwd = pin_worktree(&self.factory_dir, &spec.worktree)?;
 
@@ -431,11 +344,11 @@ impl<D: FoundryDb> WorkerRunner<D> {
         {
             let mut live = locked(&self.live);
             if live.contains_key(&spec.slot) {
-                return Err(RunnerError::SlotBusy(spec.slot));
+                return Err(WorkerError::SlotBusy(spec.slot));
             }
             live.insert(spec.slot, control.clone());
         }
-        let result = self.run_registered(&spec, &task, cwd, control).await;
+        let result = self.run_registered(&spec, &slot, &task, cwd, control).await;
         locked(&self.live).remove(&spec.slot);
         result
     }
@@ -443,10 +356,11 @@ impl<D: FoundryDb> WorkerRunner<D> {
     async fn run_registered(
         &self,
         spec: &WorkerSpec,
+        slot: &AgentSlot,
         task: &TaskRecord,
         cwd: PathBuf,
         control: Arc<Control>,
-    ) -> Result<RunOutcome, RunnerError> {
+    ) -> Result<RunOutcome, WorkerError> {
         let task_id = spec.task.clone();
         let mut started = false;
         self.repo
@@ -461,9 +375,9 @@ impl<D: FoundryDb> WorkerRunner<D> {
             .await
             .map_err(storage)?;
         if !started {
-            return Err(RunnerError::SlotTerminated(spec.slot));
+            return Err(WorkerError::SlotTerminated(spec.slot));
         }
-        let outcome = self.run_started(spec, task, cwd, control).await;
+        let outcome = self.run_started(spec, slot, task, cwd, control).await;
         if outcome.is_err() {
             if let Some(access) = &self.access {
                 access.revoke(spec.slot);
@@ -486,10 +400,11 @@ impl<D: FoundryDb> WorkerRunner<D> {
     async fn run_started(
         &self,
         spec: &WorkerSpec,
+        slot: &AgentSlot,
         task: &TaskRecord,
         cwd: PathBuf,
         control: Arc<Control>,
-    ) -> Result<RunOutcome, RunnerError> {
+    ) -> Result<RunOutcome, WorkerError> {
         let worktree = cwd.display().to_string();
         self.repo
             .update::<TaskRecord>(&spec.task, |record| {
@@ -500,76 +415,107 @@ impl<D: FoundryDb> WorkerRunner<D> {
             .map_err(storage)?;
 
         let run_id = format!("run-{}", uuid::Uuid::new_v4().simple());
-        let log_path = self
-            .factory_dir
-            .join("logs")
-            .join(format!("{run_id}.jsonl"));
-        crate::foundry::store::private_dir(&self.factory_dir.join("logs")).map_err(storage)?;
-        self.repo
-            .put(WorkerRunRecord {
-                id: run_id.clone(),
-                task: spec.task.clone(),
-                sprint: task.sprint.clone(),
-                runner_type: RunnerType::LocalWorktree,
-                external_run_id: None,
-                status: "RUNNING".to_string(),
-                tokens_used: 0,
-                cost_usd: 0.0,
-                log_path: Some(log_path.display().to_string()),
-                failure_kind: None,
-            })
-            .await
-            .map_err(storage)?;
+        let req = self.request(spec, slot, task, cwd, run_id.clone());
+        let (tx, mut rx) = mpsc::channel(EVENT_BUFFER);
+        let handle = self.agents.spawn(req, tx).await?;
+        control.attach(handle.clone());
 
-        let token = self
-            .access
-            .as_ref()
-            .map(|access| (access.socket(), access.issue(spec.slot)));
-        let job = Job {
-            session: self.sessions.open(),
-            config: self.session_config(spec, cwd, token),
-            prompt: build_prompt(task, spec),
-            control: control.clone(),
-            timeout: self.config.job_timeout,
-            poll: self.config.poll,
-            log_path: log_path.clone(),
-            log_cap: self.config.log_cap,
-            run_id: run_id.clone(),
-        };
-        let (repo, handle) = (self.repo.clone(), Handle::current());
-        let driven = tokio::task::spawn_blocking(move || drive(job, &repo, &handle))
-            .await
-            .map_err(|error| RunnerError::Session(error.to_string()))?;
+        let mut gathered = Gathered::default();
+        while let Some(event) = rx.recv().await {
+            self.on_event(spec, task, &run_id, event, &mut gathered)
+                .await?;
+        }
+        let end = handle.wait().await;
         if let Some(access) = &self.access {
             access.revoke(spec.slot);
         }
-        self.finish(spec, &run_id, &driven, control.stop.load(Ordering::SeqCst))
+        self.finish(spec, control.stop.load(Ordering::SeqCst))
             .await?;
         Ok(RunOutcome {
             run_id,
-            status: driven.status.to_string(),
-            tokens_used: driven.tokens,
-            cost_usd: driven.cost,
-            permission_fallback: driven.fallback,
+            status: end.status,
+            failure: end.failure,
+            tokens_used: gathered.tokens,
+            cost_usd: gathered.cost,
+            summary: gathered.summary,
+            files_changed: gathered.files_changed,
+            review: gathered.review,
+            question: gathered.question,
         })
     }
 
-    async fn finish(
+    async fn on_event(
         &self,
         spec: &WorkerSpec,
+        task: &TaskRecord,
         run_id: &str,
-        driven: &Drive,
-        stopped: bool,
-    ) -> Result<(), RunnerError> {
-        let (status, tokens, cost) = (driven.status, driven.tokens, driven.cost);
-        self.repo
-            .update::<WorkerRunRecord>(run_id, move |run| {
-                run.status = status.to_string();
-                run.tokens_used = tokens;
-                run.cost_usd = cost;
-            })
-            .await
-            .map_err(storage)?;
+        event: RunnerEvent,
+        gathered: &mut Gathered,
+    ) -> Result<(), WorkerError> {
+        match event {
+            RunnerEvent::Heartbeat { .. } => {}
+            RunnerEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cache_tokens,
+                cost_usd,
+            } => {
+                gathered.tokens = gathered
+                    .tokens
+                    .saturating_add(input_tokens)
+                    .saturating_add(output_tokens)
+                    .saturating_add(cache_tokens);
+                gathered.cost += cost_usd;
+            }
+            RunnerEvent::Completed {
+                summary,
+                files_changed,
+            } => {
+                gathered.summary = Some(summary);
+                gathered.files_changed = files_changed;
+            }
+            RunnerEvent::ReviewResult { approved, findings } => {
+                gathered.review = Some((approved, findings));
+            }
+            RunnerEvent::DecisionRequired {
+                severity,
+                prompt,
+                options,
+            } => {
+                let id = format!("question-{run_id}");
+                self.repo
+                    .put(QuestionRecord {
+                        id: id.clone(),
+                        sprint: task.sprint.clone(),
+                        task: Some(spec.task.clone()),
+                        kind: QuestionKind::Decision,
+                        prompt,
+                        options,
+                        answer: None,
+                        kb_checked_paths: Vec::new(),
+                        kb_vagueness_reason: None,
+                        status: QuestionStatus::Pending,
+                        actor: Actor {
+                            kind: ActorKind::Agent,
+                            id: format!("slot-{}", spec.slot),
+                        },
+                        severity: Some(severity),
+                    })
+                    .await
+                    .map_err(storage)?;
+                self.repo
+                    .update::<TaskRecord>(&spec.task, |record| {
+                        record.status = TaskStatus::BlockedUser;
+                    })
+                    .await
+                    .map_err(storage)?;
+                gathered.question = Some(id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish(&self, spec: &WorkerSpec, stopped: bool) -> Result<(), WorkerError> {
         let task_id = spec.task.clone();
         self.repo
             .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
@@ -586,23 +532,12 @@ impl<D: FoundryDb> WorkerRunner<D> {
             })
             .await
             .map_err(storage)?;
-        if let Some(mode) = &driven.fallback {
-            self.repo
-                .audit(
-                    system_actor(),
-                    "worker.permission_fallback",
-                    run_id,
-                    json!({ "mode": mode, "task": spec.task, "slot": spec.slot }),
-                )
-                .await
-                .map_err(storage)?;
-        }
         if let Err(error) = self.sync.sync_all().await {
             self.repo
                 .audit(
                     system_actor(),
                     "worker.reconcile_failed",
-                    run_id,
+                    &spec.task,
                     json!({ "error": error.to_string(), "task": spec.task }),
                 )
                 .await
@@ -612,12 +547,12 @@ impl<D: FoundryDb> WorkerRunner<D> {
     }
 
     /// Dismisses the slot: stops its worker, clears its process and refuses further
-    /// work until `wake_slot`. Anything the session emits after this is dropped.
-    pub async fn terminate_slot(&self, index: u32) -> Result<(), RunnerError> {
+    /// work until `wake_slot`.
+    pub async fn terminate_slot(&self, index: u32) -> Result<(), WorkerError> {
         self.slot(index).await?;
         let control = locked(&self.live).get(&index).cloned();
         if let Some(control) = &control {
-            control.stop.store(true, Ordering::SeqCst);
+            control.stop();
         }
         self.repo
             .update::<AgentSlot>(&format!("slot-{index}"), |slot| {
@@ -640,7 +575,7 @@ impl<D: FoundryDb> WorkerRunner<D> {
     }
 
     /// Lets a dismissed slot take work again. Any other slot is left as it is.
-    pub async fn wake_slot(&self, index: u32) -> Result<(), RunnerError> {
+    pub async fn wake_slot(&self, index: u32) -> Result<(), WorkerError> {
         self.slot(index).await?;
         self.repo
             .update::<AgentSlot>(&format!("slot-{index}"), |slot| {
@@ -673,19 +608,22 @@ fn system_actor() -> Actor {
     }
 }
 
-impl<D: FoundryDb> WorkerControl for WorkerRunner<D> {
+impl<D: FoundryDb, R: AgentRunner + 'static> WorkerControl for WorkerRunner<D, R> {
     fn request_checkpoint(&self, slot: &AgentSlot, task: &str) -> Result<(), OrchestratorError> {
         let control = self.control_for(slot)?;
-        locked(&control.outbox).push(format!(
+        control.send(format!(
             "Hotfix preemption. Save your work in this worktree now, commit nothing, then run \
              `tandem foundry act msg --to 0 --kind status_note --payload '{{\"checkpoint\":\"{task}\"}}'` and stop."
         ));
         Ok(())
     }
 
+    /// Stops the worker's agent; the run is recorded as preempted.
     fn interrupt(&self, slot: &AgentSlot) -> Result<(), OrchestratorError> {
         let control = self.control_for(slot)?;
-        control.interrupt.store(true, Ordering::SeqCst);
+        if let Some(handle) = locked(&control.handle).as_ref() {
+            handle.request_stop();
+        }
         Ok(())
     }
 }

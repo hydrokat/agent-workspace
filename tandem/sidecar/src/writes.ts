@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 /** File tools Claude Code runs outside the sandbox, with the field holding their path. */
 export const FILE_WRITE_TOOLS: Record<string, string> = {
@@ -29,6 +29,15 @@ function inside(root: string, target: string): boolean {
 }
 
 /**
+ * Agent settings and MCP config could widen a later run's permissions, and git
+ * internals (hooks, config) run code when the host itself commits.
+ */
+function isProtected(root: string, target: string): boolean {
+  const parts = relative(root, target).split(sep);
+  return parts.some((part) => part === ".claude" || part === ".git") || parts.at(-1) === ".mcp.json";
+}
+
+/**
  * Why a file write must be refused, or `null` when the tool is not a file
  * write or its path is inside a write root. Symlinks are followed, so a link
  * inside a root that points out of it is refused.
@@ -47,6 +56,8 @@ export function writeDenial(
   }
   if (roots.length === 0) return "this run is read-only: no file may be written";
   const target = realPath(resolve(cwd, path));
-  if (roots.some((root) => inside(realPath(resolve(root)), target))) return null;
-  return `${path} is outside the paths this run may write`;
+  const root = roots.map((r) => realPath(resolve(r))).find((r) => inside(r, target));
+  if (root === undefined) return `${path} is outside the paths this run may write`;
+  if (isProtected(root, target)) return `${path} is protected: agents may not change it`;
+  return null;
 }

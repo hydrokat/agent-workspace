@@ -55,7 +55,10 @@ pub fn parse_slot(text: &str) -> Result<u32, InspectError> {
 fn shown(raw: &str, redaction: &RedactContext) -> Vec<String> {
     let entry = serde_json::from_str::<serde_json::Value>(raw)
         .ok()
-        .and_then(|value| value.get("line")?.as_str().map(str::to_string));
+        .and_then(|value| {
+            let text = value.get("line").or_else(|| value.get("text"))?;
+            text.as_str().map(str::to_string)
+        });
     let text = clean(entry.as_deref().unwrap_or(raw));
     redact(&text, redaction)
         .into_string()

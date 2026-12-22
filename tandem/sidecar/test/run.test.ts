@@ -157,11 +157,17 @@ describe("options passed to the SDK", () => {
     expect("sandbox" in (await optionsFor({}, "win32"))).toBe(false);
   });
 
+  test("the Foundry socket is reachable from sandboxed Bash when the request names it", async () => {
+    const options = await optionsFor({ unix_sockets: ["/repo/.factory/foundry.sock"] });
+    expect(options.sandbox?.network).toEqual({ allowUnixSockets: ["/repo/.factory/foundry.sock"] });
+  });
+
   test("a PreToolUse hook refuses file writes outside the write roots, and blocks if it fails", async () => {
     const options = await optionsFor();
     const matchers = options.hooks?.PreToolUse as HookCallbackMatcher[];
-    expect(matchers).toHaveLength(1);
-    expect(matchers[0]?.onFailure).toBe("block");
+    expect(matchers).toHaveLength(2);
+    expect(matchers.every((m) => m.onFailure === "block")).toBe(true);
+    expect(matchers[1]?.matcher).toBeUndefined();
     const hook = matchers[0]?.hooks[0];
     if (!hook) throw new Error("no hook");
     const input = (tool: string, file: string): PreToolUseHookInput =>

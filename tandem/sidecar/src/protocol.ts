@@ -9,6 +9,7 @@ export const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_TOOL_RULES = 256;
 const MAX_TOOL_RULE_LENGTH = 512;
 const MAX_WRITE_ROOTS = 64;
+const MAX_UNIX_SOCKETS = 8;
 const MAX_PATH_LENGTH = 4096;
 const MAX_REPLY_MESSAGE = 2000;
 
@@ -30,6 +31,7 @@ export interface RunRequest {
   allowed_tools: string[];
   disallowed_tools: string[];
   write_roots: string[];
+  unix_sockets: string[];
   claude_path: string;
   output_schema: Record<string, unknown> | null;
   resume: string | null;
@@ -135,6 +137,7 @@ const REQUEST_KEYS = [
   "allowed_tools",
   "disallowed_tools",
   "write_roots",
+  "unix_sockets",
   "claude_path",
   "output_schema",
   "resume",
@@ -159,6 +162,10 @@ export function parseRunRequest(line: string): RunRequest {
   if (!Array.isArray(roots) || roots.length > MAX_WRITE_ROOTS) {
     throw new RequestError(`write_roots must be a list of at most ${MAX_WRITE_ROOTS} absolute paths`);
   }
+  const sockets = value.unix_sockets ?? [];
+  if (!Array.isArray(sockets) || sockets.length > MAX_UNIX_SOCKETS) {
+    throw new RequestError(`unix_sockets must be a list of at most ${MAX_UNIX_SOCKETS} absolute paths`);
+  }
   const schema = value.output_schema ?? null;
   if (schema !== null && (typeof schema !== "object" || Array.isArray(schema))) {
     throw new RequestError("output_schema must be a JSON object");
@@ -182,6 +189,7 @@ export function parseRunRequest(line: string): RunRequest {
     allowed_tools: toolRules(value, "allowed_tools"),
     disallowed_tools: toolRules(value, "disallowed_tools"),
     write_roots: roots.map((root) => absolutePath(root, "write_roots")),
+    unix_sockets: sockets.map((socket) => absolutePath(socket, "unix_sockets")),
     claude_path: absolutePath(value.claude_path, "claude_path"),
     output_schema: schema as Record<string, unknown> | null,
     resume: resume as string | null,

@@ -12,8 +12,8 @@ use std::time::Duration;
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
-pub const SOCKET_VAR: &str = "TANDEM_FOUNDRY_SOCKET";
-pub const TOKEN_VAR: &str = "TANDEM_FOUNDRY_TOKEN";
+pub const SOCKET_VAR: &str = "TANDEM_RUN_SOCKET";
+pub const TOKEN_VAR: &str = "TANDEM_RUN_TOKEN";
 #[cfg(unix)]
 const REPLY_LIMIT: u64 = 1024 * 1024;
 #[cfg(unix)]

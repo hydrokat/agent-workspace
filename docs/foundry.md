@@ -99,9 +99,48 @@ issue, CI is green on the head commit, and staging has passed or is not
 configured. `/force-merge` is the only way past those gates, it is yours alone,
 and it is recorded in the audit log.
 
+## Agent runs
+
+Each worker runs as one agent run in `tandem-agent`, a small Bun program in
+`tandem/sidecar/` built on the official Claude Agent SDK. tandem looks for it in
+this order: the copy installed by `./run.sh`, the program named by
+`TANDEM_AGENT_SIDECAR`, then `tandem/sidecar/src/main.ts` in a source checkout.
+It needs `bun` and Claude Code (`claude`) on the `PATH`; when one is missing, the
+run is refused with a message saying to run `./run.sh`. For now every run signs
+in with `ANTHROPIC_API_KEY`, and a run that reports any other sign-in fails. The
+dashboard does not start workers yet.
+
+What an agent gets:
+
+- **Its environment** is a short allowlist, not yours: `PATH`, `HOME`, `USER`,
+  `LANG`, `LC_*`, `TMPDIR`, the sign-in variables and the run's own
+  `TANDEM_RUN_*` values. It never sees `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`
+  or your SSH agent. `gh` and `glab` see an empty config folder, git never asks
+  for credentials, and `TANDEM_ROLE=worker` marks it as an agent, so the commands
+  that are yours alone refuse it.
+- **Its tools** are checked by tandem. Reading is allowed. Files may be written
+  only inside the task's worktree, never under `.claude`, `.git` or `.factory`,
+  and never `.mcp.json`. Commands may not push, change remotes or git
+  credentials, run `gh` or `glab`, or `rm -r` the worktree, your home folder or
+  `/`, including inside `sh -c`, `eval` or `$( )`. Reviewers write nothing, and
+  planners run no commands. Web fetches are refused.
+- **Its store access** is the socket and token in `TANDEM_RUN_SOCKET` and
+  `TANDEM_RUN_TOKEN`, which its progress reports (the Foundry's `act`
+  subcommand) use.
+
+A run ends `SUCCESS`, `FAILED` or `PREEMPTED` in its `worker_run` record. A
+failed run names why, such as `deadline`, `budget`, `api_key_source`,
+`invalid_output` or `line_too_large`. A run that goes past its deadline (an hour
+by default), or past its token budget, is stopped in steps: it is interrupted,
+then closed, then sent SIGTERM and finally SIGKILL, with every process it
+started. A decision the agent cannot take alone becomes a question in your inbox,
+and its task waits as `BLOCKED_USER` until the question is answered.
+
 ## Tokens and cost
 
-The footer adds up the tokens and cost of every recorded worker run, and warns
+Every agent run writes one `token_ledger` row per model it used, with input,
+output and cache tokens and the cost Claude Code reported. The footer adds up the
+tokens and cost of every recorded worker run, and warns
 at 80% of `token_budget` in `.factory/config.toml` (500 000 by default; see
 [Settings](#settings)). `Sprint` counts the current sprint, `Session` what was
 used since the dashboard opened. The limit only warns; it stops nothing.
@@ -169,6 +208,7 @@ bubble = "{prs_merged} merged, and twice as many gems."
 ## Worker logs
 
 `/inspect <slot>`, a click on a dwarf, or `Enter` on the selected one shows the
-last 500 lines of its latest run from `.factory/logs/`. Secrets and terminal
+last 500 lines of its latest run from `.factory/logs/` (`<run>.ndjson`, readable
+by you alone). Secrets are removed before a line is written, and secrets and terminal
 escape codes are removed before anything is drawn. `Esc` closes, the arrows and
 `PageUp` scroll, and `End` follows the tail again.

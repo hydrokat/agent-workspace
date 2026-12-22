@@ -7,7 +7,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { agentEnv } from "./env.ts";
-import { PermissionBroker } from "./policy.ts";
+import { DECISION_TOOL, PermissionBroker } from "./policy.ts";
 import {
   PROTOCOL_VERSION,
   RequestError,
@@ -20,7 +20,7 @@ import { redact } from "./redact.ts";
 import { FILE_WRITE_TOOLS, writeDenial } from "./writes.ts";
 
 export const EXIT = { completed: 0, failed: 2, stopped: 3, invalid: 4 } as const;
-export const DECISION_TOOL = "mcp__foundry__foundry_decision";
+export { DECISION_TOOL };
 /** Only the host pushes and talks to the forge, whatever the role allows. */
 export const BASELINE_DENIED_TOOLS = ["Bash(git push *)", "Bash(gh *)", "Bash(glab *)"];
 
@@ -106,7 +106,11 @@ function contract(req: RunRequest): string {
   ].join("\n");
 }
 
-export function sandboxFor(platform: NodeJS.Platform, writeRoots: readonly string[]): SandboxSettings | undefined {
+export function sandboxFor(
+  platform: NodeJS.Platform,
+  writeRoots: readonly string[],
+  unixSockets: readonly string[],
+): SandboxSettings | undefined {
   if (platform !== "darwin" && platform !== "linux") return undefined;
   return {
     enabled: true,
@@ -114,6 +118,7 @@ export function sandboxFor(platform: NodeJS.Platform, writeRoots: readonly strin
     allowUnsandboxedCommands: false,
     autoAllowBashIfSandboxed: false,
     filesystem: { allowWrite: [...writeRoots] },
+    ...(unixSockets.length > 0 ? { network: { allowUnixSockets: [...unixSockets] } } : {}),
   };
 }
 
@@ -143,7 +148,10 @@ export function buildOptions(req: RunRequest, deps: Deps, broker: PermissionBrok
     systemPrompt: { type: "preset", preset: "claude_code", append: contract(req) },
     mcpServers: { foundry: deps.decisionServer(emit, req.run_id) },
     hooks: {
-      PreToolUse: [{ matcher: Object.keys(FILE_WRITE_TOOLS).join("|"), hooks: [writeHook(req)], onFailure: "block" }],
+      PreToolUse: [
+        { matcher: Object.keys(FILE_WRITE_TOOLS).join("|"), hooks: [writeHook(req)], onFailure: "block" },
+        { hooks: [broker.reviewHook], onFailure: "block", timeout: 60 },
+      ],
     },
     stderr: (data) => deps.stderr(data),
     env: agentEnv(deps.env),
@@ -151,7 +159,7 @@ export function buildOptions(req: RunRequest, deps: Deps, broker: PermissionBrok
   };
   if (req.resume !== null) options.resume = req.resume;
   if (req.output_schema !== null) options.outputFormat = { type: "json_schema", schema: req.output_schema };
-  const sandbox = sandboxFor(deps.platform, req.write_roots);
+  const sandbox = sandboxFor(deps.platform, req.write_roots, req.unix_sockets);
   if (sandbox) options.sandbox = sandbox;
   return options;
 }

@@ -15,7 +15,9 @@ use crate::foundry::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerCont
 use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
 use crate::foundry::orchestrator::vcs_poller::repository_of;
 use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
-use crate::foundry::runner::session::{ClaudeSessions, RunnerConfig, WorkerRunner};
+use crate::foundry::runner::env::SignIn;
+use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
+use crate::foundry::runner::sidecar::InstalledRunner;
 use crate::foundry::store::bootstrap::factory_root;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
@@ -92,7 +94,9 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 /// Gives the preemptor the workers of a runner this screen also uses.
-struct SharedRunner<D: FoundryDb>(Arc<WorkerRunner<D>>);
+type Workers<D> = WorkerRunner<D, InstalledRunner<D>>;
+
+struct SharedRunner<D: FoundryDb>(Arc<Workers<D>>);
 
 impl<D: FoundryDb> WorkerControl for SharedRunner<D> {
     fn request_checkpoint(&self, slot: &AgentSlot, task: &str) -> Result<(), OrchestratorError> {
@@ -131,7 +135,7 @@ pub struct Executor<D: FoundryDb> {
     repo: Repo<D>,
     workspace: PathBuf,
     orchestrator: Arc<Orchestrator<D>>,
-    runner: Arc<WorkerRunner<D>>,
+    runner: Arc<Workers<D>>,
     env: Env,
     pane_role: PaneRoles,
     merge_runners: MergeRunners,
@@ -140,11 +144,13 @@ pub struct Executor<D: FoundryDb> {
 impl<D: FoundryDb> Executor<D> {
     pub fn new(repo: Repo<D>, sync: Arc<MarkdownSync<D>>, workspace: PathBuf) -> Self {
         let orchestrator = Arc::new(Orchestrator::new(repo.clone(), sync.clone()));
+        let factory_dir = factory_root(&workspace);
+        let agents = InstalledRunner::discover(repo.clone(), factory_dir.clone(), SignIn::ApiKey);
         let runner = Arc::new(WorkerRunner::new(
             repo.clone(),
             sync,
-            factory_root(&workspace),
-            Arc::new(ClaudeSessions),
+            factory_dir,
+            Arc::new(agents),
             None,
             RunnerConfig::default(),
         ));
