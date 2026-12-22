@@ -20,10 +20,12 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 9] = [
+const HELP: [&str; 11] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
     "/plan [spec]   review a plan",
+    "/revise <note>   send the plan back",
+    "/reject   drop the plan",
     "/build [sprint]   approve it",
     "/hotfix <what>   interrupt for a fix",
     "/force-merge <#pr|!mr>   merge past gates",
@@ -36,6 +38,8 @@ const HELP: [&str; 9] = [
 pub enum SlashCommand {
     Idea(String),
     Retry(String),
+    Revise(String),
+    Reject,
     Plan(Option<String>),
     Build(Option<String>),
     Hotfix(String),
@@ -83,6 +87,8 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
     match name {
         "/idea" => required("/idea <text>").map(SlashCommand::Idea),
         "/retry" => required("/retry <I#n>").map(SlashCommand::Retry),
+        "/revise" => required("/revise <what to change>").map(SlashCommand::Revise),
+        "/reject" => Ok(SlashCommand::Reject),
         "/plan" => Ok(SlashCommand::Plan(optional())),
         "/build" => Ok(SlashCommand::Build(optional())),
         "/hotfix" => required("/hotfix <what is broken>").map(SlashCommand::Hotfix),
@@ -95,7 +101,7 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
         _ => Err(format!(
-            "Unknown command. Try /idea, /retry, /plan, /build, /hotfix, /force-merge, /inspect, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /force-merge, /inspect, /wake or /dismiss (not {name})."
         )),
     }
 }

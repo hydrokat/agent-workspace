@@ -18,10 +18,10 @@ It needs a real terminal on macOS or Linux. `TANDEM_REDUCED_MOTION=1` also turns
 motion off.
 
 > The dashboard shows and controls what the Foundry has stored, and starts the
-> planner agent to assess your ideas (see [Ideas](#ideas)). It does not start
-> workers yet: `/plan` records that a spec is ready, and `/build` approves a
-> sprint, but no worker is launched from this screen. Writing the plan, the
-> delivery loop and `./run.sh --foundry` come in later releases.
+> planner agent to assess your ideas and write their plans (see [Ideas](#ideas)
+> and [Plan review](#plan-review)). It does not start workers yet: `/build`
+> approves a sprint, but no worker is launched from this screen. The delivery
+> loop and `./run.sh --foundry` come in later releases.
 
 ## The screen
 
@@ -43,7 +43,9 @@ Narrower, they are two tabs: press `1` or `2`, or click the tab.
 |---|---|
 | `/idea <text>` | records a new idea and queues it for assessment |
 | `/retry <I#n>` | assesses an idea again after a failed or unreadable run |
-| `/plan [spec]` | marks a spec ready for planning |
+| `/revise <note>` | sends the plan under review back to the planner with your note |
+| `/reject` | drops the plan under review, and rejects its idea |
+| `/plan [spec]` | marks a spec you wrote yourself ready for planning |
 | `/build [sprint]` | approves a sprint |
 | `/hotfix <what>` | interrupts the work for a fix |
 | `/force-merge <#pr\|!mr>` | merges past the gates, after you read the risks and type `MERGE` |
@@ -133,6 +135,42 @@ option rejects the idea. Any other option reserves the next phase id (one past
 every `p-###` folder in `specs/` and every id already reserved) and starts
 planning it. Every pick is recorded in the audit log with the option's text.
 
+## Plan review
+
+After a pick, the planner writes the phase with the `foundry-planner` skill:
+`specs/p-###-<repo>/` with its `impl.md`, its task files and `tasks.json`, the
+task manifest. tandem then checks the phase before you see it:
+
+1. `specs.py lint` passes on it.
+2. `tasks.json` has no unknown fields, at most 200 tasks and at most 256 KiB, and
+   is a plain file. Every entry matches a task file (title, Affected Paths,
+   Depends On and Verify), every task file has an entry, and no path leaves the
+   repository.
+3. The tasks depend on each other without a cycle, and the sync imports them.
+
+When all of that passes, the plan's card appears and the Foundry waits for you:
+
+```text
+[PLAN REVIEW] p-046-web · 3 tasks · DAG ok
+  + added t-002 Toggle in the header  [web/src/header]  needs t-001
+  ~ changed t-003 title: "Docs" → "Docs and screenshots"
+  - removed t-005 Screenshots
+  /build builds it (you merge each PR) · /revise <note> · /reject
+```
+
+The card lists what changed since the version you last reviewed: tasks added,
+removed or changed, at most six lines and then how many more. Otherwise the chat
+lists every problem it found, and the plan stays out of review until
+`/revise <note>` fixes it or `/reject` drops it. The tasks are always read from
+the task files; `tasks.json` only confirms them.
+
+`/revise` and `/reject` are yours alone: an agent's are refused and recorded as
+`orchestrator.refused`. Each revision is recorded as `plan.revised` with your
+note and a hash of the plan. A plan can be revised five times; the sixth
+`/revise` is refused and a question asks whether to build it as it is, reject it
+or edit its files yourself. The planner's Open Questions in `impl.md`, and any
+decision it cannot take alone, become questions in your inbox, each asked once.
+
 ## Agent runs
 
 Each worker runs as one agent run in `tandem-agent`, a small Bun program in
@@ -142,7 +180,7 @@ this order: the copy installed by `./run.sh`, the program named by
 It needs `bun` and Claude Code (`claude`) on the `PATH`; when one is missing, the
 run is refused with a message saying to run `./run.sh`. For now every run signs
 in with `ANTHROPIC_API_KEY`, and a run that reports any other sign-in fails. The
-dashboard starts the planner for ideas, and does not start workers yet.
+dashboard starts the planner for ideas and plans, and does not start workers yet.
 
 What an agent gets:
 

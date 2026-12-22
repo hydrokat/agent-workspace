@@ -309,6 +309,25 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(text.includes('result.json'), 'documents result.json');
   });
 
+  it('installs foundry-planner: unattended, specs-only, with the tasks.json manifest', () => {
+    has('foundry-planner/SKILL.md');
+    has('foundry-planner/agents/openai.yaml');
+    assert.ok(fileExists(dir, '.claude/skills/foundry-planner/SKILL.md'), 'installed for claude provider');
+
+    const text = skill('foundry-planner');
+    assert.match(text, /^---\nname: foundry-planner\n/);
+    assert.ok(!text.split('\n---\n')[0].includes('Deprecated'), 'the Foundry skill is not deprecated');
+    assert.match(text, /Nobody can answer you/);
+    assert.match(text, /Write only under `specs\/` and `sprints\/`/);
+    assert.ok(text.includes('Unattended Mode'), 'plans unattended');
+    assert.ok(text.includes('tasks.json'), 'documents the manifest');
+    for (const field of ['"code"', '"title"', '"owned_paths"', '"depends_on"', '"verify_cmd"']) {
+      assert.ok(text.includes(field), field);
+    }
+    assert.ok(text.includes('specs.py lint'), 'lints the phase');
+    assert.ok(text.includes('Open Questions'), 'asks through Open Questions');
+  });
+
   for (const name of ['factory-test-engineer', 'factory-implementer']) {
     it(`installs ${name} with valid front matter, provider sync, and spec-implement reuse`, () => {
       has(`${name}/SKILL.md`);

@@ -396,12 +396,13 @@ fn prompt(mode: &PlannerMode) -> Result<String, PlannerError> {
             let idea = user_text("idea", idea, MAX_IDEA_CHARS)?;
             let direction = user_text("direction", direction, MAX_IDEA_CHARS)?;
             text.push_str(&format!(
-                "Run the `spec-planner` skill in Unattended Mode for the idea below, in the \
-                 chosen direction, as phase `{phase}`. Write `specs/{phase}/impl.md`, its task \
-                 files and `specs/{phase}/tasks.json` (each task's code, title, \
+                "Follow the `foundry-planner` skill: run the `spec-planner` skill in \
+                 Unattended Mode for the idea below, in the chosen direction, as phase \
+                 `{phase}`, so its folder is `specs/{phase}-<repo-slug>/`. Write its \
+                 `impl.md`, its task files and its `tasks.json` (each task's code, title, \
                  `owned_paths`, `depends_on` and `verify_cmd`; paths relative to the \
                  repository, never with `..`). Put anything ambiguous under Open Questions. \
-                 Run `specs.py lint {phase}` until it passes.\n\n"
+                 Run `specs.py lint` on the phase until it passes.\n\n"
             ));
             fence(&mut text, "Idea", &idea);
             fence(&mut text, "Direction", &direction);
@@ -410,7 +411,8 @@ fn prompt(mode: &PlannerMode) -> Result<String, PlannerError> {
             let phase = phase_id(phase)?;
             let note = user_text("note", note, MAX_NOTE_CHARS)?;
             text.push_str(&format!(
-                "Revise the plan in `specs/{phase}/` with the `spec-planner` skill in \
+                "Follow the `foundry-planner` skill: revise the plan in `specs/{phase}/` with \
+                 the `spec-planner` skill in \
                  Unattended Mode, following the user's note below. Keep `tasks.json` in step \
                  with the task files, and run `specs.py lint {phase}` until it passes.\n\n"
             ));

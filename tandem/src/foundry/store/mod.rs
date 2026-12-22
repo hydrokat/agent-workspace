@@ -6,6 +6,7 @@ mod fake;
 #[cfg(unix)]
 pub mod ipc;
 pub mod live;
+pub mod manifest;
 mod markdown;
 pub mod migrate;
 pub mod models;

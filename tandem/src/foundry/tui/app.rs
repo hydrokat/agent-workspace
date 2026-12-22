@@ -653,6 +653,8 @@ impl FoundryApp {
         let action = match command {
             SlashCommand::Idea(text) => Action::Idea(text),
             SlashCommand::Retry(idea) => Action::Retry(idea),
+            SlashCommand::Revise(note) => Action::Revise(note),
+            SlashCommand::Reject => Action::Reject,
             SlashCommand::Plan(spec) => Action::Plan(spec),
             SlashCommand::Build(sprint) => Action::Build(sprint),
             SlashCommand::Hotfix(description) => Action::Hotfix(description),

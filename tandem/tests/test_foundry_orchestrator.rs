@@ -55,6 +55,7 @@ fn all_commands() -> Vec<C> {
         ready_for_planning(),
         C::PlanningFinished,
         C::PivotOrReject,
+        C::RevisePlan,
         ready_for_implementation(),
         delivered(),
         cleaned(),
@@ -103,7 +104,8 @@ fn every_phase_and_command_pair_matches_the_lifecycle_diagram() {
             (Idle, C::IdeaReceived) | (IdeaIntake, C::IdeaReceived) => Some(IdeaIntake),
             (Idle | IdeaIntake, C::ReadyForPlanning { .. }) => Some(Planning),
             (Planning, C::PlanningFinished) => Some(PlanReview),
-            (PlanReview, C::PivotOrReject) => Some(Idle),
+            (PlanReview | Planning, C::PivotOrReject) => Some(Idle),
+            (PlanReview | Planning, C::RevisePlan) => Some(Planning),
             (PlanReview, C::ReadyForImplementation { .. }) => Some(ExecutingSprint),
             (ExecutingSprint, C::SprintDelivered { .. }) => Some(Cleanup),
             (Cleanup, C::CleanupFinished { .. }) => Some(Idle),
@@ -153,6 +155,7 @@ fn agent_cannot_trigger_build_or_hotfix() {
         (Idle, ready_for_planning()),
         (PlanReview, ready_for_implementation()),
         (PlanReview, C::PivotOrReject),
+        (PlanReview, C::RevisePlan),
         (ExecutingSprint, C::TriggerHotfix),
     ];
     for actor in [ActorKind::Agent, ActorKind::System] {

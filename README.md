@@ -357,8 +357,9 @@ Factory Mode.
 Today it is a live dashboard: `./run.sh foundry` opens it, with the workspace's
 specs, questions, pull and merge requests and token use, and each agent slot drawn
 as a dwarf in a fortress. Type an idea and its planner agent assesses it on a
-feasibility card, where you pick a direction. It does not start workers yet. Writing
-the plan, the delivery loop and `./run.sh --foundry` come in later releases. See
+feasibility card, where you pick a direction; it then writes the plan, which you
+review, revise or reject. It does not start workers yet. The delivery loop and
+`./run.sh --foundry` come in later releases. See
 [docs/foundry.md](docs/foundry.md).
 
 ### Factory Mode (deprecated)

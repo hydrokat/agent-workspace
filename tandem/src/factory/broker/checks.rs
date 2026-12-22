@@ -376,3 +376,65 @@ pub(crate) fn next_phase_via_specs_py(workspace: &Path) -> Option<String> {
         None
     }
 }
+
+const LINT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Runs `specs.py lint <phase>` in `workspace`. The problems it reports, or why it
+/// could not run: a plan that was not linted is never treated as passing.
+pub fn lint_via_specs_py(workspace: &Path, phase: &str) -> Result<(), Vec<String>> {
+    let script = workspace.join(".agents/skills/spec-planner/scripts/specs.py");
+    if !script.is_file() || crate::factory::events::reject_if_symlink(&script).is_err() {
+        return Err(vec![
+            "specs.py is not in this workspace, so the plan could not be linted".into(),
+        ]);
+    }
+    let mut child = Command::new("python3")
+        .arg(&script)
+        .arg("--root")
+        .arg(workspace)
+        .arg("lint")
+        .arg(phase)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| vec![format!("specs.py lint could not start: {e}")])?;
+    let stdout =
+        match super::wait_child_with_timeout_and_drain(&mut child, LINT_TIMEOUT, 1024 * 1024) {
+            Ok(super::ChildWaitOutcome::Exited { stdout, .. }) => stdout,
+            Ok(super::ChildWaitOutcome::TimedOut) => {
+                return Err(vec!["specs.py lint did not finish in time".into()]);
+            }
+            Err(e) => return Err(vec![format!("specs.py lint failed: {e}")]),
+        };
+    #[derive(Deserialize)]
+    struct LintOut {
+        ok: Option<bool>,
+        #[serde(default)]
+        problems: Vec<serde_json::Value>,
+        error: Option<String>,
+    }
+    let parsed: LintOut = serde_json::from_slice(&stdout)
+        .map_err(|_| vec!["specs.py lint did not answer in JSON".to_string()])?;
+    if let Some(error) = parsed.error {
+        return Err(vec![error]);
+    }
+    if parsed.ok == Some(true) {
+        return Ok(());
+    }
+    let problems: Vec<String> = parsed
+        .problems
+        .iter()
+        .map(|p| {
+            p.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| p.to_string())
+        })
+        .take(50)
+        .collect();
+    Err(if problems.is_empty() {
+        vec!["specs.py lint did not pass".into()]
+    } else {
+        problems
+    })
+}

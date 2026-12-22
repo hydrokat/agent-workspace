@@ -106,6 +106,16 @@ pub struct WriteBack {
     pub status: Option<TaskStatus>,
 }
 
+/// A task as its task file states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedTask {
+    pub code: String,
+    pub title: String,
+    pub owned_paths: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub verify_cmd: Option<String>,
+}
+
 struct ParsedTask {
     code: String,
     title: String,
@@ -336,6 +346,36 @@ impl<D: FoundryDb> MarkdownSync<D> {
     pub fn with_context_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.context_roots = roots;
         self
+    }
+
+    /// The tasks of the spec folder `specs/<id>/`, read the way a sync reads them.
+    pub fn spec_tasks(&self, id: &str) -> Result<Vec<PlannedTask>, SyncError> {
+        if !is_numbered_dir(id, "p-") || id.contains(['/', '\\']) {
+            return Err(SyncError::NoSuchItem(id.to_string()));
+        }
+        let dir = self.workspace.join("specs").join(id);
+        let meta = fs::symlink_metadata(&dir).map_err(|_| SyncError::NoSuchItem(id.to_string()))?;
+        if meta.file_type().is_symlink() {
+            return Err(SyncError::Symlink(self.relative(&dir)));
+        }
+        let spec = self.parse_spec_dir(id, &dir)?;
+        Ok(spec
+            .tasks
+            .into_iter()
+            .map(|t| PlannedTask {
+                code: t.code,
+                title: t.title,
+                owned_paths: t.owned_paths,
+                depends_on: t.depends_on,
+                verify_cmd: t.verify_cmd,
+            })
+            .collect())
+    }
+
+    /// An owned path as a sync stores it, or `None` when it could leave the
+    /// repository.
+    pub fn safe_owned_path(&self, raw: &str) -> Option<String> {
+        owned_path(&self.code_root, raw)
     }
 
     /// A hash over every Markdown file in the context roots.

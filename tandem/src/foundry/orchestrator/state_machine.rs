@@ -50,12 +50,23 @@ pub enum OrchestratorError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransitionCommand {
     IdeaReceived,
-    ReadyForPlanning { spec: String },
+    ReadyForPlanning {
+        spec: String,
+    },
     PlanningFinished,
     PivotOrReject,
-    ReadyForImplementation { sprint: String },
-    SprintDelivered { prs_merged: bool, staging_ok: bool },
-    CleanupFinished { tree_clean: bool },
+    /// The user sends the plan back to the planner with a note.
+    RevisePlan,
+    ReadyForImplementation {
+        sprint: String,
+    },
+    SprintDelivered {
+        prs_merged: bool,
+        staging_ok: bool,
+    },
+    CleanupFinished {
+        tree_clean: bool,
+    },
     TriggerHotfix,
     HotfixCompleted,
 }
@@ -67,6 +78,7 @@ impl TransitionCommand {
             Self::ReadyForPlanning { .. } => "ReadyForPlanning",
             Self::PlanningFinished => "PlanningFinished",
             Self::PivotOrReject => "PivotOrReject",
+            Self::RevisePlan => "RevisePlan",
             Self::ReadyForImplementation { .. } => "ReadyForImplementation",
             Self::SprintDelivered { .. } => "SprintDelivered",
             Self::CleanupFinished { .. } => "CleanupFinished",
@@ -82,6 +94,7 @@ impl TransitionCommand {
             Self::ReadyForPlanning { .. }
                 | Self::ReadyForImplementation { .. }
                 | Self::PivotOrReject
+                | Self::RevisePlan
                 | Self::TriggerHotfix
         )
     }
@@ -104,7 +117,7 @@ impl TransitionCommand {
     }
 }
 
-fn valid_id(id: &str) -> Result<(), OrchestratorError> {
+pub(crate) fn valid_id(id: &str) -> Result<(), OrchestratorError> {
     let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     let leading = id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
     if id.len() > MAX_ID_LEN || !leading || !id.chars().all(allowed) || id.contains("..") {
@@ -148,7 +161,8 @@ pub fn transition(
         (Idle | IdeaIntake, C::IdeaReceived) => Ok(IdeaIntake),
         (Idle | IdeaIntake, C::ReadyForPlanning { .. }) => Ok(Planning),
         (Planning, C::PlanningFinished) => Ok(PlanReview),
-        (PlanReview, C::PivotOrReject) => Ok(Idle),
+        (PlanReview | Planning, C::PivotOrReject) => Ok(Idle),
+        (PlanReview | Planning, C::RevisePlan) => Ok(Planning),
         (PlanReview, C::ReadyForImplementation { .. }) => Ok(ExecutingSprint),
         (
             ExecutingSprint,

@@ -7,6 +7,7 @@ pub mod contract;
 pub mod intake;
 pub mod integrator;
 pub mod kb_resolver;
+pub mod plan_review;
 pub mod planner;
 pub mod preempt;
 pub mod scheduler;
@@ -53,6 +54,9 @@ pub(crate) enum StateEffect {
     },
     /// With `HotfixCompleted`: pop the top frame and restore its spec and sprint.
     Resume,
+    /// With `PlanningFinished`: the phase folder the planner wrote for the
+    /// reserved spec id.
+    PlannedSpec(String),
 }
 
 impl StateEffect {
@@ -62,6 +66,7 @@ impl StateEffect {
             (Self::None, _)
                 | (Self::Preempt { .. }, TransitionCommand::TriggerHotfix)
                 | (Self::Resume, TransitionCommand::HotfixCompleted)
+                | (Self::PlannedSpec(_), TransitionCommand::PlanningFinished)
         )
     }
 
@@ -70,6 +75,7 @@ impl StateEffect {
             Self::None => Value::Null,
             Self::Preempt { .. } => json!("preempt"),
             Self::Resume => json!("resume"),
+            Self::PlannedSpec(_) => json!("planned-spec"),
         }
     }
 }
@@ -185,6 +191,10 @@ impl<D: FoundryDb> Orchestrator<D> {
             Err(OrchestratorError::PreconditionFailed(
                 "the stack change does not belong to this command",
             ))
+        } else if let StateEffect::PlannedSpec(spec) = &effect
+            && let Err(error) = state_machine::valid_id(spec)
+        {
+            Err(error)
         } else if matches!(effect, StateEffect::Resume) && state.preempt_stack.is_empty() {
             Err(OrchestratorError::NotReady(
                 "no hotfix has interrupted anything".to_string(),
@@ -227,6 +237,7 @@ impl<D: FoundryDb> Orchestrator<D> {
                 updated.current_sprint = Some(hotfix_sprint.clone());
                 updated.current_spec = None;
             }
+            StateEffect::PlannedSpec(spec) => updated.current_spec = Some(spec.clone()),
             StateEffect::Resume => {
                 if let Some(frame) = updated.preempt_stack.pop() {
                     updated.current_spec = frame.spec_id;

@@ -11,6 +11,7 @@ pub mod fortress;
 pub mod inspect_overlay;
 pub mod layout;
 pub mod personas;
+pub mod plan_diff;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};

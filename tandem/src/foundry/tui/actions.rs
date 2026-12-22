@@ -12,6 +12,7 @@ use crate::factory::commands::lookup_tmux_pane_role;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
 use crate::foundry::orchestrator::integrator::{Integrator, IntegratorConfig};
+use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
 use crate::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use crate::foundry::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerControl};
 use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
@@ -52,6 +53,10 @@ pub enum Action {
         note: String,
     },
     Retry(String),
+    /// `/revise <note>`: send the plan under review back to the planner.
+    Revise(String),
+    /// `/reject`: drop the plan under review.
+    Reject,
     Plan(Option<String>),
     Build(Option<String>),
     Hotfix(String),
@@ -149,6 +154,7 @@ pub struct Executor<D: FoundryDb, R: AgentRunner + 'static = InstalledRunner<D>>
     orchestrator: Arc<Orchestrator<D>>,
     runner: Arc<WorkerRunner<D, R>>,
     intake: Arc<IdeaIntake<D, R>>,
+    review: PlanReview<D, R>,
     env: Env,
     pane_role: PaneRoles,
     merge_runners: MergeRunners,
@@ -174,7 +180,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         let factory_dir = factory_root(&workspace);
         let runner = Arc::new(WorkerRunner::new(
             repo.clone(),
-            sync,
+            sync.clone(),
             factory_dir,
             agents.clone(),
             None,
@@ -189,9 +195,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         let intake = Arc::new(IdeaIntake::new(
             repo.clone(),
             orchestrator.clone(),
-            planner,
+            planner.clone(),
             workspace.clone(),
         ));
+        let review = PlanReview::new(
+            repo.clone(),
+            orchestrator.clone(),
+            planner,
+            sync,
+            workspace.clone(),
+        );
         let tmux_at = workspace.clone();
         Self {
             pane_role: Arc::new(move |pane| lookup_tmux_pane_role(&tmux_at, pane)),
@@ -200,9 +213,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             orchestrator,
             runner,
             intake,
+            review,
             env: Arc::new(|name| std::env::var(name).ok()),
             merge_runners: Arc::new(gated_merge::default_merge_runner),
         }
+    }
+
+    /// How plans are linted; `specs.py lint` unless a test says otherwise.
+    pub fn with_lint(mut self, lint: Lint) -> Self {
+        self.review = self.review.with_lint(lint);
+        self
     }
 
     pub fn with_env(mut self, env: Env) -> Self {
@@ -294,6 +314,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Choose { idea, option } => self.choose(&idea, &option).await,
             Action::IdeaNote { idea, note } => self.note(&idea, &note).await,
             Action::Retry(idea) => self.retry(&idea).await,
+            Action::Revise(note) => self.revise(&note).await,
+            Action::Reject => self.reject().await,
             Action::Plan(spec) => self.plan(spec).await,
             Action::Build(sprint) => self.build(sprint).await,
             Action::Hotfix(description) => self.hotfix(&description).await,
@@ -348,31 +370,52 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
                 "{queued} is queued: ideas are assessed one at a time."
             )));
         }
-        let mut said = Vec::new();
-        let mut failed = false;
-        for assessment in done {
-            match assessment {
-                Assessment::Ready { idea } => said.push(format!(
-                    "{} is assessed: pick an option on its card.",
-                    label(&idea)
-                )),
-                Assessment::Unreadable { idea, reason } => {
-                    failed = true;
-                    said.push(format!(
-                        "{0}: the feasibility report could not be read ({reason}). Type /retry {0} to assess it again.",
-                        label(&idea)
+        let (said, failed) = assessed(done);
+        Ok(if failed {
+            Reply::Failed(said.join("\n"))
+        } else {
+            Reply::Said(said.join("\n"))
+        })
+    }
+
+    /// The result of a planning run, then the ideas that queued up behind it.
+    async fn planned(
+        &self,
+        lead: String,
+        result: Result<PlanResult, ReviewError>,
+    ) -> Result<Reply, String> {
+        let (mut lines, mut failed) = (vec![lead], false);
+        match result.map_err(text)? {
+            PlanResult::Ready { card, .. } => lines.extend(card),
+            PlanResult::Problems { spec, problems } => {
+                failed = true;
+                lines.push(format!(
+                    "{} is not ready for review:",
+                    spec.as_deref().unwrap_or("The plan")
+                ));
+                lines.extend(problems.into_iter().map(|p| format!("  - {p}")));
+                lines.push("/revise <note> sends it back to the planner · /reject drops it".into());
+            }
+            PlanResult::Failed { failure, paths } => {
+                failed = true;
+                lines.push(format!("The planner stopped: {failure}."));
+                if !paths.is_empty() {
+                    lines.push(format!(
+                        "It changed files outside specs/: {}",
+                        paths.join(", ")
                     ));
                 }
-                Assessment::Failed { idea, failure } => {
-                    failed = true;
-                    said.push(format!(
-                        "{0}: the assessment failed ({failure}). Type /retry {0} to try again.",
-                        label(&idea)
-                    ));
-                }
+                lines.push("/revise <note> tries again · /reject drops the plan".into());
             }
         }
-        let said = said.join("\n");
+        if let Ok(done) = self.intake.drain().await
+            && !done.is_empty()
+        {
+            let (said, any_failed) = assessed(done);
+            failed |= any_failed;
+            lines.extend(said);
+        }
+        let said = lines.join("\n");
         Ok(if failed {
             Reply::Failed(said)
         } else {
@@ -380,6 +423,51 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         })
     }
 
+    async fn revise(&self, note: &str) -> Result<Reply, String> {
+        self.log("revise", json!({ "note": note })).await?;
+        let result = self.review.revise(note, &user()).await;
+        self.planned("Revised by the planner:".into(), result).await
+    }
+
+    async fn reject(&self) -> Result<Reply, String> {
+        self.log("reject", json!({})).await?;
+        let spec = self.review.reject(&user()).await.map_err(text)?;
+        Ok(Reply::Said(format!(
+            "{spec} is rejected, and so is its idea. Type /idea <text> to start another."
+        )))
+    }
+}
+
+/// One line per assessed idea, and whether any of them failed.
+fn assessed(done: Vec<Assessment>) -> (Vec<String>, bool) {
+    let mut said = Vec::new();
+    let mut failed = false;
+    for assessment in done {
+        match assessment {
+            Assessment::Ready { idea } => said.push(format!(
+                "{} is assessed: pick an option on its card.",
+                label(&idea)
+            )),
+            Assessment::Unreadable { idea, reason } => {
+                failed = true;
+                said.push(format!(
+                        "{0}: the feasibility report could not be read ({reason}). Type /retry {0} to assess it again.",
+                        label(&idea)
+                    ));
+            }
+            Assessment::Failed { idea, failure } => {
+                failed = true;
+                said.push(format!(
+                    "{0}: the assessment failed ({failure}). Type /retry {0} to try again.",
+                    label(&idea)
+                ));
+            }
+        }
+    }
+    (said, failed)
+}
+
+impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
     async fn choose(&self, idea: &str, option: &str) -> Result<Reply, String> {
         self.log("choose", json!({ "idea": idea, "option": option }))
             .await?;
@@ -389,10 +477,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             .await
             .map_err(text)?
         {
-            Choice::Planned { idea, spec } => Ok(Reply::Said(format!(
-                "{}: planning {spec} with \"{option}\".",
-                label(&idea)
-            ))),
+            Choice::Planned { idea, spec } => {
+                let lead = format!("{}: planning {spec} with \"{option}\".", label(&idea));
+                let result = self.review.plan(&idea).await;
+                self.planned(lead, result).await
+            }
             Choice::Rejected { idea } => Ok(Reply::Said(format!("{} is rejected.", label(&idea)))),
         }
     }
