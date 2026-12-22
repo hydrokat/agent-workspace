@@ -165,6 +165,49 @@ async fn resync_keeps_runtime_fields_and_handles_removed_tasks() {
 }
 
 #[tokio::test]
+async fn a_task_blocked_on_a_pending_question_stays_blocked_until_it_is_settled() {
+    let ws = demo();
+    let (sync, repo) = ws.sync();
+    sync.sync_all().await.unwrap();
+    let mut first: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    first.status = TaskStatus::BlockedUser;
+    repo.put(first).await.unwrap();
+    let mut question = QuestionRecord {
+        id: "q-1".into(),
+        sprint: None,
+        task: Some("p-001-demo/t-001".into()),
+        kind: QuestionKind::Decision,
+        prompt: "Drop the table?".into(),
+        options: vec!["Drop".into(), "Keep".into()],
+        answer: None,
+        kb_checked_paths: Vec::new(),
+        kb_vagueness_reason: None,
+        status: QuestionStatus::Pending,
+        actor: Actor {
+            kind: ActorKind::Agent,
+            id: "slot-1".into(),
+        },
+        severity: Some(QuestionSeverity::Destructive),
+    };
+    repo.put(question.clone()).await.unwrap();
+
+    sync.sync_all().await.unwrap();
+    let blocked: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    assert_eq!(blocked.status, TaskStatus::BlockedUser);
+
+    question.status = QuestionStatus::Answered;
+    question.answer = Some("Keep".into());
+    repo.put(question).await.unwrap();
+    sync.sync_all().await.unwrap();
+    let freed: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    assert_eq!(
+        freed.status,
+        TaskStatus::Queued,
+        "the Markdown decides once nothing is asked"
+    );
+}
+
+#[tokio::test]
 async fn flat_layout_syncs() {
     let ws = Workspace::new();
     ws.write(

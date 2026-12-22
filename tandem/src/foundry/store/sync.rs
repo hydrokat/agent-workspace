@@ -637,12 +637,22 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .filter(|t| t.spec.as_deref() == Some(spec.id.as_str()))
             .map(|t| (t.id.clone(), t))
             .collect();
+        // A task blocked on a question stays blocked until the question is settled,
+        // whatever its Markdown says.
+        let asking: BTreeSet<String> = self
+            .repo
+            .pending_questions()
+            .await?
+            .into_iter()
+            .filter_map(|q| q.task)
+            .collect();
         for task in &spec.tasks {
             let id = format!("{}/{}", spec.id, task.code);
             let old = existing.remove(&id);
             let running = old.as_ref().map(|o| o.status).filter(|status| {
                 status.is_foundry_owned()
                     || (*status == TaskStatus::Failed && task.status == TaskStatus::BlockedUser)
+                    || (*status == TaskStatus::BlockedUser && asking.contains(&id))
             });
             let new = self.repo.scrubbed(TaskRecord {
                 id: id.clone(),
