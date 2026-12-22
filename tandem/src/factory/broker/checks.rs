@@ -377,36 +377,47 @@ pub(crate) fn next_phase_via_specs_py(workspace: &Path) -> Option<String> {
     }
 }
 
-const LINT_TIMEOUT: Duration = Duration::from_secs(60);
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
+const SCRIPT_OUTPUT_BYTES: usize = 1024 * 1024;
 
-/// Runs `specs.py lint <phase>` in `workspace`. The problems it reports, or why it
-/// could not run: a plan that was not linted is never treated as passing.
-pub fn lint_via_specs_py(workspace: &Path, phase: &str) -> Result<(), Vec<String>> {
-    let script = workspace.join(".agents/skills/spec-planner/scripts/specs.py");
-    if !script.is_file() || crate::factory::events::reject_if_symlink(&script).is_err() {
-        return Err(vec![
-            "specs.py is not in this workspace, so the plan could not be linted".into(),
-        ]);
+/// Runs one of the workspace's skill scripts with a fixed argv, no
+/// shell and a time limit, and returns what it printed on stdout.
+fn run_workspace_script(workspace: &Path, script: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let name = Path::new(script)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let path = workspace.join(script);
+    if !path.is_file() || crate::factory::events::reject_if_symlink(&path).is_err() {
+        return Err(format!("{name} is not in this workspace"));
     }
     let mut child = Command::new("python3")
-        .arg(&script)
+        .arg(&path)
         .arg("--root")
         .arg(workspace)
-        .arg("lint")
-        .arg(phase)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| vec![format!("specs.py lint could not start: {e}")])?;
-    let stdout =
-        match super::wait_child_with_timeout_and_drain(&mut child, LINT_TIMEOUT, 1024 * 1024) {
-            Ok(super::ChildWaitOutcome::Exited { stdout, .. }) => stdout,
-            Ok(super::ChildWaitOutcome::TimedOut) => {
-                return Err(vec!["specs.py lint did not finish in time".into()]);
-            }
-            Err(e) => return Err(vec![format!("specs.py lint failed: {e}")]),
-        };
+        .map_err(|e| format!("{name} could not start: {e}"))?;
+    match super::wait_child_with_timeout_and_drain(&mut child, SCRIPT_TIMEOUT, SCRIPT_OUTPUT_BYTES)
+    {
+        Ok(super::ChildWaitOutcome::Exited { stdout, .. }) => Ok(stdout),
+        Ok(super::ChildWaitOutcome::TimedOut) => Err(format!("{name} did not finish in time")),
+        Err(e) => Err(format!("{name} failed: {e}")),
+    }
+}
+
+/// Runs `specs.py lint <phase>` in `workspace`. The problems it reports, or why it
+/// could not run: a plan that was not linted is never treated as passing.
+pub fn lint_via_specs_py(workspace: &Path, phase: &str) -> Result<(), Vec<String>> {
+    let stdout = run_workspace_script(
+        workspace,
+        ".agents/skills/spec-planner/scripts/specs.py",
+        &["lint", phase],
+    )
+    .map_err(|e| vec![format!("the plan could not be linted: {e}")])?;
     #[derive(Deserialize)]
     struct LintOut {
         ok: Option<bool>,
@@ -437,4 +448,78 @@ pub fn lint_via_specs_py(workspace: &Path, phase: &str) -> Result<(), Vec<String
     } else {
         problems
     })
+}
+
+/// A change to `sprints/` that `/build` makes for a plan no open sprint holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SprintChange {
+    /// A new open sprint with the one phase.
+    Create { phase: String, effort: f64 },
+    /// The phase added to the open sprint.
+    AddPhase {
+        sprint: String,
+        phase: String,
+        effort: f64,
+    },
+}
+
+fn numbered_id(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let tail = &rest[digits..];
+        digits >= 3
+            && id.len() <= 96
+            && tail.len() > 1
+            && tail.starts_with('-')
+            && !tail.ends_with('-')
+            && tail[1..]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// Runs `sprints.py create` or `add-phase` for `change` and returns its JSON. The
+/// ids must match the phase and sprint patterns before they reach the argv.
+pub fn sprint_via_sprints_py(
+    workspace: &Path,
+    change: &SprintChange,
+) -> Result<serde_json::Value, String> {
+    let (phase, effort) = match change {
+        SprintChange::Create { phase, effort } | SprintChange::AddPhase { phase, effort, .. } => {
+            (phase, *effort)
+        }
+    };
+    if !numbered_id(phase, "p-") {
+        return Err(format!("{phase:?} is not a phase id"));
+    }
+    if !(effort.is_finite() && effort > 0.0 && effort <= 100.0) {
+        return Err("the effort must be between 0 and 100 days".into());
+    }
+    let effort = format!("{effort:.1}");
+    let mut args: Vec<&str> = Vec::new();
+    match change {
+        SprintChange::Create { .. } => {
+            args.extend([
+                "create", "--title", phase, "--slug", phase, "--phase", phase,
+            ]);
+        }
+        SprintChange::AddPhase { sprint, .. } => {
+            if !numbered_id(sprint, "s-") {
+                return Err(format!("{sprint:?} is not a sprint id"));
+            }
+            args.extend(["add-phase", sprint, phase]);
+        }
+    }
+    args.extend(["--moscow", "Must Have", "--effort", &effort]);
+    let stdout = run_workspace_script(
+        workspace,
+        ".agents/skills/pm-new-sprint/scripts/sprints.py",
+        &args,
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout)
+        .map_err(|_| "sprints.py did not answer in JSON".to_string())?;
+    if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(format!("sprints.py: {error}"));
+    }
+    Ok(value)
 }

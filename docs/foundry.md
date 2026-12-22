@@ -45,8 +45,8 @@ Narrower, they are two tabs: press `1` or `2`, or click the tab.
 | `/retry <I#n>` | assesses an idea again after a failed or unreadable run |
 | `/revise <note>` | sends the plan under review back to the planner with your note |
 | `/reject` | drops the plan under review, and rejects its idea |
-| `/plan [spec]` | marks a spec you wrote yourself ready for planning |
-| `/build [sprint]` | approves a sprint |
+| `/plan [spec]` | marks a spec you wrote yourself ready for planning; on the plan under review, records it as reviewed again |
+| `/build [sprint]` | approves the plan under review, in its sprint; offers to make one when there is none |
 | `/hotfix <what>` | interrupts the work for a fix |
 | `/force-merge <#pr\|!mr>` | merges past the gates, after you read the risks and type `MERGE` |
 | `/inspect <slot>` | shows the end of a worker's log |
@@ -170,6 +170,41 @@ note and a hash of the plan. A plan can be revised five times; the sixth
 `/revise` is refused and a question asks whether to build it as it is, reject it
 or edit its files yourself. The planner's Open Questions in `impl.md`, and any
 decision it cannot take alone, become questions in your inbox, each asked once.
+
+### Building a reviewed plan
+
+`/build` starts only the version you reviewed. It compares the SHA-256 of every
+plan file (`impl.md`, the `t-###.md` task files and `tasks.json`) with the ones
+recorded at review. A file edited, added or removed since then stops it:
+
+```text
+! p-046-web changed after review: t-002.md. Review it again with /plan, or /revise <note>.
+```
+
+`/plan` shows the plan as it is now and records that version as reviewed.
+
+The plan must be in a sprint. When its tasks already belong to one that is not
+closed, `/build` starts it. Otherwise a question asks first, and nothing changes
+until you pick yes:
+
+```text
+p-046-web is in no open sprint. Add it to s-030-current (1.5 days of work)?
+It takes s-030-current from 4.0 to 5.5 of 5.0 days. That is over capacity.
+  [1] Yes, add p-046-web to s-030-current
+  [2] No
+```
+
+With no open sprint, it offers to create a one-phase sprint instead. Over
+capacity is a warning, not a block. A locked sprint is never changed: `/build`
+says so, and you unlock or close it first. The work is counted as `sprints.py`
+counts it, half a day per task not merged.
+
+On yes, tandem runs `sprints.py create` or `add-phase` itself, with a fixed list
+of arguments and no shell, so the files are the ones the `pm-*` skills write.
+Then it imports them and starts the build. If any step fails, tandem removes the
+new sprint folder or puts the sprint file back, restores the tasks, says why, and
+the plan stays in review. Only you can answer: a pick from an agent's terminal is
+refused.
 
 ## Agent runs
 

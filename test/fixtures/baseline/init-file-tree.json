@@ -105,6 +105,7 @@
   ".agent-workspace/tandem/src/foundry/git/worktrees.rs",
   ".agent-workspace/tandem/src/foundry/mod.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/act.rs",
+  ".agent-workspace/tandem/src/foundry/orchestrator/build_gate.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/cleanup.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/contract.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/intake.rs",

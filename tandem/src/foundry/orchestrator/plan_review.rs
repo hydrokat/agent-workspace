@@ -5,10 +5,11 @@
 //! `/revise` sends the plan back to the planner with the user's note (at most
 //! [`MAX_REVISIONS`] times), and `/reject` drops it. Both are the user's alone.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::intake::label;
@@ -382,15 +383,8 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                 StateEffect::PlannedSpec(spec.clone()),
             )
             .await?;
+        self.mark_reviewed(&spec).await?;
         let after = self.tasks(&spec).await?;
-        self.repo
-            .audit(
-                system(),
-                "plan.ready",
-                &spec,
-                json!({ "plan_hash": self.plan_hash(&spec), "tasks": after.len() }),
-            )
-            .await?;
         let changes = plan_diff::diff(&before, &after);
         Ok(PlanResult::Ready {
             card: plan_diff::card(&spec, after.len(), &changes, CARD_CHANGES),
@@ -482,25 +476,90 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
     }
 
     /// A SHA-256 over the plan's files, for the audit log.
-    fn plan_hash(&self, spec: &str) -> Option<String> {
-        let dir = self.workspace.join("specs").join(spec);
-        let mut names: Vec<String> = std::fs::read_dir(&dir)
-            .ok()?
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".md") || n == MANIFEST_FILE)
-            .collect();
-        names.sort();
-        let mut hasher = Sha256::new();
-        for name in names {
-            let bytes = std::fs::read(dir.join(&name)).ok()?;
-            hasher.update(name.as_bytes());
-            hasher.update([0]);
-            hasher.update(Sha256::digest(&bytes));
-        }
-        Some(format!("{:x}", hasher.finalize()))
+    fn plan_hash(&self, spec: &str) -> String {
+        files_hash(&plan_files(&self.workspace, spec))
     }
+
+    /// Records the plan's files as the version the user reviews, numbered so the
+    /// latest review is known without relying on timestamps.
+    pub async fn mark_reviewed(&self, spec: &str) -> Result<(), ReviewError> {
+        let audits: Vec<AuditRecord> = self.repo.list().await?;
+        let review = audits
+            .iter()
+            .filter(|a| a.action == "plan.ready" && a.subject == spec)
+            .count()
+            + 1;
+        let files = plan_files(&self.workspace, spec);
+        let tasks = self.tasks(spec).await?.len();
+        // Each digest sits under a `sha256` key, which the audit scrubber keeps.
+        let listed: Vec<Value> = files
+            .iter()
+            .map(|(name, sha256)| json!({ "name": name, "sha256": sha256 }))
+            .collect();
+        self.repo
+            .audit(
+                system(),
+                "plan.ready",
+                spec,
+                json!({ "plan_hash": files_hash(&files), "tasks": tasks, "files": listed, "review": review }),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// The SHA-256 of every plan file of `spec`, by name: `impl.md`, the `t-###.md`
+/// task files and `tasks.json`, or the one file of a flat spec. Links are skipped.
+pub fn plan_files(workspace: &Path, spec: &str) -> BTreeMap<String, String> {
+    let specs = workspace.join("specs");
+    let digest = |path: &Path| {
+        std::fs::read(path)
+            .ok()
+            .map(|b| format!("{:x}", Sha256::digest(&b)))
+    };
+    let plain =
+        |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file());
+    let flat = specs.join(format!("{spec}.md"));
+    if plain(&flat) {
+        return digest(&flat)
+            .map(|d| BTreeMap::from([(format!("{spec}.md"), d)]))
+            .unwrap_or_default();
+    }
+    let dir = specs.join(spec);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
+        return BTreeMap::new();
+    }
+    let is_plan_file = |name: &str| {
+        name == "impl.md"
+            || name == MANIFEST_FILE
+            || name
+                .strip_prefix("t-")
+                .and_then(|n| n.strip_suffix(".md"))
+                .is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| is_plan_file(name))
+                .filter_map(|name| digest(&dir.join(&name)).map(|d| (name, d)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One SHA-256 over the names and digests in `files`.
+pub fn files_hash(files: &BTreeMap<String, String>) -> String {
+    let mut hasher = Sha256::new();
+    for (name, digest) in files {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update(digest.as_bytes());
+        hasher.update([0]);
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 fn system() -> Actor {

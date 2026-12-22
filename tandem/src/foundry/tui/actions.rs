@@ -10,6 +10,7 @@ use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::commands::lookup_tmux_pane_role;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
+use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
 use crate::foundry::orchestrator::integrator::{Integrator, IntegratorConfig};
 use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
@@ -155,6 +156,8 @@ pub struct Executor<D: FoundryDb, R: AgentRunner + 'static = InstalledRunner<D>>
     runner: Arc<WorkerRunner<D, R>>,
     intake: Arc<IdeaIntake<D, R>>,
     review: PlanReview<D, R>,
+    gate: BuildGate<D>,
+    sync: Arc<MarkdownSync<D>>,
     env: Env,
     pane_role: PaneRoles,
     merge_runners: MergeRunners,
@@ -202,7 +205,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             repo.clone(),
             orchestrator.clone(),
             planner,
-            sync,
+            sync.clone(),
+            workspace.clone(),
+        );
+        let gate = BuildGate::new(
+            repo.clone(),
+            orchestrator.clone(),
+            sync.clone(),
             workspace.clone(),
         );
         let tmux_at = workspace.clone();
@@ -214,6 +223,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             runner,
             intake,
             review,
+            gate,
+            sync,
             env: Arc::new(|name| std::env::var(name).ok()),
             merge_runners: Arc::new(gated_merge::default_merge_runner),
         }
@@ -222,6 +233,12 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
     /// How plans are linted; `specs.py lint` unless a test says otherwise.
     pub fn with_lint(mut self, lint: Lint) -> Self {
         self.review = self.review.with_lint(lint);
+        self
+    }
+
+    /// How `/build` changes `sprints/`; `sprints.py` unless a test says otherwise.
+    pub fn with_sprint_tool(mut self, tool: SprintTool) -> Self {
+        self.gate = self.gate.with_sprint_tool(tool);
         self
     }
 
@@ -337,6 +354,14 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
     async fn answer(&self, question: &str, answer: &str) -> Result<Reply, String> {
         self.log("answer", json!({ "question": question, "answer": answer }))
             .await?;
+        if let Some(step) = self
+            .gate
+            .settle(question, answer, &user())
+            .await
+            .map_err(text)?
+        {
+            return Ok(built(step));
+        }
         self.repo
             .answer_question(question, answer, user())
             .await
@@ -516,6 +541,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             None => only(specs, "spec", "/plan")?,
         };
         self.log("plan", json!({ "spec": spec })).await?;
+        if state.status == FactoryStatus::PlanReview
+            && state.current_spec.as_deref() == Some(spec.as_str())
+        {
+            return self.review_again(&spec).await;
+        }
         let planning = state.status == FactoryStatus::Planning
             && state.current_spec.as_deref() == Some(spec.as_str());
         if !planning {
@@ -535,6 +565,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         }
         self.apply(TransitionCommand::PlanningFinished, system())
             .await?;
+        self.review.mark_reviewed(&spec).await.map_err(text)?;
         let listing: String = tasks
             .iter()
             .map(|t| format!("\n  {} {}", t.code, t.title))
@@ -545,33 +576,31 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         )))
     }
 
-    async fn build(&self, sprint: Option<String>) -> Result<Reply, String> {
-        let state = self.repo.factory_state().await.map_err(text)?;
-        let sprints: Vec<SprintRecord> = self.repo.list().await.map_err(text)?;
-        let sprint = match sprint.or_else(|| state.current_sprint.clone()) {
-            Some(sprint) if sprints.iter().any(|s| s.id == sprint) => sprint,
-            Some(sprint) => return Err(format!("There is no sprint {sprint}.")),
-            None => only(
-                sprints
-                    .into_iter()
-                    .filter(|s| s.status != "closed")
-                    .map(|s| s.id)
-                    .collect(),
-                "sprint",
-                "/build",
-            )?,
-        };
-        self.log("build", json!({ "sprint": sprint })).await?;
-        self.apply(
-            TransitionCommand::ReadyForImplementation {
-                sprint: sprint.clone(),
-            },
-            user(),
-        )
-        .await?;
+    /// Records the plan's files as they are now as the reviewed version, after
+    /// the user has looked at a hand edit.
+    async fn review_again(&self, spec: &str) -> Result<Reply, String> {
+        self.sync.sync_all().await.map_err(text)?;
+        self.review.mark_reviewed(spec).await.map_err(text)?;
+        let mut tasks: Vec<TaskRecord> = self.repo.list().await.map_err(text)?;
+        tasks.retain(|t| t.spec.as_deref() == Some(spec));
+        let listing: String = tasks
+            .iter()
+            .map(|t| format!("\n  {} {}", t.code, t.title))
+            .collect();
         Ok(Reply::Said(format!(
-            "{sprint} is approved for building. {NO_AGENT}"
+            "Reviewed again: {spec}, {} task(s):{listing}\n/build approves it.",
+            tasks.len()
         )))
+    }
+
+    async fn build(&self, sprint: Option<String>) -> Result<Reply, String> {
+        self.log("build", json!({ "sprint": sprint })).await?;
+        let step = self
+            .gate
+            .build(sprint.as_deref(), &user())
+            .await
+            .map_err(text)?;
+        Ok(built(step))
     }
 
     /// The one code repository a hotfix can be cut from.
@@ -720,4 +749,24 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         };
         Ok(Reply::Said(format!("{} {change}.", slot.dwarf_name)))
     }
+}
+
+/// What the user is told about a `/build` step.
+fn built(step: BuildStep) -> Reply {
+    Reply::Said(match step {
+        BuildStep::Built {
+            sprint,
+            changed: false,
+        } => {
+            format!("{sprint} is approved for building. {NO_AGENT}")
+        }
+        BuildStep::Built {
+            sprint,
+            changed: true,
+        } => {
+            format!("{sprint} now holds the plan and is approved for building. {NO_AGENT}")
+        }
+        BuildStep::Offered { prompt, .. } => prompt,
+        BuildStep::Declined { spec } => format!("Not building {spec}: nothing was changed."),
+    })
 }
