@@ -798,7 +798,10 @@ async fn plan_then_build_moves_a_written_plan_through_the_user_gate() {
     let state = desk.repo.factory_state().await.unwrap();
     assert_eq!(state.status, FactoryStatus::ExecutingSprint);
     assert_eq!(state.current_sprint.as_deref(), Some("s-001-demo"));
-    assert!(said(&replies).contains("No agent"), "{replies:?}");
+    assert!(
+        said(&replies).contains("each merge waits for your /merge"),
+        "{replies:?}"
+    );
 }
 
 #[tokio::test]

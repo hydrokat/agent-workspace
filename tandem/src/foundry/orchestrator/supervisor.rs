@@ -7,6 +7,8 @@
 //! get the same slot. On shutdown, running agents are stopped through
 //! `checkpoint_and_stop` and waited for.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,8 +21,8 @@ use super::state_machine::OrchestratorError;
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::{GitRunner, Worktree};
-use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::session::{RunOutcome, WorkerRunner, WorkerSpec};
+use crate::foundry::runner::{AgentRunner, RunStatus};
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
@@ -50,20 +52,35 @@ pub struct SupervisorConfig {
     pub max_workers: u32,
 }
 
-/// A coder's run has ended (or never started): the delivery loop's input.
+/// A coder's run has ended (or never started), and so has the delivery loop it
+/// led to, if any.
 #[derive(Debug)]
 pub struct CodingDone {
     pub task: String,
     pub slot: u32,
     pub worktree: Worktree,
     pub outcome: Result<RunOutcome, String>,
+    /// How the task's delivery ended: `None` when the coder did not succeed or no
+    /// delivery loop is set.
+    pub delivery: Option<Result<String, String>>,
 }
 
-fn is_coder(slot: &AgentSlot) -> bool {
-    let role = slot
-        .role
-        .or_else(|| SlotRole::for_tech_role(&slot.tech_role));
-    role == Some(SlotRole::Coder)
+pub type DeliveryFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
+
+/// Takes a task whose coder succeeded to a pull request ready for the user's
+/// `/merge`. The result describes how it ended.
+pub trait TaskDelivery: Send + Sync + 'static {
+    fn deliver<'a>(
+        &'a self,
+        task: &'a str,
+        slot: u32,
+        worktree: &'a Worktree,
+    ) -> DeliveryFuture<'a>;
+}
+
+pub fn slot_role(slot: &AgentSlot) -> Option<SlotRole> {
+    slot.role
+        .or_else(|| SlotRole::for_tech_role(&slot.tech_role))
 }
 
 /// Claims the lowest idle coder slot for `task`: it is marked working on the task
@@ -72,11 +89,23 @@ pub async fn claim_coder_slot<D: FoundryDb>(
     repo: &Repo<D>,
     task: &str,
 ) -> Result<Option<u32>, OrchestratorError> {
+    claim_slot(repo, task, SlotRole::Coder).await
+}
+
+/// Claims the lowest idle slot with `role` for `task`, as [`claim_coder_slot`]
+/// does for coders.
+pub async fn claim_slot<D: FoundryDb>(
+    repo: &Repo<D>,
+    task: &str,
+    role: SlotRole,
+) -> Result<Option<u32>, OrchestratorError> {
     let _writes = repo.write_guard().await;
     let mut slots: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
     slots.sort_by_key(|slot| slot.slot_index);
     let Some(mut slot) = slots.into_iter().find(|slot| {
-        is_coder(slot) && slot.status == SlotStatus::IdlePub && slot.current_task.is_none()
+        slot_role(slot) == Some(role)
+            && slot.status == SlotStatus::IdlePub
+            && slot.current_task.is_none()
     }) else {
         return Ok(None);
     };
@@ -88,7 +117,7 @@ pub async fn claim_coder_slot<D: FoundryDb>(
 }
 
 /// Gives a slot back when it still holds `task`.
-async fn release_slot<D: FoundryDb>(
+pub async fn release_slot<D: FoundryDb>(
     repo: &Repo<D>,
     index: u32,
     task: &str,
@@ -113,6 +142,7 @@ pub struct Supervisor<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'st
     git: Arc<GitManager<G>>,
     config: SupervisorConfig,
     done: mpsc::Sender<CodingDone>,
+    delivery: Option<Arc<dyn TaskDelivery>>,
 }
 
 type Runs = JoinSet<CodingDone>;
@@ -136,7 +166,15 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             git,
             config,
             done,
+            delivery: None,
         }
+    }
+
+    /// Every task whose coder succeeds is then delivered by `delivery`, before the
+    /// coder counts as free for the next task.
+    pub fn with_delivery(mut self, delivery: Arc<dyn TaskDelivery>) -> Self {
+        self.delivery = Some(delivery);
+        self
     }
 
     /// Runs until `shutdown` turns true or its sender is dropped.
@@ -249,6 +287,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
 
     fn start(&self, runs: &mut Runs, task: String, slot: u32, worktree: Worktree) {
         let (workers, repo) = (self.workers.clone(), self.repo.clone());
+        let delivery = self.delivery.clone();
         runs.spawn(async move {
             let spec = WorkerSpec {
                 slot,
@@ -256,16 +295,23 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 worktree: worktree.path.clone(),
                 read_only: false,
                 answers: Vec::new(),
+                brief: None,
             };
             let outcome = workers.run_worker(spec).await.map_err(|e| e.to_string());
             if outcome.is_err() {
                 let _ = release_slot(&repo, slot, &task).await;
             }
+            let succeeded = matches!(&outcome, Ok(run) if run.status == RunStatus::Success);
+            let delivery = match delivery {
+                Some(delivery) if succeeded => Some(delivery.deliver(&task, slot, &worktree).await),
+                _ => None,
+            };
             CodingDone {
                 task,
                 slot,
                 worktree,
                 outcome,
+                delivery,
             }
         });
     }

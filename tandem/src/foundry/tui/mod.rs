@@ -32,9 +32,13 @@ use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
 use self::footer::BudgetConfig;
 use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use crate::foundry::config::{ConfigError, FactoryConfig, Seed};
+use crate::foundry::forge::{self, gh::GhCli, glab::GlabCli};
 use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::SystemGit;
-use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig};
+use crate::foundry::orchestrator::delivery::{
+    ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
+};
+use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
 use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::session::WorkerRunner;
@@ -271,28 +275,49 @@ impl Runtime {
     /// Hands the executing sprint's ready tasks to coders until shutdown. Each
     /// store change wakes it, besides its tick. Finished runs are audited for the
     /// delivery loop.
+    /// Starts the supervisor, with the delivery loop when there is a base branch
+    /// and a forge to open pull requests on. Without them, returns why none will
+    /// be opened.
     pub fn start_supervisor<R: AgentRunner + 'static>(
         &mut self,
         workers: Arc<WorkerRunner<SurrealKvDb, R>>,
         code: PathBuf,
-    ) {
+    ) -> Option<String> {
         let git = Arc::new(GitManager::new(
-            code,
+            code.clone(),
             factory_root(&self.workspace),
             SystemGit,
         ));
+        let base = self
+            .config
+            .base_branch
+            .clone()
+            .or_else(|| git.current_branch().ok());
+        let (delivery, warning) = match (&base, forge::select(&self.config, &code)) {
+            (Some(base), Ok(remote)) => (
+                Some(self.delivery(workers.clone(), git.clone(), base.clone(), code, remote)),
+                None,
+            ),
+            (None, _) => (
+                None,
+                Some("No pull request will be opened: set base_branch in .factory/config.toml or check out a branch.".to_string()),
+            ),
+            (_, Err(error)) => (
+                None,
+                Some(format!("No pull request will be opened: {error}")),
+            ),
+        };
         let config = SupervisorConfig {
-            base_branch: self
-                .config
-                .base_branch
-                .clone()
-                .unwrap_or_else(|| "HEAD".to_string()),
+            base_branch: base.unwrap_or_else(|| "HEAD".to_string()),
             coders: 1,
             tick: SUPERVISOR_TICK,
             max_workers: self.config.max_workers,
         };
         let (done_tx, mut done) = mpsc::channel(SUPERVISOR_BUFFER);
-        let supervisor = Supervisor::new(self.repo.clone(), workers, git, config, done_tx);
+        let mut supervisor = Supervisor::new(self.repo.clone(), workers, git, config, done_tx);
+        if let Some(delivery) = delivery {
+            supervisor = supervisor.with_delivery(delivery);
+        }
         let (stop, stopped) = watch::channel(false);
         let (nudge, nudges) = mpsc::channel(1);
         let mut changes = self.bridge.subscribe();
@@ -313,6 +338,10 @@ impl Runtime {
                         "slot": finished.slot,
                         "branch": finished.worktree.branch,
                         "status": finished.outcome.as_ref().map(|o| o.status.as_str()).unwrap_or("error"),
+                        "delivery": finished.delivery.as_ref().map(|d| match d {
+                            Ok(end) => end.clone(),
+                            Err(error) => format!("error: {error}"),
+                        }),
                     });
                     let _ = repo
                         .audit(actor, "supervisor.coding_done", &finished.task, details)
@@ -324,6 +353,39 @@ impl Runtime {
             let _ = record.await;
         });
         self.supervisor = Some((stop, handle));
+        warning
+    }
+
+    fn delivery<R: AgentRunner + 'static>(
+        &self,
+        workers: Arc<WorkerRunner<SurrealKvDb, R>>,
+        git: Arc<GitManager<SystemGit>>,
+        base: String,
+        code: PathBuf,
+        remote: crate::prs::remote::Remote,
+    ) -> Arc<dyn TaskDelivery> {
+        let checks: Arc<dyn HostChecks> =
+            Arc::new(ConfirmedChecksFile::new(factory_root(&self.workspace)));
+        let config = DeliveryConfig::new(&self.config, base);
+        let repo = self.repo.clone();
+        match remote.provider {
+            crate::prs::VcsProvider::GitHub => Arc::new(Delivery::new(
+                repo,
+                workers,
+                Arc::new(GhCli::system(code, remote)),
+                git,
+                checks,
+                config,
+            )),
+            crate::prs::VcsProvider::GitLab => Arc::new(Delivery::new(
+                repo,
+                workers,
+                Arc::new(GlabCli::system(code, remote)),
+                git,
+                checks,
+                config,
+            )),
+        }
     }
 
     /// The idle activities now, then again each time a script file changes. Files
@@ -521,7 +583,11 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     runtime.start_polling();
     let executor = Arc::new(runtime.executor());
     match executor.code_repository() {
-        Ok(code) => runtime.start_supervisor(executor.workers(), code),
+        Ok(code) => {
+            if let Some(warning) = runtime.start_supervisor(executor.workers(), code) {
+                app.reply(Reply::Failed(warning));
+            }
+        }
         Err(reason) => app.reply(Reply::Failed(format!("No task will be started: {reason}"))),
     }
     let mut running = JoinSet::new();

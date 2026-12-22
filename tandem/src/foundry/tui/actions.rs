@@ -35,6 +35,8 @@ use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_LISTED: usize = 10;
 const NO_AGENT: &str = "No agent is started from this screen yet.";
+const DELIVERY: &str = "The Foundry opens a pull request for each task and fixes what its review \
+     and CI find; each merge waits for your /merge.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -603,7 +605,6 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         Ok(built(step))
     }
 
-    /// The one code repository a hotfix can be cut from.
     /// The worker runner the dashboard's commands and the supervisor share.
     pub fn workers(&self) -> Arc<WorkerRunner<D, R>> {
         self.runner.clone()
@@ -762,13 +763,13 @@ fn built(step: BuildStep) -> Reply {
             sprint,
             changed: false,
         } => {
-            format!("{sprint} is approved for building. {NO_AGENT}")
+            format!("{sprint} is approved for building. {DELIVERY}")
         }
         BuildStep::Built {
             sprint,
             changed: true,
         } => {
-            format!("{sprint} now holds the plan and is approved for building. {NO_AGENT}")
+            format!("{sprint} now holds the plan and is approved for building. {DELIVERY}")
         }
         BuildStep::Offered { prompt, .. } => prompt,
         BuildStep::Declined { spec } => format!("Not building {spec}: nothing was changed."),

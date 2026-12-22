@@ -1393,7 +1393,9 @@ async fn from_an_idea_to_executing_sprint_on_the_dashboard() {
         .await;
 
     assert!(
-        matches!(&built[..], [Reply::Said(t)] if t.contains("approved for building")),
+        matches!(&built[..], [Reply::Said(t)] if t.contains("approved for building")
+            && t.contains("opens a pull request for each task")
+            && t.contains("each merge waits for your /merge")),
         "{built:?}"
     );
     let state = state(&desk).await;

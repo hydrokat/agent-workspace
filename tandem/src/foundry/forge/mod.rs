@@ -94,7 +94,7 @@ pub enum ReviewVerdict {
 }
 
 impl ReviewVerdict {
-    fn heading(self) -> &'static str {
+    pub fn heading(self) -> &'static str {
         match self {
             Self::Approve => "Foundry review: approved",
             Self::RequestChanges => "Foundry review: changes requested",
@@ -367,7 +367,7 @@ fn git_error(error: crate::factory::broker::git::GitError) -> ForgeError {
 
 /// `git push origin HEAD:refs/heads/<branch>`: never `+`, never `--force`, only
 /// a `foundry/…` branch and only to `origin`.
-pub fn push_foundry_branch<G: GitRunner>(
+pub fn push_foundry_branch<G: GitRunner + ?Sized>(
     git: &G,
     worktree: &Path,
     branch: &str,

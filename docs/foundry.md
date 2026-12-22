@@ -115,6 +115,51 @@ session and stop. A task whose worktree cannot be created is marked failed and
 its slot is freed. The tasks come from the one repository linked to the
 workspace, or from the workspace itself.
 
+### From a finished task to a pull request
+
+When a coder finishes, the Foundry takes the task to a pull request that is
+ready for you to merge, and stops there. Nothing is merged until you run
+`/merge`.
+
+1. The host runs your confirmed checks in the task's worktree. If they fail,
+   the coder gets their output and fixes it, and nothing is pushed.
+2. The work is committed with hooks turned off and pushed to the task's
+   `foundry/` branch. The first push opens the pull request against
+   `base_branch`, or against the branch the repository has checked out.
+3. A reviewer reads the pushed commit in a read-only checkout. Only that
+   reviewer's verdict on that commit counts. If it asks for changes, its
+   findings are posted on the pull request, the coder fixes them, and the
+   loop starts again from step 1. If the branch moved to a commit the Foundry
+   did not push, the verdict is dropped and you are asked.
+4. The Foundry waits for CI on the reviewed commit. A failure's log goes to the
+   coder, and the loop starts again. A runner problem is re-run once first.
+5. When CI is green on the reviewed commit, the task is ready to merge and a
+   card in the chat says so.
+
+The task stops and asks you, with the last failure quoted, when the review
+still asks for changes after `review_cycle_cap` fixes, when checks or CI still
+fail after `ci_fix_cap` fixes, or when anything else stops the loop. Its slots
+are freed while it waits.
+
+Without a base branch, or without an `origin` on GitHub or GitLab, the
+dashboard says that no pull request will be opened, and tasks stop after
+coding.
+
+The confirmed checks live in `.factory/checks.toml`. Each command is a list of
+arguments and never a shell line. The file is read before every push, and the
+checks run only when `confirmed_by` is set:
+
+```toml
+confirmed_by = "you"
+timeout_secs = 900
+test = [["cargo", "test"]]
+lint = [["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]]
+```
+
+Without the file, CI is the only check. A file that is unconfirmed, a link,
+over 64 KiB, has an unknown key, or runs a shell stops the task with a
+question, since no coder can fix it.
+
 ## Pull and merge requests
 
 GitHub is read through `gh` and GitLab through `glab`, whichever the `origin`

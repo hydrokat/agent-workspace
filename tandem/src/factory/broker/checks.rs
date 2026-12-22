@@ -73,20 +73,61 @@ pub fn run_checks(
         CheckKind::Deploy => &[],
     };
     let timeout = Duration::from_secs(config.timeout_secs());
+    run_list(kind, commands, worktree, &checks_dir, attempt, timeout)
+}
+
+/// Runs `test`, then `lint`, as [`run_checks`] does, for a caller that holds its
+/// own confirmed command lists: the Foundry's host checks.
+pub fn run_command_lists(
+    test: &[Vec<String>],
+    lint: &[Vec<String>],
+    timeout: Duration,
+    worktree: &Path,
+    artifact_dir: &Path,
+    attempt: u32,
+) -> Result<Vec<CheckOutcome>, CheckRunError> {
+    validate_worktree_dir(worktree)?;
+    let checks_dir = artifact_dir.join("checks");
+    ensure_real_dir(&checks_dir)?;
+    let mut outcomes = run_list(
+        CheckKind::Test,
+        test,
+        worktree,
+        &checks_dir,
+        attempt,
+        timeout,
+    )?;
+    outcomes.extend(run_list(
+        CheckKind::Lint,
+        lint,
+        worktree,
+        &checks_dir,
+        attempt,
+        timeout,
+    )?);
+    Ok(outcomes)
+}
+
+fn run_list(
+    kind: CheckKind,
+    commands: &[Vec<String>],
+    worktree: &Path,
+    checks_dir: &Path,
+    attempt: u32,
+    timeout: Duration,
+) -> Result<Vec<CheckOutcome>, CheckRunError> {
     let env = build_scrubbed_env();
     let kind_label = match kind {
         CheckKind::Test => "test",
         CheckKind::Lint => "lint",
         CheckKind::Deploy => "deploy",
     };
-
     let mut outcomes = Vec::with_capacity(commands.len());
     for (idx, argv) in commands.iter().enumerate() {
         let log_path = checks_dir.join(format!("{kind_label}-{}-attempt{attempt}.log", idx + 1));
         let outcome = run_single_check(kind, argv, worktree, &log_path, timeout, &env)?;
         outcomes.push(outcome);
     }
-
     Ok(outcomes)
 }
 

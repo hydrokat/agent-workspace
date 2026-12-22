@@ -384,6 +384,7 @@
   "tandem/src/foundry/orchestrator/build_gate.rs",
   "tandem/src/foundry/orchestrator/cleanup.rs",
   "tandem/src/foundry/orchestrator/contract.rs",
+  "tandem/src/foundry/orchestrator/delivery.rs",
   "tandem/src/foundry/orchestrator/intake.rs",
   "tandem/src/foundry/orchestrator/integrator.rs",
   "tandem/src/foundry/orchestrator/kb_resolver.rs",

@@ -87,6 +87,12 @@ fn pr_id(provider: VcsProvider, number: u64, hash: &str) -> String {
     format!("pr-{}-{number}-{hash}", provider_name(provider))
 }
 
+/// The record id of request `number` in the repository at `repo`, the one the
+/// poller refreshes.
+pub fn pull_request_id(provider: VcsProvider, number: u64, repo: &Path) -> String {
+    pr_id(provider, number, &repo_hash(repo))
+}
+
 fn run_id(provider: VcsProvider, external: &str, hash: &str) -> String {
     format!("run-{}-{external}-{hash}", provider_name(provider))
 }

@@ -1,8 +1,12 @@
 //! An in-memory forge for tests: requests, CI checks, logs, merge states, head
 //! changes, merge refusals and deploy runs are scripted, and every call is
 //! recorded. It applies the same input checks and redaction as the CLI forges.
+//!
+//! With [`MockForge::with_git`] a push is a real push (to a test's bare remote)
+//! and moves the head of the request open on that branch, and a commit's CI is
+//! taken from a queue the first time it is asked for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -62,10 +66,15 @@ struct State {
     merge_refusal: Option<MergeError>,
     failures: BTreeMap<&'static str, ForgeError>,
     calls: Vec<ForgeCall>,
+    /// The branch of each request.
+    branches: BTreeMap<u64, String>,
+    /// CI for commits nothing was scripted for, in the order they are asked about.
+    ci_queue: VecDeque<Vec<Check>>,
 }
 
 pub struct MockForge {
     state: Mutex<State>,
+    git: Option<Box<dyn GitRunner>>,
 }
 
 impl Default for MockForge {
@@ -81,7 +90,20 @@ impl MockForge {
                 next_number: 1,
                 ..State::default()
             }),
+            git: None,
         }
+    }
+
+    /// Pushes really go to `origin` through `git`, and set the branch's head.
+    pub fn with_git(mut self, git: impl GitRunner + 'static) -> Self {
+        self.git = Some(Box::new(git));
+        self
+    }
+
+    /// The CI of the next commit asked about that has none scripted. Once the
+    /// queue is empty, a commit's CI is one passing check.
+    pub fn queue_ci(&self, checks: Vec<Check>) {
+        self.state().ci_queue.push_back(checks);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -202,7 +224,7 @@ impl ForgeClient for MockForge {
         self.state().provider.unwrap_or(VcsProvider::GitHub)
     }
 
-    fn push_branch(&self, _worktree: &Path, branch: &str) -> Result<(), ForgeError> {
+    fn push_branch(&self, worktree: &Path, branch: &str) -> Result<(), ForgeError> {
         if !is_foundry_branch(branch) {
             return Err(ForgeError::InvalidInput("branch"));
         }
@@ -212,6 +234,28 @@ impl ForgeClient for MockForge {
                 branch: branch.into(),
             },
         )?);
+        let Some(git) = &self.git else {
+            return Ok(());
+        };
+        push_foundry_branch(git.as_ref(), worktree, branch)?;
+        let head = git
+            .run(AllowedGitSubcommand::RevParse, &["HEAD"], worktree)
+            .map_err(git_error)?
+            .trim()
+            .to_string();
+        let mut state = self.state();
+        state.heads.insert(branch.into(), head.clone());
+        let numbers: Vec<u64> = state
+            .branches
+            .iter()
+            .filter(|(_, b)| b.as_str() == branch)
+            .map(|(n, _)| *n)
+            .collect();
+        for number in numbers {
+            if let Some(pr) = state.prs.get_mut(&number) {
+                pr.head_sha = head.clone();
+            }
+        }
         Ok(())
     }
 
@@ -239,6 +283,7 @@ impl ForgeClient for MockForge {
             .get(&request.head)
             .cloned()
             .unwrap_or_else(|| sha256_hex(request.head.as_bytes())[..40].to_string());
+        state.branches.insert(number, request.head.clone());
         let scripted = state.prs.contains_key(&number);
         drop(state);
         if !scripted {
@@ -275,7 +320,14 @@ impl ForgeClient for MockForge {
 
     fn list_checks(&self, head: &str) -> Result<Vec<Check>, ForgeError> {
         check_head(head)?;
-        let state = self.record("list_checks", ForgeCall::ListChecks { head: head.into() })?;
+        let mut state = self.record("list_checks", ForgeCall::ListChecks { head: head.into() })?;
+        if !state.checks.contains_key(head) && self.git.is_some() {
+            let next = state
+                .ci_queue
+                .pop_front()
+                .unwrap_or_else(|| vec![passing_check(head)]);
+            state.checks.insert(head.into(), next);
+        }
         Ok(state.checks.get(head).cloned().unwrap_or_default())
     }
 
@@ -379,5 +431,20 @@ impl ForgeClient for MockForge {
             .deploys
             .get(&(workflow.to_string(), branch.to_string()))
             .cloned())
+    }
+}
+
+fn passing_check(head: &str) -> Check {
+    Check {
+        id: format!("ci-{}", &head[..head.len().min(12)]),
+        run_id: "ci".into(),
+        name: "ci".into(),
+        workflow: "ci".into(),
+        status: CiStatus::Passed,
+        conclusion: Some("success".into()),
+        failure: None,
+        started_at: None,
+        completed_at: None,
+        url: String::new(),
     }
 }

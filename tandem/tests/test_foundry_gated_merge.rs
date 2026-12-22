@@ -845,7 +845,7 @@ async fn evidence_fails_closed_when_the_review_is_stale_or_unknown() {
 }
 
 #[tokio::test]
-async fn try_auto_merge_merges_once_everything_is_green() {
+async fn merge_for_user_merges_once_everything_is_green() {
     let repo = seeded().await;
     repo.put(pull(1, Some(0), "PASSED", "NOT_CONFIGURED"))
         .await
@@ -857,7 +857,7 @@ async fn try_auto_merge_merges_once_everything_is_green() {
         remote: &remote,
     };
     integrator(&repo)
-        .try_auto_merge(PR, &target, &runner)
+        .merge_for_user(PR, &target, &runner)
         .await
         .unwrap();
     assert!(merged(&calls));
@@ -866,7 +866,7 @@ async fn try_auto_merge_merges_once_everything_is_green() {
     assert_eq!(task.status, TaskStatus::Merged);
 
     let error = integrator(&repo)
-        .try_auto_merge(PR, &target, &runner)
+        .merge_for_user(PR, &target, &runner)
         .await
         .unwrap_err();
     assert!(matches!(

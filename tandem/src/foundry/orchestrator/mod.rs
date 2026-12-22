@@ -5,6 +5,7 @@ pub mod act;
 pub mod build_gate;
 pub mod cleanup;
 pub mod contract;
+pub mod delivery;
 pub mod intake;
 pub mod integrator;
 pub mod kb_resolver;

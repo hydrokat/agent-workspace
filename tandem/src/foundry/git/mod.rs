@@ -113,6 +113,23 @@ impl<G: GitRunner> GitManager<G> {
 
     /// A worktree at `coding/<sprint>-<task>` on a new
     /// `foundry/sprint-<sprint>/<task>` branch cut from `base`.
+    /// The repository worktrees are cut from.
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
+    /// The branch the repository has checked out; an error when it is detached.
+    pub fn current_branch(&self) -> Result<String, OrchestratorError> {
+        let name = self.git(
+            AllowedGitSubcommand::SymbolicRef,
+            &["--short", "HEAD"],
+            &self.repo,
+        )?;
+        let name = name.trim().to_string();
+        valid_ref(&name)?;
+        Ok(name)
+    }
+
     pub fn coding(
         &self,
         sprint: &str,
@@ -167,6 +184,24 @@ impl<G: GitRunner> GitManager<G> {
             &self.repo,
         )?;
         Ok(path)
+    }
+
+    /// The commit `worktree` is at.
+    pub fn head(&self, worktree: &Path) -> Result<String, OrchestratorError> {
+        let wt = self.inside(worktree)?;
+        Ok(self
+            .git(AllowedGitSubcommand::RevParse, &["HEAD"], &wt)?
+            .trim()
+            .to_string())
+    }
+
+    /// Whether `worktree` holds commits that `base` does not.
+    pub fn is_ahead(&self, worktree: &Path, base: &str) -> Result<bool, OrchestratorError> {
+        valid_ref(base)?;
+        let wt = self.inside(worktree)?;
+        let range = format!("{base}..HEAD");
+        let count = self.git(AllowedGitSubcommand::RevList, &["--count", &range], &wt)?;
+        Ok(count.trim() != "0")
     }
 
     /// Commits every change in `worktree`, untracked files included, without

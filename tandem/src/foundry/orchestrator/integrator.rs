@@ -496,7 +496,9 @@ impl<D: FoundryDb> Integrator<D> {
         })
     }
 
-    pub async fn try_auto_merge(
+    /// Merges the request through `gated_merge`, bound to its reviewed head. Only
+    /// the user's `/merge` calls it: no loop merges on its own.
+    pub async fn merge_for_user(
         &self,
         pr_id: &str,
         target: &MergeTarget<'_>,
