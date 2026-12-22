@@ -56,6 +56,9 @@ pub struct AgentRunRequest {
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
     pub write_roots: Vec<PathBuf>,
+    /// The workspace's skill scripts, relative to `cwd`, that a planner may run. Other roles
+    /// ignore it.
+    pub allowed_commands: Vec<PathBuf>,
     /// Unix sockets sandboxed commands may connect to, such as the Foundry socket.
     pub unix_sockets: Vec<PathBuf>,
     pub output: OutputKind,
@@ -89,6 +92,7 @@ impl AgentRunRequest {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             write_roots: Vec::new(),
+            allowed_commands: Vec::new(),
             unix_sockets: Vec::new(),
             output: OutputKind::Completion,
             deadline: DEFAULT_DEADLINE,

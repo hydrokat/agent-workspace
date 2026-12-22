@@ -6,6 +6,7 @@ pub mod cleanup;
 pub mod contract;
 pub mod integrator;
 pub mod kb_resolver;
+pub mod planner;
 pub mod preempt;
 pub mod scheduler;
 pub mod staging;

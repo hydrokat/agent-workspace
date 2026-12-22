@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use super::AgentRunRequest;
 use crate::foundry::store::models::SlotRole;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,9 +41,20 @@ pub struct RolePolicy {
     role: SlotRole,
     tree: PathBuf,
     write_roots: Vec<PathBuf>,
+    commands: Vec<PathBuf>,
 }
 
 impl RolePolicy {
+    pub fn for_request(req: &AgentRunRequest) -> Self {
+        let mut policy = Self::new(req.role, req.cwd.clone(), req.write_roots.clone());
+        policy.commands = req
+            .allowed_commands
+            .iter()
+            .map(|script| normalize(&req.cwd.join(script)))
+            .collect();
+        policy
+    }
+
     pub fn new(role: SlotRole, tree: PathBuf, write_roots: Vec<PathBuf>) -> Self {
         let write_roots = write_roots
             .iter()
@@ -52,6 +64,7 @@ impl RolePolicy {
             role,
             tree,
             write_roots,
+            commands: Vec::new(),
         }
     }
 
@@ -64,7 +77,10 @@ impl RolePolicy {
         }
         if tool == "Bash" {
             if self.role == SlotRole::Planner {
-                return deny("planners do not run commands");
+                return match input.get("command").and_then(Value::as_str) {
+                    Some(command) => self.decide_planner_command(command),
+                    None => deny("Bash needs a command"),
+                };
             }
             return match input.get("command").and_then(Value::as_str) {
                 Some(command) => match check_command(command, 0) {
@@ -109,6 +125,43 @@ impl RolePolicy {
         Decision::Allow
     }
 }
+
+impl RolePolicy {
+    /// A planner may run only one of its skill scripts, through `SCRIPT_RUNNERS`, as a
+    /// single command with no expansion, redirection or chaining.
+    fn decide_planner_command(&self, command: &str) -> Decision {
+        if self.commands.is_empty() {
+            return deny("planners do not run commands");
+        }
+        if command
+            .chars()
+            .any(|c| PLANNER_FORBIDDEN.contains(&c) || (c.is_control() && c != '\t'))
+        {
+            return deny("a planner command must be one plain command");
+        }
+        let commands = simple_commands(command);
+        let [words] = commands.as_slice() else {
+            return deny("a planner command must be one plain command");
+        };
+        let allowed = match words.as_slice() {
+            [runner, script, ..] if SCRIPT_RUNNERS.contains(&runner.as_str()) => {
+                !script.starts_with('-')
+                    && self.commands.contains(&normalize(&self.tree.join(script)))
+            }
+            _ => false,
+        };
+        if allowed {
+            Decision::Allow
+        } else {
+            deny("planners run only the spec, sprint and locate scripts")
+        }
+    }
+}
+
+const SCRIPT_RUNNERS: &[&str] = &["python3", "python"];
+const PLANNER_FORBIDDEN: &[char] = &[
+    ';', '&', '|', '(', ')', '`', '{', '}', '$', '<', '>', '*', '?', '[', ']', '~', '!',
+];
 
 fn deny(reason: &str) -> Decision {
     Decision::Deny(reason.to_string())

@@ -110,6 +110,7 @@
   ".agent-workspace/tandem/src/foundry/orchestrator/integrator.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/kb_resolver.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/mod.rs",
+  ".agent-workspace/tandem/src/foundry/orchestrator/planner.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/preempt.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/scheduler.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/staging.rs",

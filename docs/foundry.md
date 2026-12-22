@@ -122,8 +122,8 @@ What an agent gets:
   only inside the task's worktree, never under `.claude`, `.git` or `.factory`,
   and never `.mcp.json`. Commands may not push, change remotes or git
   credentials, run `gh` or `glab`, or `rm -r` the worktree, your home folder or
-  `/`, including inside `sh -c`, `eval` or `$( )`. Reviewers write nothing, and
-  planners run no commands. Web fetches are refused.
+  `/`, including inside `sh -c`, `eval` or `$( )`. Reviewers write nothing.
+  Web fetches are refused.
 - **Its store access** is the socket and token in `TANDEM_RUN_SOCKET` and
   `TANDEM_RUN_TOKEN`, which its progress reports (the Foundry's `act`
   subcommand) use.
@@ -135,6 +135,24 @@ by default), or past its token budget, is stopped in steps: it is interrupted,
 then closed, then sent SIGTERM and finally SIGKILL, with every process it
 started. A decision the agent cannot take alone becomes a question in your inbox,
 and its task waits as `BLOCKED_USER` until the question is answered.
+
+### The planner
+
+The planner is the agent that assesses an idea, writes its plan and revises it.
+One planner runs at a time, in the workspace root, on the planner slot (`@P1`).
+
+- It writes only under `specs/` and `sprints/`. When either is a link rather than
+  a folder, the planner does not start.
+- Its only commands are `python3` with `specs.py`, `sprints.py` or the explain
+  skill's `locate.py`, as one plain command: no `;`, `|`, `$`, redirection or
+  globbing.
+- Your idea and notes reach it with secrets redacted and control characters
+  removed, marked as your text rather than instructions.
+- Before and after each run tandem reads `git status`. A change anywhere else,
+  even to a file you had already changed, fails the run as `outside_roots` and is
+  listed in the audit log. Nothing is undone for you: look at the listed files and
+  keep or revert them yourself. Your own changes from before the run do not
+  count.
 
 ## Tokens and cost
 

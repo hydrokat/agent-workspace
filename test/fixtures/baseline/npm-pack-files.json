@@ -382,6 +382,7 @@
   "tandem/src/foundry/orchestrator/integrator.rs",
   "tandem/src/foundry/orchestrator/kb_resolver.rs",
   "tandem/src/foundry/orchestrator/mod.rs",
+  "tandem/src/foundry/orchestrator/planner.rs",
   "tandem/src/foundry/orchestrator/preempt.rs",
   "tandem/src/foundry/orchestrator/scheduler.rs",
   "tandem/src/foundry/orchestrator/staging.rs",

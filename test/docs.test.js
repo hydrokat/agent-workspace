@@ -266,7 +266,7 @@ describe('repo-level runtime reference guard', () => {
       lines.forEach((line, idx) => {
         if (pattern.test(line)) {
           const isFactoryTargetSkillOrLockfile =
-            rel.startsWith('tandem/src/factory/') &&
+            (rel.startsWith('tandem/src/factory/') || rel.startsWith('tandem/src/foundry/')) &&
             (line.includes('run_tests.py') ||
               line.includes('specs.py') ||
               line.includes('uv.lock') ||

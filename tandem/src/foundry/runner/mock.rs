@@ -20,6 +20,8 @@ struct Script {
     /// Holds the run open after its events until it is stopped.
     hold: bool,
     end: RunEnd,
+    /// Runs when the run starts, as the agent's own work would.
+    effect: Option<Box<dyn FnOnce() + Send>>,
 }
 
 type Recorder = Arc<
@@ -74,6 +76,17 @@ impl MockAgentRunner {
             events,
             hold: false,
             end,
+            effect: None,
+        });
+    }
+
+    /// Queues a successful run that first calls `effect`, such as writing files.
+    pub fn push_effect(&self, events: Vec<RunnerEvent>, effect: impl FnOnce() + Send + 'static) {
+        self.state().scripts.push_back(Script {
+            events,
+            hold: false,
+            end: RunEnd::success(None),
+            effect: Some(Box::new(effect)),
         });
     }
 
@@ -83,6 +96,7 @@ impl MockAgentRunner {
             events,
             hold: true,
             end: RunEnd::success(None),
+            effect: None,
         });
     }
 
@@ -130,6 +144,9 @@ impl AgentRunner for MockAgentRunner {
         let recorder = self.recorder.clone();
         let state = self.state.clone();
         tokio::spawn(async move {
+            if let Some(effect) = script.effect {
+                effect();
+            }
             let mut rows = Vec::new();
             for event in script.events {
                 if let RunnerEvent::Usage {
