@@ -7,7 +7,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::map::{Map, RoomId};
 use super::sim::{Dwarf, SEAT_WIDTH, Sim, carried};
-use crate::foundry::store::models::{AgentSlot, FactoryStatus, SlotStatus, VcsProvider};
+use crate::foundry::orchestrator::supervisor::slot_role;
+use crate::foundry::store::models::{
+    AgentSlot, FactoryStatus, SlotRole, SlotStatus, TaskStatus, VcsProvider,
+};
 use crate::foundry::tui::app::Snapshot;
 use crate::foundry::tui::chat_pane::wrap;
 use crate::foundry::tui::personas::{DwarfPersona, badge_lines};
@@ -89,34 +92,74 @@ pub fn background(map: &Map) -> Buffer {
     buf
 }
 
-fn badge(slot: &AgentSlot, snapshot: &Snapshot, sim: &Sim) -> (&'static str, String) {
-    match slot.status {
-        SlotStatus::BlockedUser => ("🧔", "💬❓ [BLOCKED]".to_string()),
-        SlotStatus::PausedHotfix => ("🧔", "💤 [PAUSED]".to_string()),
-        SlotStatus::Error => ("🧔", "⚠ [ERROR]".to_string()),
+/// `@A<slot>` for a worker, `@P1` and `@R1` for planners and reviewers; the
+/// orchestrator has none.
+pub fn slot_label(slot: &AgentSlot, snapshot: &Snapshot) -> Option<String> {
+    let role = slot_role(slot)?;
+    let letter = match role {
+        SlotRole::Planner => 'P',
+        SlotRole::Reviewer => 'R',
+        _ => return Some(format!("@A{}", slot.slot_index)),
+    };
+    let number = 1 + snapshot
+        .slots
+        .values()
+        .filter(|s| slot_role(s) == Some(role) && s.slot_index < slot.slot_index)
+        .count();
+    Some(format!("@{letter}{number}"))
+}
+
+/// The glyph for what a slot is doing, or its plain character.
+fn glyph(slot: &AgentSlot, snapshot: &Snapshot, ascii: bool) -> &'static str {
+    let task = slot
+        .current_task
+        .as_ref()
+        .and_then(|task| snapshot.tasks.get(task))
+        .map(|task| task.status);
+    let (fancy, plain) = match (slot.status, task) {
+        (SlotStatus::Working, Some(TaskStatus::InReview)) => ("🔍", "R"),
+        (SlotStatus::Working, Some(TaskStatus::WaitingCi)) => ("⏳", "C"),
+        (SlotStatus::Working, _) => ("⚒", "*"),
+        (SlotStatus::BlockedUser, _) => ("💬❓", "?"),
+        (SlotStatus::Error, _) => ("⚠", "x"),
+        (SlotStatus::WakingUp, _) => ("☀", "^"),
+        (SlotStatus::PausedHotfix | SlotStatus::IdlePub | SlotStatus::TerminatedQuarters, _) => {
+            ("💤", "z")
+        }
+    };
+    if ascii { plain } else { fancy }
+}
+
+fn badge(slot: &AgentSlot, snapshot: &Snapshot, sim: &Sim) -> String {
+    let glyph = glyph(slot, snapshot, sim.ascii);
+    let word = match slot.status {
+        SlotStatus::BlockedUser => "[BLOCKED]",
+        SlotStatus::PausedHotfix => "[PAUSED]",
+        SlotStatus::Error => "[ERROR]",
         // Waking ends at the forge; a worker starting is what changes the status.
         SlotStatus::WakingUp => {
             let arrived = sim
                 .dwarves
                 .get(&slot.slot_index)
                 .is_some_and(Dwarf::arrived);
-            let tag = if arrived { "[READY]" } else { "[WAKING]" };
-            ("🧔", format!("☀ {tag}"))
+            if arrived { "[READY]" } else { "[WAKING]" }
         }
-        SlotStatus::IdlePub => ("🧔", String::new()),
-        SlotStatus::TerminatedQuarters => ("🧔", String::new()),
-        SlotStatus::Working => {
-            let mut tag = match carried(slot, snapshot) {
-                Some(VcsProvider::Github) => "[PR]".to_string(),
-                Some(VcsProvider::Gitlab) => "[MR]".to_string(),
-                None => "⚒".to_string(),
-            };
-            if snapshot.state.status == FactoryStatus::HotfixPreempt {
-                tag.push_str(" 🔥");
-            }
-            ("🧔", tag)
-        }
+        SlotStatus::IdlePub | SlotStatus::TerminatedQuarters => "",
+        SlotStatus::Working => match carried(slot, snapshot) {
+            Some(VcsProvider::Github) => "[PR]",
+            Some(VcsProvider::Gitlab) => "[MR]",
+            None => "",
+        },
+    };
+    let mut tag = glyph.to_string();
+    if !word.is_empty() {
+        tag.push(' ');
+        tag.push_str(word);
     }
+    if slot.status == SlotStatus::Working && snapshot.state.status == FactoryStatus::HotfixPreempt {
+        tag.push_str(if sim.ascii { " !" } else { " 🔥" });
+    }
+    tag
 }
 
 fn progress(slot: &AgentSlot, snapshot: &Snapshot) -> Option<String> {
@@ -139,15 +182,18 @@ pub fn labels(slot: &AgentSlot, snapshot: &Snapshot, sim: &Sim, width: usize) ->
         dwarf_role: plain_line(&slot.dwarf_role),
         tech_role: plain_line(&slot.tech_role),
     };
-    let (sprite, tag) = badge(slot, snapshot, sim);
-    let sprite = sim
-        .sprite(slot.slot_index)
-        .map_or_else(|| sprite.to_string(), |s| plain_line(&s));
-    // The status goes before the name, so a narrow seat never cuts it off.
-    let mark = if tag.is_empty() {
-        format!("{sprite} ")
+    let tag = badge(slot, snapshot, sim);
+    let sprite = if sim.ascii {
+        "@".to_string()
     } else {
-        format!("{sprite} {tag} ")
+        sim.sprite(slot.slot_index)
+            .map_or_else(|| "🧔".to_string(), |s| plain_line(&s))
+    };
+    // The status and label go before the name, so a narrow seat never cuts
+    // them off.
+    let mark = match slot_label(slot, snapshot) {
+        Some(label) => format!("{sprite} {tag} {label} "),
+        None => format!("{sprite} {tag} "),
     };
     let [first, second] = badge_lines(&persona, width.saturating_sub(mark.width()));
     let second = match progress(slot, snapshot) {
@@ -173,13 +219,14 @@ impl Scene<'_> {
         } else {
             Color::Yellow
         };
+        let torch = if self.sim.ascii { "*" } else { "🔥" };
         for (x, y) in self.map.torches {
             put(
                 buf,
                 area,
                 area.x + x,
                 area.y + y,
-                "🔥",
+                torch,
                 Style::default().fg(flame),
             );
         }
@@ -197,7 +244,9 @@ impl Scene<'_> {
                 let (x, y) = dwarf.position;
                 // The wide sprite needs the next column too; beside a wall it
                 // would paint over it.
-                let sprite = if self.map.walkable((x + 1, y)) {
+                let sprite = if self.sim.ascii {
+                    "@"
+                } else if self.map.walkable((x + 1, y)) {
                     "🧔"
                 } else {
                     "☺"

@@ -719,6 +719,7 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     let mut app = FoundryApp::new(reduced_motion);
     app.load(load_snapshot(runtime.repo()).await?);
     app.set_budget(runtime.budget());
+    app.set_ascii(std::env::var("TANDEM_ASCII").is_ok_and(|v| v == "1"));
     for notice in runtime.take_notices() {
         app.reply(Reply::Failed(notice));
     }

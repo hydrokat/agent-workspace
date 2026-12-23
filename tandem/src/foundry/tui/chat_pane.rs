@@ -11,7 +11,8 @@ use unicode_width::UnicodeWidthChar;
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::orchestrator::intake::label;
 use crate::foundry::store::models::{
-    IdeaRecord, IdeaStatus, QuestionKind, QuestionRecord, QuestionStatus, VcsProvider,
+    IdeaRecord, IdeaStatus, QuestionKind, QuestionRecord, QuestionSeverity, QuestionStatus,
+    SlotRole, VcsProvider,
 };
 use crate::sanitize::clean;
 use crate::ui::input::TextInput;
@@ -20,7 +21,7 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 12] = [
+const HELP: [&str; 15] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
     "/plan [spec]   review a plan",
@@ -30,7 +31,10 @@ const HELP: [&str; 12] = [
     "/hotfix <what>   interrupt for a fix",
     "/merge <#pr|!mr>   check a request, then merge it",
     "/force-merge <#pr|!mr>   /merge, straight to the risks",
-    "/inspect <slot>   read a worker's log",
+    "/status   factory, sprint, slots and requests",
+    "/logs <slot|@A1>   read a worker's log",
+    "/inspect <slot>   the same as /logs",
+    "/abort   drop the plan or pause the sprint",
     "/wake <dwarf>   call a dwarf back",
     "/dismiss <dwarf>   send one to Quarters",
 ];
@@ -52,6 +56,10 @@ pub enum SlashCommand {
         force: bool,
     },
     Inspect(u32),
+    /// `/logs @P1` or `@R1`: the nth planner or reviewer.
+    InspectRole(SlotRole, usize),
+    Status,
+    Abort,
     Wake(String),
     Dismiss(String),
 }
@@ -65,6 +73,18 @@ pub fn slot_number(text: &str) -> Option<u32> {
         .all(|b| b.is_ascii_digit())
         .then(|| digits.parse().ok())
         .flatten()
+}
+
+fn role_label(text: &str) -> Option<SlashCommand> {
+    let text = text.strip_prefix('@').unwrap_or(text);
+    let mut rest = text.chars();
+    let role = match rest.next()? {
+        'P' | 'p' => SlotRole::Planner,
+        'R' | 'r' => SlotRole::Reviewer,
+        _ => return None,
+    };
+    let number = rest.as_str().parse().ok().filter(|&n| n > 0)?;
+    Some(SlashCommand::InspectRole(role, number))
 }
 
 fn request_number(text: &str) -> Option<(Option<VcsProvider>, u64)> {
@@ -103,13 +123,16 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
                 force: name == "/force-merge",
             })
             .ok_or_else(|| format!("Usage: {name} <#pr|!mr>")),
-        "/inspect" => slot_number(rest)
+        "/inspect" | "/logs" => slot_number(rest)
             .map(SlashCommand::Inspect)
-            .ok_or_else(|| "Usage: /inspect <slot number>".to_string()),
+            .or_else(|| role_label(rest))
+            .ok_or_else(|| format!("Usage: {name} <slot number or @A1>")),
+        "/status" => Ok(SlashCommand::Status),
+        "/abort" => Ok(SlashCommand::Abort),
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
         _ => Err(format!(
-            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /inspect, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /logs, /inspect, /abort, /wake or /dismiss (not {name})."
         )),
     }
 }
@@ -170,6 +193,16 @@ fn card_title(kind: QuestionKind) -> &'static str {
         QuestionKind::Decision => "[DECISION]",
         QuestionKind::ReviewAmbiguity => "[REVIEW AMBIGUITY]",
         QuestionKind::CiRunnerIssue => "[CI RUNNER ISSUE]",
+    }
+}
+
+const BANNER_PROMPT_ROWS: usize = 2;
+
+fn severity_word(severity: QuestionSeverity) -> &'static str {
+    match severity {
+        QuestionSeverity::Destructive => "DESTRUCTIVE",
+        QuestionSeverity::Critical => "CRITICAL",
+        QuestionSeverity::Escalated => "ESCALATED",
     }
 }
 
@@ -396,7 +429,51 @@ impl Chat {
         }
     }
 
-    /// Draws the newest rows that fit, above the input line.
+    /// The oldest waiting question, pinned above the log: the one a digit
+    /// answers.
+    fn banner(
+        &self,
+        questions: &BTreeMap<String, QuestionRecord>,
+        width: usize,
+    ) -> Vec<(String, Style)> {
+        let waiting = self.waiting(questions);
+        let Some(question) = waiting.first() else {
+            return Vec::new();
+        };
+        let head = Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD);
+        let task = question
+            .task
+            .as_deref()
+            .map(|task| task.rsplit('/').next().unwrap_or(task));
+        let mut title = format!("▶ Q#{}", self.number_of(&question.id));
+        if let Some(task) = task {
+            title.push_str(&format!(" {}", self.tidy(task)));
+        }
+        if let Some(severity) = question.severity {
+            title.push_str(&format!(" [{}]", severity_word(severity)));
+        }
+        if waiting.len() > 1 {
+            title.push_str(&format!(" +{} more", waiting.len() - 1));
+        }
+        let mut rows = vec![(title, head)];
+        rows.extend(
+            wrap(&self.tidy(&question.prompt), width)
+                .into_iter()
+                .take(BANNER_PROMPT_ROWS)
+                .map(|row| (row, Style::default())),
+        );
+        for (index, option) in question.options.iter().take(9).enumerate() {
+            rows.push((
+                format!("  [{}] {}", index + 1, self.tidy(option)),
+                Style::default(),
+            ));
+        }
+        rows
+    }
+
+    /// Draws the banner, then the newest rows that fit above the input line.
     pub fn render(
         &mut self,
         area: Rect,
@@ -409,6 +486,24 @@ impl Chat {
             return;
         }
         let input = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+        let mut banner = self.banner(questions, area.width as usize);
+        banner.truncate(usize::from(area.height / 2));
+        let mut area = area;
+        if !banner.is_empty() {
+            for (row, style) in &banner {
+                buf.set_stringn(area.x, area.y, row, area.width as usize, *style);
+                area.y += 1;
+                area.height -= 1;
+            }
+            buf.set_string(
+                area.x,
+                area.y,
+                "─".repeat(area.width as usize),
+                Style::default().fg(Color::DarkGray),
+            );
+            area.y += 1;
+            area.height = area.height.saturating_sub(1);
+        }
         let height = area.height.saturating_sub(2) as usize;
         let rows = self.rows(questions, ideas, area.width as usize);
         self.page = height.max(1);

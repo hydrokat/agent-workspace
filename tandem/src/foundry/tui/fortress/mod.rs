@@ -56,6 +56,10 @@ impl Fortress {
         self.sim.set_library(library);
     }
 
+    pub fn set_ascii(&mut self, ascii: bool) {
+        self.sim.ascii = ascii;
+    }
+
     pub fn selected(&self) -> Option<u32> {
         self.selected
     }

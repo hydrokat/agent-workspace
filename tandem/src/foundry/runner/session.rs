@@ -624,9 +624,19 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
     /// Stops every running worker through the agent runner's checkpoint, so each
     /// agent saves its session first, and waits for them. The slots stay usable.
     pub async fn checkpoint_all(&self) {
+        self.checkpoint(|_| true).await;
+    }
+
+    /// Like [`Self::checkpoint_all`], for the workers in `slots` only.
+    pub async fn checkpoint_slots(&self, slots: &[u32]) {
+        self.checkpoint(|slot| slots.contains(&slot)).await;
+    }
+
+    async fn checkpoint(&self, wanted: impl Fn(u32) -> bool) {
         let handles: Vec<AgentHandle> = locked(&self.live)
-            .values()
-            .filter_map(|control| locked(&control.handle).clone())
+            .iter()
+            .filter(|(slot, _)| wanted(**slot))
+            .filter_map(|(_, control)| locked(&control.handle).clone())
             .collect();
         for handle in handles {
             let _ = self.agents.checkpoint_and_stop(&handle).await;

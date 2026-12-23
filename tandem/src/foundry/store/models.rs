@@ -271,6 +271,9 @@ pub struct FactoryState {
     pub current_sprint: Option<String>,
     pub max_workers: u32,
     pub preempt_stack: Vec<PreemptFrame>,
+    /// `/abort` during a sprint: nothing new starts until `/build`.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 impl Default for FactoryState {
@@ -282,6 +285,7 @@ impl Default for FactoryState {
             current_sprint: None,
             max_workers: DEFAULT_MAX_WORKERS,
             preempt_stack: Vec::new(),
+            paused: false,
         }
     }
 }

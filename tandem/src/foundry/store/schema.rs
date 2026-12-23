@@ -10,6 +10,7 @@ DEFINE FIELD OVERWRITE current_sprint ON factory_state TYPE option<string>;
 DEFINE FIELD OVERWRITE max_workers ON factory_state TYPE int;
 DEFINE FIELD OVERWRITE preempt_stack ON factory_state TYPE array<object>;
 DEFINE FIELD OVERWRITE preempt_stack.* ON factory_state TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE paused ON factory_state TYPE option<bool>;
 
 DEFINE TABLE OVERWRITE spec SCHEMAFULL;
 DEFINE FIELD OVERWRITE file_path ON spec TYPE string;

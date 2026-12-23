@@ -108,7 +108,8 @@ fn quota_line(used: u64, budget: &BudgetConfig, width: u16) -> FooterLine {
             bar(used, limit, NARROW_BAR)
         )
     };
-    let style = match (over, warning) {
+    let critical = u128::from(used) * 100 >= u128::from(limit) * 95;
+    let style = match (critical, warning) {
         (true, _) => Style::default().fg(Color::Red),
         (false, true) => Style::default().fg(Color::Yellow),
         _ => Style::default(),

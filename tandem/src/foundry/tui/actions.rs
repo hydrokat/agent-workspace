@@ -89,6 +89,8 @@ pub enum Action {
     },
     Wake(String),
     Dismiss(String),
+    /// `/abort`, confirmed: drop the plan, or pause the sprint.
+    Abort,
     Inspect {
         slot: u32,
     },
@@ -403,6 +405,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             } => self.force_merge(&pr_id, &evidence, &ack).await,
             Action::Wake(dwarf) => self.wake_or_dismiss(&dwarf, true).await,
             Action::Dismiss(dwarf) => self.wake_or_dismiss(&dwarf, false).await,
+            Action::Abort => self.abort().await,
             Action::Inspect { slot } => self
                 .tail(slot)
                 .await
@@ -665,8 +668,58 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         )))
     }
 
+    async fn abort(&self) -> Result<Reply, String> {
+        let state = self.repo.factory_state().await.map_err(text)?;
+        match state.status {
+            FactoryStatus::Planning | FactoryStatus::PlanReview => {
+                self.log("abort", json!({ "status": state.status })).await?;
+                let spec = self.review.reject(&user()).await.map_err(text)?;
+                Ok(Reply::Said(format!(
+                    "Aborted: {spec} and its idea are rejected, and the Foundry is idle."
+                )))
+            }
+            FactoryStatus::ExecutingSprint | FactoryStatus::Verifying => {
+                let sprint = state.current_sprint.unwrap_or_default();
+                if state.paused {
+                    return Ok(Reply::Said(format!(
+                        "{sprint} is already paused. /build resumes it."
+                    )));
+                }
+                self.log("abort", json!({ "sprint": sprint })).await?;
+                self.set_paused(true).await?;
+                Ok(Reply::Said(format!(
+                    "{sprint} is paused: running workers save their sessions and their tasks \
+                     go back to the queue. /build resumes it."
+                )))
+            }
+            _ => Ok(Reply::Said("There is nothing to abort now.".to_string())),
+        }
+    }
+
+    async fn set_paused(&self, paused: bool) -> Result<(), String> {
+        self.repo
+            .update::<FactoryState>(FACTORY_STATE_ID, |state| state.paused = paused)
+            .await
+            .map_err(text)?;
+        Ok(())
+    }
+
     async fn build(&self, sprint: Option<String>) -> Result<Reply, String> {
         self.log("build", json!({ "sprint": sprint })).await?;
+        let state = self.repo.factory_state().await.map_err(text)?;
+        if state.paused
+            && matches!(
+                state.status,
+                FactoryStatus::ExecutingSprint | FactoryStatus::Verifying
+            )
+            && (sprint.is_none() || sprint == state.current_sprint)
+        {
+            self.set_paused(false).await?;
+            return Ok(Reply::Said(format!(
+                "{} resumes.",
+                state.current_sprint.unwrap_or_default()
+            )));
+        }
         let step = self
             .gate
             .build(sprint.as_deref(), &user())

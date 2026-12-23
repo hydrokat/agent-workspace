@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::kb_resolver::KbResolver;
+use super::recovery::Recovery;
 use super::scheduler::{TaskScheduler, answers_for, task_slug};
 use super::state_machine::OrchestratorError;
 use crate::foundry::config::FactoryConfig;
@@ -241,10 +242,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
 
     /// Starts the next ready task when a sprint is executing and a coder is free.
     async fn dispatch(&self, runs: &mut Runs) -> Result<(), OrchestratorError> {
-        if runs.len() >= self.config.coders {
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        if state.paused && !runs.is_empty() {
+            return self.pause(runs).await;
+        }
+        if state.paused || runs.len() >= self.config.coders {
             return Ok(());
         }
-        let state = self.repo.factory_state().await.map_err(storage)?;
         let (FactoryStatus::ExecutingSprint, Some(sprint)) = (state.status, state.current_sprint)
         else {
             return Ok(());
@@ -272,6 +276,35 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             }
         }
         Ok(())
+    }
+
+    /// Stops the runs as quitting the dashboard does, and queues their tasks
+    /// again with their worktrees kept.
+    async fn pause(&self, runs: &mut Runs) -> Result<(), OrchestratorError> {
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
+        let busy: Vec<u32> = slots
+            .iter()
+            .filter(|slot| slot.current_task.is_some())
+            .map(|slot| slot.slot_index)
+            .collect();
+        self.workers.checkpoint_slots(&busy).await;
+        let _ = tokio::time::timeout(STOP_WAIT, async {
+            while runs.join_next().await.is_some() {}
+        })
+        .await;
+        runs.shutdown().await;
+        let requeued = Recovery::new(self.repo.clone(), self.git.clone())
+            .requeue_in_flight()
+            .await?;
+        self.repo
+            .audit(
+                system(),
+                "supervisor.paused",
+                "supervisor",
+                json!({ "requeued": requeued }),
+            )
+            .await
+            .map_err(storage)
     }
 
     /// The task's coding worktree, recorded on the task, which leaves the queue. A

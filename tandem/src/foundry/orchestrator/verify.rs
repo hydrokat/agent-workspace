@@ -338,6 +338,9 @@ impl<D: FoundryDb> VerifyGate<D> {
         let Some(sprint) = state.current_sprint.clone() else {
             return Ok(Verified::Idle);
         };
+        if state.paused {
+            return Ok(Verified::Idle);
+        }
         match state.status {
             FactoryStatus::ExecutingSprint => {
                 if !self.all_merged(&sprint).await? {

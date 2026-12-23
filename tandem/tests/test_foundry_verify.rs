@@ -283,6 +283,18 @@ fn healthy() -> ProbeOutcome {
 }
 
 #[tokio::test]
+async fn a_paused_sprint_is_not_verified() {
+    let fx = fixture().await;
+    let gate = fx.gate(Some(settings(Some(HEALTH), None, false)));
+    let mut state = fx.repo.factory_state().await.unwrap();
+    state.paused = true;
+    fx.repo.put(state).await.unwrap();
+
+    assert!(matches!(gate.tick().await.unwrap(), Verified::Idle));
+    assert_eq!(fx.phase().await, FactoryStatus::ExecutingSprint);
+}
+
+#[tokio::test]
 async fn a_staging_failure_queues_a_fix_and_the_merged_fix_passes_verification() {
     let fx = fixture().await;
     let gate = fx.gate(Some(settings(Some(HEALTH), None, false)));

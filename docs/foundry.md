@@ -15,18 +15,33 @@ slot is a dwarf.
 ```
 
 It needs a real terminal on macOS or Linux. `TANDEM_REDUCED_MOTION=1` also turns
-motion off.
+motion off, keeping the status glyphs. `TANDEM_ASCII=1` draws the glyphs and
+sprites with plain characters.
 
-> The dashboard shows and controls what the Foundry has stored, and starts the
-> planner agent to assess your ideas and write their plans (see [Ideas](#ideas)
-> and [Plan review](#plan-review)). It does not start workers yet: `/build`
-> approves a sprint, but no worker is launched from this screen. The delivery
-> loop and `./run.sh --foundry` come in later releases.
+> The dashboard starts the planner for your ideas (see [Ideas](#ideas) and
+> [Plan review](#plan-review)) and, once `/build` approves a sprint, the workers
+> that deliver it (see [Starting tasks](#starting-tasks)).
+> `./run.sh --foundry` comes in a later release.
 
 ## The screen
 
 At 110 columns or wider the chat takes one third and the fortress two thirds.
 Narrower, they are two tabs: press `1` or `2`, or click the tab.
+
+The oldest open question is pinned at the top of the chat, with its task, how
+serious it is, its options and how many more are waiting. A digit answers it.
+
+Each dwarf shows a glyph and a label: `@P1` for the planner, `@R1` for the
+reviewer and `@A1`, `@A2`… for the other workers.
+
+| Glyph | Plain | Means |
+|---|---|---|
+| ⚒ | `*` | working |
+| 🔍 | `R` | in review |
+| ⏳ | `C` | waiting for CI |
+| 💬❓ | `?` | waiting for your answer |
+| 💤 | `z` | idle or paused |
+| 🔥 | `!` | working on through a hotfix |
 
 | Key | Does |
 |---|---|
@@ -50,7 +65,10 @@ Narrower, they are two tabs: press `1` or `2`, or click the tab.
 | `/hotfix <what>` | interrupts the work for a fix |
 | `/merge <#pr\|!mr>` | checks a request live, then merges it, or says why not and offers what to do |
 | `/force-merge <#pr\|!mr>` | `/merge`, going straight to the risks when the request is not ready |
-| `/inspect <slot>` | shows the end of a worker's log |
+| `/status` | prints the factory, sprint, slots and open requests |
+| `/logs <slot\|@A1>` | shows the end of a worker's log, redacted |
+| `/inspect <slot>` | the same as `/logs` |
+| `/abort` | after you type `yes`: drops the plan being made or reviewed, or pauses the sprint |
 | `/wake <dwarf>` | calls a dwarf back from Quarters |
 | `/dismiss <dwarf>` | sends a dwarf to Quarters |
 
@@ -58,6 +76,10 @@ Plain text answers the oldest open question. With no question open and a
 feasibility card waiting, a number picks that option and other text is a note on
 the idea. Otherwise plain text records a new idea, as `/idea <text>` always does.
 A dwarf is named by its name, its first name or its slot (`@A1`).
+
+A paused sprint starts nothing and is not verified. Its running workers save
+their sessions and their tasks go back to the queue with their worktrees kept,
+as when you quit the dashboard. `/build` resumes it.
 
 Only you can run these. In a terminal marked as an agent's (`TANDEM_ROLE`,
 `TANDEM_SESSION_ID` or `TANDEM_FACTORY_IDEA`), nothing is changed.
@@ -467,7 +489,7 @@ One planner runs at a time, in the workspace root, on the planner slot (`@P1`).
 Every agent run writes one `token_ledger` row per model it used, with input,
 output and cache tokens and the cost Claude Code reported. The footer adds up the
 tokens and cost of every recorded worker run, and warns
-at 80% of `token_budget` in `.factory/config.toml` (500 000 by default; see
+at 80% (yellow) and 95% (red) of `token_budget` in `.factory/config.toml` (500 000 by default; see
 [Settings](#settings)). `Sprint` counts the current sprint, `Session` what was
 used since the dashboard opened. The limit only warns; it stops nothing.
 

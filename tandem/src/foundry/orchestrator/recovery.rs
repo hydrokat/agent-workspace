@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::scheduler::task_slug;
 use super::state_machine::OrchestratorError;
+use super::supervisor::release_slot;
 use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::GitRunner;
 use crate::foundry::runner::{RunStatus, STARTED};
@@ -95,6 +96,22 @@ impl<D: FoundryDb, G: GitRunner + 'static> Recovery<D, G> {
         tokio::task::spawn_blocking(move || op(&git))
             .await
             .map_err(|e| OrchestratorError::Git(e.to_string()))?
+    }
+
+    /// Puts the tasks in flight back in the queue and frees their slots, after a
+    /// pause has stopped their runs.
+    pub async fn requeue_in_flight(&self) -> Result<Vec<String>, OrchestratorError> {
+        let mut report = RecoveryReport::default();
+        self.requeue_tasks(&mut report).await?;
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
+        for slot in slots {
+            if let Some(task) = slot.current_task
+                && report.tasks_requeued.contains(&task)
+            {
+                release_slot(&self.repo, slot.slot_index, &task).await?;
+            }
+        }
+        Ok(report.tasks_requeued)
     }
 
     pub async fn run(&self) -> Result<RecoveryReport, OrchestratorError> {

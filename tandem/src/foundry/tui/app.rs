@@ -18,11 +18,13 @@ use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command};
 use super::footer::{BudgetConfig, FooterLine, footer_lines, strip_line, total_tokens};
 use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
+use super::fortress::render::slot_label;
 use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
 use super::merge_dialog::{DialogOutcome, MergeDialog};
 use crate::foundry::orchestrator::merge::{NextStep, Readiness, request_label};
 use crate::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
+use crate::foundry::orchestrator::supervisor::slot_role;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
 use crate::foundry::store::models::*;
@@ -31,8 +33,8 @@ use crate::ui::hits::{Hit, HitMap, plain, seg};
 
 /// Bursts of live events repaint at most this often (30 a second).
 pub const FRAME_FLOOR: Duration = Duration::from_millis(33);
-/// Animations advance at 12.5 frames a second.
-pub const ANIMATION_TICK: Duration = Duration::from_millis(80);
+/// Animations advance at about 12 frames a second.
+pub const ANIMATION_TICK: Duration = Duration::from_millis(83);
 const MAX_MESSAGES: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +177,64 @@ fn status_note(message: &AgentMessageRecord) -> Option<String> {
 
 const MAX_NOTE_CHARS: usize = 500;
 
+/// What `/status` says, from what the screen already holds.
+fn status_text(snapshot: &Snapshot) -> String {
+    let state = &snapshot.state;
+    let mut factory = format!("Factory: {}", status_label(state.status));
+    if state.paused {
+        factory.push_str(" (paused)");
+    }
+    let mut lines = vec![factory];
+    if let Some(sprint) = &state.current_sprint {
+        let tasks = || {
+            snapshot
+                .tasks
+                .values()
+                .filter(|t| t.sprint.as_ref() == Some(sprint))
+        };
+        lines.push(format!(
+            "Sprint: {sprint} · {}/{} tasks done",
+            tasks().filter(|t| t.status.is_finished()).count(),
+            tasks().count()
+        ));
+    }
+    let mut slots: Vec<&AgentSlot> = snapshot.slots.values().collect();
+    slots.sort_by_key(|s| s.slot_index);
+    for slot in slots {
+        let label = slot_label(slot, snapshot).map_or_else(String::new, |l| format!("{l} "));
+        let task = slot
+            .current_task
+            .as_ref()
+            .map(|id| snapshot.tasks.get(id).map_or(id.as_str(), |t| &t.code));
+        let doing = match (slot.status, task) {
+            (SlotStatus::Working, Some(task)) => format!("working on {task}"),
+            (SlotStatus::Working, None) => "working".to_string(),
+            (SlotStatus::BlockedUser, _) => "waiting for your answer".to_string(),
+            (SlotStatus::PausedHotfix, _) => "paused for a hotfix".to_string(),
+            (SlotStatus::Error, _) => "in error".to_string(),
+            (SlotStatus::WakingUp, _) => "waking up".to_string(),
+            (SlotStatus::IdlePub, _) => "idle".to_string(),
+            (SlotStatus::TerminatedQuarters, _) => "in Quarters".to_string(),
+        };
+        lines.push(format!("  {label}{}: {doing}", slot.dwarf_name));
+    }
+    let mut open: Vec<&PullRequestRecord> = snapshot
+        .prs
+        .values()
+        .filter(|pr| pr.state == PrState::Open)
+        .collect();
+    open.sort_by_key(|pr| pr.pr_number);
+    lines.push(format!("Requests: {} open", open.len()));
+    for pr in open {
+        lines.push(format!(
+            "  {} CI {}",
+            request_label(pr.provider, pr.pr_number),
+            pr.ci_status
+        ));
+    }
+    lines.join("\n")
+}
+
 struct Painted {
     buffer: Buffer,
     hits: HitMap,
@@ -229,6 +289,8 @@ pub struct FoundryApp {
     /// Tokens already used when the screen opened.
     baseline: u64,
     inspect: Option<InspectOverlay>,
+    /// `/abort` was typed: the next line confirms it or cancels it.
+    aborting: bool,
 }
 
 impl FoundryApp {
@@ -253,6 +315,7 @@ impl FoundryApp {
             budget: BudgetConfig::default(),
             baseline: 0,
             inspect: None,
+            aborting: false,
         }
     }
 
@@ -326,6 +389,12 @@ impl FoundryApp {
             let slot = overlay.slot();
             self.actions.push(Action::Inspect { slot });
         }
+    }
+
+    /// Plain characters for the glyphs and sprites, for `TANDEM_ASCII=1`.
+    pub fn set_ascii(&mut self, ascii: bool) {
+        self.fortress.set_ascii(ascii);
+        self.touch(&[Region::Canvas]);
     }
 
     pub fn set_budget(&mut self, budget: BudgetConfig) {
@@ -646,7 +715,7 @@ impl FoundryApp {
         let KeyCode::Char(digit @ '1'..='9') = key.code else {
             return false;
         };
-        if !answering || !key.modifiers.is_empty() {
+        if self.aborting || !answering || !key.modifiers.is_empty() {
             return false;
         }
         let Some(question) = self.chat.active(&self.snapshot.questions) else {
@@ -738,10 +807,21 @@ impl FoundryApp {
         let text = self.chat.input.value.trim().to_string();
         self.chat.input.clear();
         self.touch(&[Region::Chat]);
+        let aborting = std::mem::take(&mut self.aborting);
+        if !text.is_empty() {
+            self.say(LineKind::User, &text);
+        }
+        if aborting {
+            if text == "yes" {
+                self.actions.push(Action::Abort);
+            } else {
+                self.say(LineKind::System, "Abort cancelled.");
+            }
+            return;
+        }
         if text.is_empty() {
             return;
         }
-        self.say(LineKind::User, &text);
         if text.starts_with('/') {
             match parse_command(&text) {
                 Ok(command) => self.dispatch(command),
@@ -792,8 +872,37 @@ impl FoundryApp {
                 return self.ask_merge(provider, number, force);
             }
             SlashCommand::Inspect(slot) => return self.open_log(slot),
+            SlashCommand::InspectRole(role, number) => return self.open_role_log(role, number),
+            SlashCommand::Status => {
+                let status = status_text(&self.snapshot);
+                return self.say(LineKind::System, &status);
+            }
+            SlashCommand::Abort => {
+                self.aborting = true;
+                return self.say(
+                    LineKind::Alert,
+                    "Abort the current plan or sprint? Type yes to abort; anything else cancels.",
+                );
+            }
         };
         self.actions.push(action);
+    }
+
+    fn open_role_log(&mut self, role: SlotRole, number: usize) {
+        let mut slots: Vec<&AgentSlot> = self
+            .snapshot
+            .slots
+            .values()
+            .filter(|s| slot_role(s) == Some(role))
+            .collect();
+        slots.sort_by_key(|s| s.slot_index);
+        match slots.get(number - 1).map(|s| s.slot_index) {
+            Some(slot) => self.open_log(slot),
+            None => {
+                let letter = if role == SlotRole::Planner { 'P' } else { 'R' };
+                self.say(LineKind::Alert, &format!("There is no @{letter}{number}."));
+            }
+        }
     }
 
     fn ask_merge(&mut self, provider: Option<VcsProvider>, number: u64, force: bool) {
@@ -873,6 +982,9 @@ impl FoundryApp {
         title.push_str(&format!(" [{}]", status_label(state.status)));
         if state.status == FactoryStatus::HotfixPreempt {
             title.push_str(" [HOTFIX]");
+        }
+        if state.paused {
+            title.push_str(" [PAUSED]");
         }
         title.push_str(match self.link {
             Link::Connecting => " Connecting…",

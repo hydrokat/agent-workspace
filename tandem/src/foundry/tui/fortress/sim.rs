@@ -117,6 +117,8 @@ pub struct Sim {
     pub dwarves: BTreeMap<u32, Dwarf>,
     library: Library,
     reduced_motion: bool,
+    /// Plain characters in place of glyphs and sprites.
+    pub(super) ascii: bool,
 }
 
 impl Sim {

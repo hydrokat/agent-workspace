@@ -240,7 +240,8 @@ fn the_fortress_shows_seven_rooms_and_each_dwarf_over_its_technical_role() {
         );
         let below: String = lines[row + 1]
             .chars()
-            .skip(column.saturating_sub(4))
+            // The glyph and label stand between the seat's edge and the name.
+            .skip(column.saturating_sub(16))
             .collect();
         assert!(below.contains('└'), "{first}: {below}");
     }

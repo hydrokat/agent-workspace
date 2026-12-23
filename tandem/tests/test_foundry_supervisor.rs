@@ -580,3 +580,36 @@ async fn independent_tasks_run_side_by_side_but_never_past_max_workers() {
         running.stop().await;
     }
 }
+
+#[tokio::test]
+async fn a_paused_sprint_stops_its_coder_requeues_the_task_and_resumes() {
+    let fx = fixture().await;
+    fx.executing().await;
+    fx.agents.push_hold(vec![]);
+    fx.agents.push_hold(vec![]);
+    let running = fx.start();
+    fx.until("the coder runs", async |fx| fx.agents.requests().len() == 1)
+        .await;
+
+    fx.repo
+        .update::<FactoryState>(FACTORY_STATE_ID, |s| s.paused = true)
+        .await
+        .unwrap();
+    fx.until("the task is queued again", async |fx| {
+        fx.task("t-001").await.status == TaskStatus::Queued
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fx.agents.requests().len(), 1, "nothing starts while paused");
+    assert_eq!(fx.slot(1).await.current_task, None);
+
+    fx.repo
+        .update::<FactoryState>(FACTORY_STATE_ID, |s| s.paused = false)
+        .await
+        .unwrap();
+    fx.until("the task runs again", async |fx| {
+        fx.agents.requests().len() == 2
+    })
+    .await;
+    running.stop().await;
+}
