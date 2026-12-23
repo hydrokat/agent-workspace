@@ -641,6 +641,7 @@ fn pull(rounds: u32, open: Option<u32>, ci: &str, staging: &str) -> PullRequestR
         state: PrState::Open,
         review_rounds: rounds,
         open_review_issues: open,
+        waiting_ci_since: None,
     }
 }
 

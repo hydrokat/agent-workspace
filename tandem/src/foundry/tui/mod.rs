@@ -10,6 +10,7 @@ pub mod force_merge_modal;
 pub mod fortress;
 pub mod inspect_overlay;
 pub mod layout;
+pub mod merge_dialog;
 pub mod personas;
 
 use std::io::IsTerminal;
@@ -41,6 +42,7 @@ use crate::foundry::orchestrator::delivery::{
     ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
 };
 use crate::foundry::orchestrator::kb_resolver::KbResolver;
+use crate::foundry::orchestrator::merge::{CiWatch, MergeProbe};
 use crate::foundry::orchestrator::recovery::Recovery;
 use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
@@ -59,6 +61,8 @@ use crate::prs::{Runners, glab};
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the staging gate looks at the sprint.
 const VERIFY_TICK: Duration = Duration::from_secs(5);
+/// CI of the requests the user waits on is looked at every sixth tick (30 s).
+const CI_WATCH_EVERY: u32 = 6;
 const SUPERVISOR_TICK: Duration = Duration::from_secs(2);
 /// Finished runs waiting for the delivery loop; the supervisor waits when it is full.
 const SUPERVISOR_BUFFER: usize = 16;
@@ -244,6 +248,7 @@ impl Runtime {
 
     pub fn executor(&self) -> Executor<SurrealKvDb> {
         Executor::new(self.repo.clone(), self.sync.clone(), self.workspace.clone())
+            .with_ci_fix_cap(self.config.ci_fix_cap)
     }
 
     pub fn repo(&self) -> &Repo<SurrealKvDb> {
@@ -303,6 +308,7 @@ impl Runtime {
         let orchestrator = Arc::new(Orchestrator::new(self.repo.clone(), self.sync.clone()));
         let gate = self.verify_gate(orchestrator.clone(), &code, base.clone());
         let recovery = Recovery::new(self.repo.clone(), git.clone());
+        let ci_watch = self.ci_watch(&code);
         let mut cleaner = Cleaner::new(
             orchestrator,
             self.repo.clone(),
@@ -358,6 +364,7 @@ impl Runtime {
             let verifying = tokio::spawn(async move {
                 let mut reported: Option<String> = None;
                 let mut blocked: Option<String> = None;
+                let mut since_watch = CI_WATCH_EVERY;
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep(VERIFY_TICK) => {}
@@ -390,6 +397,15 @@ impl Runtime {
                                 let _ = gate.notify(format!("Cleanup stopped: {text}")).await;
                                 blocked = Some(text);
                             }
+                        }
+                    }
+                    since_watch += 1;
+                    if let Some(watch) = &ci_watch
+                        && since_watch >= CI_WATCH_EVERY
+                    {
+                        since_watch = 0;
+                        for card in watch.tick().await.unwrap_or_default() {
+                            let _ = gate.notify(card).await;
                         }
                     }
                 }
@@ -453,6 +469,19 @@ impl Runtime {
             }
         };
         gate.with_deploys(deploys, base)
+    }
+
+    /// Watches the requests the user chose to wait on, through the forge of
+    /// `code`; none when its `origin` names no forge.
+    fn ci_watch(&self, code: &Path) -> Option<CiWatch<SurrealKvDb>> {
+        let remote = forge::select(&self.config, code).ok()?;
+        let probe: Arc<dyn MergeProbe> = match remote.provider {
+            crate::prs::VcsProvider::GitHub => Arc::new(GhCli::system(code.to_path_buf(), remote)),
+            crate::prs::VcsProvider::GitLab => {
+                Arc::new(GlabCli::system(code.to_path_buf(), remote))
+            }
+        };
+        Some(CiWatch::new(self.repo.clone(), probe))
     }
 
     fn kb(&self) -> Arc<KbResolver<SurrealKvDb>> {

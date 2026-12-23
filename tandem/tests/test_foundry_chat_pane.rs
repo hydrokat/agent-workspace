@@ -97,6 +97,7 @@ fn pull(id: &str, number: u64, provider: VcsProvider) -> PullRequestRecord {
         state: PrState::Open,
         review_rounds: 1,
         open_review_issues: Some(0),
+        waiting_ci_since: None,
     }
 }
 
@@ -115,7 +116,14 @@ fn evidence() -> MergeGateEvidence {
 #[test]
 fn an_empty_chat_welcomes_and_lists_the_slash_commands() {
     let shown = screen(&mut app(), 160, 48);
-    for hint in ["/plan", "/build", "/hotfix", "/force-merge", "/inspect"] {
+    for hint in [
+        "/plan",
+        "/build",
+        "/hotfix",
+        "/merge",
+        "/force-merge",
+        "/inspect",
+    ] {
         assert!(shown.contains(hint), "{hint}: {shown}");
     }
 }
@@ -133,23 +141,34 @@ fn slash_commands_parse_and_refuse_what_they_cannot_read() {
     );
     assert_eq!(
         ok("/force-merge 42"),
-        C::ForceMerge {
+        C::Merge {
             provider: None,
-            number: 42
+            number: 42,
+            force: true
         }
     );
     assert_eq!(
         ok("/force-merge !18"),
-        C::ForceMerge {
+        C::Merge {
             provider: Some(VcsProvider::Gitlab),
-            number: 18
+            number: 18,
+            force: true
         }
     );
     assert_eq!(
         ok("/force-merge #7"),
-        C::ForceMerge {
+        C::Merge {
             provider: Some(VcsProvider::Github),
-            number: 7
+            number: 7,
+            force: true
+        }
+    );
+    assert_eq!(
+        ok("/merge #7"),
+        C::Merge {
+            provider: Some(VcsProvider::Github),
+            number: 7,
+            force: false
         }
     );
     assert_eq!(ok("/inspect 3"), C::Inspect(3));
@@ -162,6 +181,9 @@ fn slash_commands_parse_and_refuse_what_they_cannot_read() {
         "/force-merge",
         "/force-merge x",
         "/force-merge -1",
+        "/merge",
+        "/merge #0",
+        "/merge #4x",
         "/inspect ../../etc/passwd",
         "/wake",
         "/nope",
@@ -169,7 +191,7 @@ fn slash_commands_parse_and_refuse_what_they_cannot_read() {
         let error = parse_command(bad).unwrap_err();
         assert!(!error.is_empty(), "{bad}");
     }
-    assert!(parse_command("/nope").unwrap_err().contains("/force-merge"));
+    assert!(parse_command("/nope").unwrap_err().contains("/merge"));
 }
 
 #[test]
@@ -363,8 +385,9 @@ fn force_merge_names_a_tracked_request() {
     assert!(submit(&mut app, "/force-merge 9").is_empty(), "unknown");
     assert_eq!(
         submit(&mut app, "/force-merge !42"),
-        [Action::PrepareForceMerge {
-            pr_id: "pr-b".into()
+        [Action::CheckMerge {
+            pr_id: "pr-b".into(),
+            force: true
         }]
     );
 }
@@ -624,6 +647,8 @@ fn said(replies: &[Reply]) -> String {
         .map(|reply| match reply {
             Reply::Said(text) | Reply::Failed(text) => text.clone(),
             Reply::ConfirmForceMerge { pr_id, .. } => format!("confirm {pr_id}"),
+            Reply::MergeChecked { pr_id, .. } => format!("checked {pr_id}"),
+            Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),
         })
         .collect::<Vec<_>>()
@@ -675,18 +700,8 @@ async fn force_merge_chat_and_audit_logged() {
         .await
         .unwrap();
 
-    let prepared = desk
-        .executor
-        .execute(Action::PrepareForceMerge { pr_id: id.clone() })
-        .await;
-    let [Reply::ConfirmForceMerge { evidence, .. }] = prepared.as_slice() else {
-        panic!("{prepared:?}");
-    };
+    let evidence = &evidence();
     assert_eq!(evidence.unmet(), [MergeGate::Ci, MergeGate::Staging]);
-    assert!(
-        desk.calls.lock().unwrap().is_empty(),
-        "preparing merges nothing"
-    );
 
     let replies = desk
         .executor

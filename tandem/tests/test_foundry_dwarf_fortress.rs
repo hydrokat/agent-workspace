@@ -65,6 +65,7 @@ fn pull(task: &str, provider: VcsProvider) -> PullRequestRecord {
         state: PrState::Open,
         review_rounds: 0,
         open_review_issues: None,
+        waiting_ci_since: None,
     }
 }
 

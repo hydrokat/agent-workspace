@@ -299,6 +299,7 @@ async fn every_record_type_round_trips_through_the_schema() {
         state: PrState::Open,
         review_rounds: 2,
         open_review_issues: Some(0),
+        waiting_ci_since: None,
     });
     round_trip!(message("m-1", 2, 5.0));
 

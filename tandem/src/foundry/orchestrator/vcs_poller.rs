@@ -374,6 +374,7 @@ impl<D: FoundryDb> VcsPoller<D> {
                 state: db_state(item.state),
                 review_rounds: 0,
                 open_review_issues: None,
+                waiting_ci_since: None,
             };
             match self
                 .repo

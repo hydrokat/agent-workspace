@@ -474,6 +474,10 @@ pub struct PullRequestRecord {
     /// `None` until a review of the current head has finished.
     #[serde(default)]
     pub open_review_issues: Option<u32>,
+    /// When the user chose to wait for CI before merging; cleared when CI
+    /// finishes, the request closes, or the wait expires.
+    #[serde(default)]
+    pub waiting_ci_since: Option<f64>,
 }
 
 impl Record for PullRequestRecord {

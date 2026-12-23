@@ -10,10 +10,12 @@ use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::commands::lookup_tmux_pane_role;
 use crate::foundry::config::FactoryConfig;
+use crate::foundry::forge::gh::GhCli;
+use crate::foundry::forge::glab::GlabCli;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
-use crate::foundry::orchestrator::integrator::{Integrator, IntegratorConfig};
+use crate::foundry::orchestrator::merge::{self, MergeProbe, NextStep, Readiness};
 use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
 use crate::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use crate::foundry::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerControl};
@@ -31,7 +33,7 @@ use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
 use crate::foundry::tui::inspect_overlay::read_tail;
-use crate::prs::gated_merge::{self, ForceMergeAck, MergeGateEvidence, MergeTarget};
+use crate::prs::gated_merge::{self, ForceMergeAck, MergeError, MergeGateEvidence, MergeTarget};
 use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -65,8 +67,20 @@ pub enum Action {
     Plan(Option<String>),
     Build(Option<String>),
     Hotfix(String),
-    PrepareForceMerge {
+    /// `/merge` (or `/force-merge`, `force`): check the request live.
+    CheckMerge {
         pr_id: String,
+        force: bool,
+    },
+    /// Enter on a ready request: merge it at the checked commit.
+    Merge {
+        pr_id: String,
+        evidence: MergeGateEvidence,
+    },
+    /// A step chosen for a request that is not ready, other than the risk step.
+    MergeStep {
+        pr_id: String,
+        step: NextStep,
     },
     ForceMerge {
         pr_id: String,
@@ -88,6 +102,16 @@ pub enum Reply {
         pr_id: String,
         evidence: MergeGateEvidence,
     },
+    MergeChecked {
+        pr_id: String,
+        readiness: Readiness,
+        force: bool,
+        note: Option<String>,
+    },
+    MergeCheckFailed {
+        pr_id: String,
+        error: String,
+    },
     Log {
         slot: u32,
         lines: Vec<String>,
@@ -98,6 +122,20 @@ pub type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// The agent role of a tmux pane, if it has one.
 pub type PaneRoles = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type MergeRunners = Arc<dyn Fn(ItemProvider) -> CliRunner + Send + Sync>;
+/// The forge of a repository, for `/merge`'s live check and its next steps.
+pub type Probes = Arc<dyn Fn(&Path, ItemProvider) -> Option<Arc<dyn MergeProbe>> + Send + Sync>;
+
+fn system_probe(path: &Path, provider: ItemProvider) -> Option<Arc<dyn MergeProbe>> {
+    let origin = remote::origin(path)?;
+    let remote = remote::Remote {
+        provider,
+        host: origin.host,
+    };
+    Some(match provider {
+        ItemProvider::GitHub => Arc::new(GhCli::system(path.to_path_buf(), remote)),
+        ItemProvider::GitLab => Arc::new(GlabCli::system(path.to_path_buf(), remote)),
+    })
+}
 
 fn user() -> Actor {
     Actor {
@@ -165,6 +203,8 @@ pub struct Executor<D: FoundryDb, R: AgentRunner + 'static = InstalledRunner<D>>
     env: Env,
     pane_role: PaneRoles,
     merge_runners: MergeRunners,
+    probes: Probes,
+    ci_fix_cap: u32,
 }
 
 impl<D: FoundryDb> Executor<D> {
@@ -231,6 +271,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             sync,
             env: Arc::new(|name| std::env::var(name).ok()),
             merge_runners: Arc::new(gated_merge::default_merge_runner),
+            probes: Arc::new(system_probe),
+            ci_fix_cap: FactoryConfig::default().ci_fix_cap,
         }
     }
 
@@ -258,6 +300,17 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
 
     pub fn with_merge_runner(mut self, merge_runners: MergeRunners) -> Self {
         self.merge_runners = merge_runners;
+        self
+    }
+
+    pub fn with_probes(mut self, probes: Probes) -> Self {
+        self.probes = probes;
+        self
+    }
+
+    /// The CI-fix cap a user's "Fix it" may go one cycle past.
+    pub fn with_ci_fix_cap(mut self, cap: u32) -> Self {
+        self.ci_fix_cap = cap;
         self
     }
 
@@ -340,7 +393,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Plan(spec) => self.plan(spec).await,
             Action::Build(sprint) => self.build(sprint).await,
             Action::Hotfix(description) => self.hotfix(&description).await,
-            Action::PrepareForceMerge { pr_id } => self.prepare_force_merge(pr_id).await,
+            Action::CheckMerge { pr_id, force } => Ok(self.check_merge(pr_id, force, None).await),
+            Action::Merge { pr_id, evidence } => self.merge(pr_id, &evidence).await,
+            Action::MergeStep { pr_id, step } => self.merge_step(&pr_id, step).await,
             Action::ForceMerge {
                 pr_id,
                 evidence,
@@ -676,13 +731,141 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         )))
     }
 
-    async fn prepare_force_merge(&self, pr_id: String) -> Result<Reply, String> {
-        let config = IntegratorConfig::new(None).map_err(text)?;
-        let evidence = Integrator::new(self.repo.clone(), config)
-            .merge_evidence(&pr_id)
+    /// The forge of the repository `pr_id` belongs to.
+    async fn probe(&self, pr_id: &str) -> Result<Arc<dyn MergeProbe>, String> {
+        let pull: PullRequestRecord = self
+            .repo
+            .get(pr_id)
             .await
-            .map_err(text)?;
-        Ok(Reply::ConfirmForceMerge { pr_id, evidence })
+            .map_err(text)?
+            .ok_or_else(|| format!("{pr_id} is not a request the Foundry opened."))?;
+        let repository = repository_of(&self.workspace, pr_id)
+            .ok_or_else(|| format!("The repository of {pr_id} is not in this workspace."))?;
+        let provider = match pull.provider {
+            VcsProvider::Github => ItemProvider::GitHub,
+            VcsProvider::Gitlab => ItemProvider::GitLab,
+        };
+        (self.probes)(Path::new(&repository.path), provider)
+            .ok_or_else(|| format!("{} has no origin remote.", repository.name))
+    }
+
+    async fn check_merge(&self, pr_id: String, force: bool, note: Option<String>) -> Reply {
+        let checked = match self.probe(&pr_id).await {
+            Ok(probe) => merge::readiness(&self.repo, probe, &pr_id)
+                .await
+                .map_err(text),
+            Err(error) => Err(error),
+        };
+        match checked {
+            Ok(readiness) => Reply::MergeChecked {
+                pr_id,
+                readiness,
+                force,
+                note,
+            },
+            Err(error) => Reply::MergeCheckFailed { pr_id, error },
+        }
+    }
+
+    async fn merge(&self, pr_id: String, evidence: &MergeGateEvidence) -> Result<Reply, String> {
+        let label = request_label(evidence);
+        let repository = repository_of(&self.workspace, &pr_id)
+            .ok_or_else(|| format!("The repository of {label} is not in this workspace."))?;
+        let origin = remote::origin(&repository.path)
+            .ok_or_else(|| format!("{} has no origin remote.", repository.name))?;
+        self.log(
+            "merge",
+            json!({ "request": pr_id, "head_sha": evidence.head_sha, "verdict": "ready" }),
+        )
+        .await?;
+        let runner = (self.merge_runners)(evidence.provider);
+        let target = MergeTarget {
+            repo: Path::new(&repository.path),
+            remote: &origin,
+        };
+        match gated_merge::execute_user_merge(
+            &self.repo,
+            &target,
+            evidence,
+            &user(),
+            &*self.env,
+            &runner,
+        )
+        .await
+        {
+            Ok(_) => {
+                self.record_merged(&pr_id).await.map_err(text)?;
+                Ok(Reply::Said(format!("Merged {label}.")))
+            }
+            Err(MergeError::ShaMismatch) => Ok(self
+                .check_merge(
+                    pr_id,
+                    false,
+                    Some(format!(
+                        "{label} has a new commit since it was checked, so nothing was merged. \
+                         Here is the check of the new commit."
+                    )),
+                )
+                .await),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn merge_step(&self, pr_id: &str, step: NextStep) -> Result<Reply, String> {
+        let pull: PullRequestRecord = self
+            .repo
+            .get(pr_id)
+            .await
+            .map_err(text)?
+            .ok_or_else(|| format!("{pr_id} is not a request the Foundry opened."))?;
+        let label = merge::request_label(pull.provider, pull.pr_number);
+        let again = merge::request_ref(pull.provider, pull.pr_number);
+        self.log(
+            "merge-step",
+            json!({ "request": pr_id, "step": step.label() }),
+        )
+        .await?;
+        let said = match step {
+            NextStep::WaitForCi => {
+                merge::wait_for_ci(&self.repo, pr_id).await.map_err(text)?;
+                format!(
+                    "Waiting for CI on {label}. A card says when it finishes; nothing is merged \
+                     by itself."
+                )
+            }
+            NextStep::RerunCi => {
+                let probe = self.probe(pr_id).await?;
+                let restarted = merge::rerun_ci(&self.repo, probe, pr_id)
+                    .await
+                    .map_err(text)?;
+                format!(
+                    "Re-ran {restarted} failed CI run(s) on {label}. Use /merge {again} once they finish."
+                )
+            }
+            NextStep::FixIt | NextStep::ReviewAgain | NextStep::FixConflicts => {
+                let probe = self.probe(pr_id).await?;
+                let sent = merge::send_back(&self.repo, probe, pr_id, step, self.ci_fix_cap)
+                    .await
+                    .map_err(text)?;
+                let extra = if sent.extra_cycle {
+                    " The CI-fix cap was reached, so this is one extra cycle, recorded in the audit log."
+                } else {
+                    ""
+                };
+                format!(
+                    "{label} goes back to its coder ({}). It comes back for your /merge {again} \
+                     when it is ready.{extra}",
+                    step.label()
+                )
+            }
+            NextStep::WaitForApproval => {
+                format!("{label} waits for its approval. Use /merge {again} once it is approved.")
+            }
+            NextStep::MergeAnyway => {
+                return Err("The risk step is confirmed in its own dialog.".to_string());
+            }
+        };
+        Ok(Reply::Said(said))
     }
 
     async fn record_merged(&self, pr_id: &str) -> Result<(), FoundryDbError> {

@@ -20,7 +20,7 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 11] = [
+const HELP: [&str; 12] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
     "/plan [spec]   review a plan",
@@ -28,7 +28,8 @@ const HELP: [&str; 11] = [
     "/reject   drop the plan",
     "/build [sprint]   approve it",
     "/hotfix <what>   interrupt for a fix",
-    "/force-merge <#pr|!mr>   merge past gates",
+    "/merge <#pr|!mr>   check a request, then merge it",
+    "/force-merge <#pr|!mr>   /merge, straight to the risks",
     "/inspect <slot>   read a worker's log",
     "/wake <dwarf>   call a dwarf back",
     "/dismiss <dwarf>   send one to Quarters",
@@ -43,9 +44,12 @@ pub enum SlashCommand {
     Plan(Option<String>),
     Build(Option<String>),
     Hotfix(String),
-    ForceMerge {
+    /// `/merge`, or `/force-merge` (`force`), which goes straight to the risk
+    /// step when the request is not ready.
+    Merge {
         provider: Option<VcsProvider>,
         number: u64,
+        force: bool,
     },
     Inspect(u32),
     Wake(String),
@@ -92,16 +96,20 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
         "/plan" => Ok(SlashCommand::Plan(optional())),
         "/build" => Ok(SlashCommand::Build(optional())),
         "/hotfix" => required("/hotfix <what is broken>").map(SlashCommand::Hotfix),
-        "/force-merge" => request_number(rest)
-            .map(|(provider, number)| SlashCommand::ForceMerge { provider, number })
-            .ok_or_else(|| "Usage: /force-merge <#pr|!mr>".to_string()),
+        "/merge" | "/force-merge" => request_number(rest)
+            .map(|(provider, number)| SlashCommand::Merge {
+                provider,
+                number,
+                force: name == "/force-merge",
+            })
+            .ok_or_else(|| format!("Usage: {name} <#pr|!mr>")),
         "/inspect" => slot_number(rest)
             .map(SlashCommand::Inspect)
             .ok_or_else(|| "Usage: /inspect <slot number>".to_string()),
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
         _ => Err(format!(
-            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /force-merge, /inspect, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /inspect, /wake or /dismiss (not {name})."
         )),
     }
 }

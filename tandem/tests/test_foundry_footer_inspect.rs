@@ -77,6 +77,7 @@ fn pull(number: u64, provider: VcsProvider, ci: &str, state: PrState) -> PullReq
         state,
         review_rounds: 0,
         open_review_issues: None,
+        waiting_ci_since: None,
     }
 }
 

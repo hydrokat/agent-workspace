@@ -20,6 +20,8 @@ use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
 use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
+use super::merge_dialog::{DialogOutcome, MergeDialog};
+use crate::foundry::orchestrator::merge::{NextStep, Readiness, request_label};
 use crate::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
@@ -218,6 +220,9 @@ pub struct FoundryApp {
     paints: [u64; 5],
     chat: Chat,
     modal: Option<ForceMergeModal>,
+    merge_dialog: Option<MergeDialog>,
+    /// Requests whose `/merge` check is running: a second one is ignored.
+    merge_checking: std::collections::BTreeSet<String>,
     actions: Vec<Action>,
     fortress: Fortress,
     budget: BudgetConfig,
@@ -241,6 +246,8 @@ impl FoundryApp {
             paints: [0; 5],
             chat: Chat::default(),
             modal: None,
+            merge_dialog: None,
+            merge_checking: Default::default(),
             actions: Vec::new(),
             fortress: Fortress::new(reduced_motion),
             budget: BudgetConfig::default(),
@@ -346,6 +353,17 @@ impl FoundryApp {
         self.modal.as_ref()
     }
 
+    pub fn merge_dialog(&self) -> Option<&MergeDialog> {
+        self.merge_dialog.as_ref()
+    }
+
+    fn label_of(&self, pr_id: &str) -> String {
+        self.snapshot.prs.get(pr_id).map_or_else(
+            || pr_id.to_string(),
+            |pr| request_label(pr.provider, pr.pr_number),
+        )
+    }
+
     /// The commands and answers given since this was last asked.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
@@ -367,6 +385,35 @@ impl FoundryApp {
             Reply::ConfirmForceMerge { pr_id, evidence } => {
                 self.modal = Some(ForceMergeModal::new(pr_id, evidence));
                 self.touch(&[Region::Chat]);
+            }
+            Reply::MergeChecked {
+                pr_id,
+                readiness,
+                force,
+                note,
+            } => {
+                self.merge_checking.remove(&pr_id);
+                if let Some(note) = note {
+                    self.say(LineKind::Alert, &note);
+                }
+                match readiness {
+                    Readiness::NotReady { evidence, .. } if force => {
+                        self.modal = Some(ForceMergeModal::new(pr_id, evidence));
+                    }
+                    readiness => {
+                        let label = self.label_of(&pr_id);
+                        self.merge_dialog = Some(MergeDialog::new(pr_id, label, readiness));
+                    }
+                }
+                self.touch(&[Region::Chat]);
+            }
+            Reply::MergeCheckFailed { pr_id, error } => {
+                self.merge_checking.remove(&pr_id);
+                let label = self.label_of(&pr_id);
+                self.say(
+                    LineKind::Alert,
+                    &format!("Could not check {label}: {error}. Nothing was merged."),
+                );
             }
             Reply::Log { slot, lines } => {
                 if let Some(overlay) = &mut self.inspect
@@ -390,6 +437,23 @@ impl FoundryApp {
             self.say(
                 LineKind::Alert,
                 "The request has a new commit or is closed, so the force merge dialog was closed.",
+            );
+        }
+        let stale = self.merge_dialog.as_ref().is_some_and(|dialog| {
+            dialog.pr_id() == pr.id
+                && match dialog.readiness() {
+                    Readiness::Ready { evidence } | Readiness::NotReady { evidence, .. } => {
+                        evidence.head_sha != pr.head_sha || pr.state != PrState::Open
+                    }
+                    Readiness::Blocked { .. } => false,
+                }
+        });
+        if stale {
+            self.merge_dialog = None;
+            self.say(
+                LineKind::Alert,
+                "The request has a new commit or is closed, so the merge dialog was closed. \
+                 Use /merge to check it again.",
             );
         }
     }
@@ -510,6 +574,10 @@ impl FoundryApp {
             self.modal_key(key);
             return;
         }
+        if self.merge_dialog.is_some() {
+            self.merge_dialog_key(key);
+            return;
+        }
         if let Some(overlay) = &mut self.inspect {
             if key.code == KeyCode::Esc {
                 self.inspect = None;
@@ -609,6 +677,41 @@ impl FoundryApp {
         true
     }
 
+    fn merge_dialog_key(&mut self, key: &KeyEvent) {
+        let Some(dialog) = &mut self.merge_dialog else {
+            return;
+        };
+        let outcome = dialog.handle_key(key);
+        let pr_id = dialog.pr_id().to_string();
+        let evidence = match dialog.readiness() {
+            Readiness::Ready { evidence } | Readiness::NotReady { evidence, .. } => {
+                Some(evidence.clone())
+            }
+            Readiness::Blocked { .. } => None,
+        };
+        match outcome {
+            DialogOutcome::Pending => {}
+            DialogOutcome::Cancel => self.merge_dialog = None,
+            DialogOutcome::Merge(evidence) => {
+                self.merge_dialog = None;
+                self.say(LineKind::User, "Merge");
+                self.actions.push(Action::Merge { pr_id, evidence });
+            }
+            DialogOutcome::Step(NextStep::MergeAnyway) => {
+                self.merge_dialog = None;
+                if let Some(evidence) = evidence {
+                    self.modal = Some(ForceMergeModal::new(pr_id, evidence));
+                }
+            }
+            DialogOutcome::Step(step) => {
+                self.merge_dialog = None;
+                self.say(LineKind::User, step.label());
+                self.actions.push(Action::MergeStep { pr_id, step });
+            }
+        }
+        self.touch(&[Region::Chat]);
+    }
+
     fn modal_key(&mut self, key: &KeyEvent) {
         let Some(modal) = &mut self.modal else {
             return;
@@ -681,15 +784,19 @@ impl FoundryApp {
             SlashCommand::Hotfix(description) => Action::Hotfix(description),
             SlashCommand::Wake(dwarf) => Action::Wake(dwarf),
             SlashCommand::Dismiss(dwarf) => Action::Dismiss(dwarf),
-            SlashCommand::ForceMerge { provider, number } => {
-                return self.ask_force_merge(provider, number);
+            SlashCommand::Merge {
+                provider,
+                number,
+                force,
+            } => {
+                return self.ask_merge(provider, number, force);
             }
             SlashCommand::Inspect(slot) => return self.open_log(slot),
         };
         self.actions.push(action);
     }
 
-    fn ask_force_merge(&mut self, provider: Option<VcsProvider>, number: u64) {
+    fn ask_merge(&mut self, provider: Option<VcsProvider>, number: u64, force: bool) {
         let found: Vec<String> = self
             .snapshot
             .prs
@@ -702,9 +809,16 @@ impl FoundryApp {
             .map(|pr| pr.id.clone())
             .collect();
         match found.as_slice() {
-            [pr_id] => self.actions.push(Action::PrepareForceMerge {
-                pr_id: pr_id.clone(),
-            }),
+            [pr_id] if self.merge_checking.contains(pr_id) => {}
+            [pr_id] => {
+                self.merge_checking.insert(pr_id.clone());
+                let label = self.label_of(pr_id);
+                self.say(LineKind::System, &format!("Checking {label}..."));
+                self.actions.push(Action::CheckMerge {
+                    pr_id: pr_id.clone(),
+                    force,
+                });
+            }
             [] => self.say(
                 LineKind::Alert,
                 &format!("No open request {number} is tracked."),
@@ -719,7 +833,7 @@ impl FoundryApp {
     }
 
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) {
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.merge_dialog.is_some() {
             return;
         }
         if let Some(overlay) = &mut self.inspect {
@@ -870,6 +984,9 @@ impl FoundryApp {
         }
         if let Some(overlay) = &mut self.inspect {
             overlay.render(area, buf);
+        }
+        if let Some(dialog) = &mut self.merge_dialog {
+            dialog.render(area, buf);
         }
         if let Some(modal) = &mut self.modal {
             modal.render(area, buf);

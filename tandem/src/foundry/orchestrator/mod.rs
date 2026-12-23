@@ -9,6 +9,7 @@ pub mod delivery;
 pub mod intake;
 pub mod integrator;
 pub mod kb_resolver;
+pub mod merge;
 pub mod plan_diff;
 pub mod plan_review;
 pub mod planner;

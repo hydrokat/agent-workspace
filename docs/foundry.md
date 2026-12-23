@@ -48,7 +48,8 @@ Narrower, they are two tabs: press `1` or `2`, or click the tab.
 | `/plan [spec]` | marks a spec you wrote yourself ready for planning; on the plan under review, records it as reviewed again |
 | `/build [sprint]` | approves the plan under review, in its sprint; offers to make one when there is none |
 | `/hotfix <what>` | interrupts the work for a fix |
-| `/force-merge <#pr\|!mr>` | merges past the gates, after you read the risks and type `MERGE` |
+| `/merge <#pr\|!mr>` | checks a request live, then merges it, or says why not and offers what to do |
+| `/force-merge <#pr\|!mr>` | `/merge`, going straight to the risks when the request is not ready |
 | `/inspect <slot>` | shows the end of a worker's log |
 | `/wake <dwarf>` | calls a dwarf back from Quarters |
 | `/dismiss <dwarf>` | sends a dwarf to Quarters |
@@ -246,10 +247,40 @@ is reported as it is, never retried with an admin override. Set `forge` in
 `.factory/config.toml` to `github` or `gitlab` when `origin` does not say which
 one it is.
 
-A request is merged automatically only when its review is finished with no open
-issue, CI is green on the head commit, and staging has passed or is not
-configured. `/force-merge` is the only way past those gates, it is yours alone,
-and it is recorded in the audit log.
+### Merging with `/merge`
+
+Nothing is merged automatically. A request is merged only when you type
+`/merge #42` (or `!42` for GitLab). Only requests the Foundry opened are
+accepted. The request is checked against the forge then and there, never from
+what the dashboard last saw:
+
+- **Ready**: the review passed for its current commit, every CI check on that
+  commit passed, and the forge reports no conflict, no draft and no rule holding
+  it back. Staging counts only once it has failed, because a sprint's staging
+  runs after its requests are merged. The dialog shows this evidence, and Enter
+  merges it, tied to the commit that was checked. If the request gets a new
+  commit in the meantime, nothing is merged and it is checked again.
+- **Not ready**: the dialog lists every reason and asks how you want to proceed.
+  It offers only the steps that fit the reasons:
+  1. *Wait for CI, then ask me again*: a card says when CI finishes ("ready to
+     merge" or "CI failed"). Nothing is merged by itself. The wait survives a
+     restart and ends after 6 hours.
+  2. *Fix it*: the failed CI log or the review's findings go to the task's coder,
+     and the task comes back through checks, review and CI. Past the CI-fix cap,
+     one extra cycle is allowed and recorded.
+  3. *Run the review again*, when the review is missing or of an older commit.
+  4. *Re-run the failed CI jobs*.
+  5. *Merge anyway: I accept these risks*: lists every gate you skip and needs
+     `MERGE` typed.
+- **Blocked**: a conflict, a draft, branch protection (such as a required
+  approval), or a request that is closed or already merged. Nothing offered
+  merges it. You can wait for the approval, or have a coder rebase the branch to
+  fix a conflict. The dialog shows the request's link.
+
+`/force-merge` runs the same check and goes straight to the risks when the
+request is not ready. Every merge is yours alone, from the dashboard's own
+keyboard, and it is recorded in the audit log, with the commit, the verdict and
+any gates you skipped.
 
 ## Ideas
 

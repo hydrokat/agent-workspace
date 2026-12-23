@@ -55,6 +55,7 @@ async fn fixture() -> Fixture {
         state: PrState::Open,
         review_rounds: 1,
         open_review_issues: Some(0),
+        waiting_ci_since: None,
     })
     .await
     .unwrap();

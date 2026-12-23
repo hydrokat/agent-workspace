@@ -562,6 +562,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
                 state: PrState::Open,
                 review_rounds: 0,
                 open_review_issues: None,
+                waiting_ci_since: None,
             })
             .await
             .map_err(storage)?;

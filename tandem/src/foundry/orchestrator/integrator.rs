@@ -202,7 +202,7 @@ fn ci_status(label: &str) -> CiStatus {
     }
 }
 
-fn staging_gate(label: &str) -> StagingGate {
+pub(crate) fn staging_gate(label: &str) -> StagingGate {
     match label.to_ascii_uppercase().as_str() {
         "PASSED" | "OK" => StagingGate::Passed,
         "NOT_CONFIGURED" => StagingGate::NotConfigured,
