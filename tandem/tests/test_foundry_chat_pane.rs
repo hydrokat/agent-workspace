@@ -12,6 +12,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::json;
+use tandem::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::live::FoundryEvent;
 use tandem::foundry::store::models::*;
@@ -404,6 +405,36 @@ fn routine_progress_is_not_narrated_in_the_chat() {
         VcsProvider::Github,
     )));
     assert_eq!(app.chat_lines().len(), before);
+}
+
+#[test]
+fn a_status_note_to_the_chat_is_shown_without_control_characters() {
+    let mut app = app();
+    let note = |to_slot: u32, text: &str| {
+        FoundryEvent::AgentMessageReceived(AgentMessageRecord {
+            id: format!("m-{to_slot}"),
+            from_slot: None,
+            to_slot,
+            sprint: Some("s-001".into()),
+            task: None,
+            kind: MessageKind::StatusNote,
+            payload: json!({ "text": text, "source": "verify" }),
+            status: MessageStatus::Unread,
+            created_at: 1.0,
+        })
+    };
+    app.apply(note(
+        ORCHESTRATOR_SLOT,
+        "Staging is healthy: s-001 goes to cleanup.\u{1b}[2J",
+    ));
+    app.apply(note(ORCHESTRATOR_SLOT + 1, "a note for a worker"));
+    let shown = screen(&mut app, 200, 48);
+    assert!(
+        shown.contains("Staging is healthy: s-001 goes to cleanup."),
+        "{shown}"
+    );
+    assert!(!shown.contains('\x1b'), "{shown}");
+    assert!(!shown.contains("a note for a worker"), "{shown}");
 }
 
 #[test]

@@ -831,6 +831,48 @@ impl<D: FoundryDb> MarkdownSync<D> {
         Ok(())
     }
 
+    /// Moves a task's record to the code its file was renumbered to, as
+    /// `specs.py new-task` does to the delivery task, so the record keeps its
+    /// status, worktree, branch, pull requests and questions, and the code it left
+    /// is imported as a new task.
+    pub async fn renumber_task(&self, spec: &str, from: &str, to: &str) -> Result<(), SyncError> {
+        let _serial = self.serial.lock().await;
+        let _writes = self.repo.write_guard().await;
+        let (old_id, new_id) = (format!("{spec}/{from}"), format!("{spec}/{to}"));
+        if self.repo.get::<TaskRecord>(&new_id).await?.is_some() {
+            return Err(SyncError::Stale(new_id));
+        }
+        let Some(mut record) = self.repo.get::<TaskRecord>(&old_id).await? else {
+            return Ok(());
+        };
+        record.id = new_id.clone();
+        record.code = to.to_string();
+        record.file_path = record
+            .file_path
+            .as_deref()
+            .and_then(|path| path.strip_suffix(&format!("{from}.md")))
+            .map(|dir| format!("{dir}{to}.md"));
+        self.repo.put(record).await?;
+        self.repo.delete::<TaskRecord>(&old_id).await?;
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await?;
+        for mut pull in pulls
+            .into_iter()
+            .filter(|p| p.task.as_deref() == Some(&old_id))
+        {
+            pull.task = Some(new_id.clone());
+            self.repo.put(pull).await?;
+        }
+        let questions: Vec<QuestionRecord> = self.repo.list().await?;
+        for mut question in questions
+            .into_iter()
+            .filter(|q| q.task.as_deref() == Some(&old_id))
+        {
+            question.task = Some(new_id.clone());
+            self.repo.put(question).await?;
+        }
+        Ok(())
+    }
+
     /// Reads every spec and sprint, and updates the records of those that are valid.
     pub async fn sync_all(&self) -> Result<SyncReport, SyncError> {
         let _serial = self.serial.lock().await;

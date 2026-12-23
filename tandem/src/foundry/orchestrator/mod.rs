@@ -18,6 +18,7 @@ pub mod staging;
 pub mod state_machine;
 pub mod supervisor;
 pub mod vcs_poller;
+pub mod verify;
 
 use std::sync::Arc;
 

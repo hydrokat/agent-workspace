@@ -20,6 +20,7 @@ use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
 use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
+use crate::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
 use crate::foundry::store::models::*;
@@ -155,6 +156,22 @@ fn kb_hit(message: &AgentMessageRecord) -> Option<String> {
         part("answer")
     ))
 }
+
+/// The line for a status note the Foundry sent the chat, such as the staging gate's.
+fn status_note(message: &AgentMessageRecord) -> Option<String> {
+    if message.kind != MessageKind::StatusNote || message.to_slot != ORCHESTRATOR_SLOT {
+        return None;
+    }
+    let text = message.payload.get("text")?.as_str()?;
+    Some(
+        text.chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_NOTE_CHARS)
+            .collect(),
+    )
+}
+
+const MAX_NOTE_CHARS: usize = 500;
 
 struct Painted {
     buffer: Buffer,
@@ -433,10 +450,14 @@ impl FoundryApp {
             }
             FoundryEvent::AgentMessageReceived(message) => {
                 let found = kb_hit(&message);
+                let note = status_note(&message);
                 snapshot.push_message(message);
                 self.touch(&[Canvas]);
                 if let Some(line) = found {
                     self.say(LineKind::Kb, &line);
+                }
+                if let Some(line) = note {
+                    self.say(LineKind::System, &line);
                 }
             }
             FoundryEvent::AgentSlotUpdated(slot) => {

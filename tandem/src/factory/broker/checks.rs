@@ -450,6 +450,47 @@ fn run_workspace_script(workspace: &Path, script: &str, args: &[&str]) -> Result
     }
 }
 
+/// What `specs.py new-task` made: the task's code and file, relative to the
+/// workspace, and the delivery task's new code when it was moved down to stay last.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NewSpecTask {
+    pub task: String,
+    pub file: String,
+    #[serde(default)]
+    pub delivery: Option<String>,
+}
+
+/// Runs `specs.py new-task <phase> --title <title> --type "Bug Fix"` in
+/// `workspace`. The phase must match the phase pattern and the title must be one
+/// short line before either reaches the argv.
+pub fn new_task_via_specs_py(
+    workspace: &Path,
+    phase: &str,
+    title: &str,
+) -> Result<NewSpecTask, String> {
+    if !numbered_id(phase, "p-") {
+        return Err(format!("{phase:?} is not a phase id"));
+    }
+    if title.trim().is_empty()
+        || title.starts_with('-')
+        || title.chars().count() > 200
+        || title.chars().any(char::is_control)
+    {
+        return Err("the task title must be one line of at most 200 characters".into());
+    }
+    let stdout = run_workspace_script(
+        workspace,
+        ".agents/skills/spec-planner/scripts/specs.py",
+        &["new-task", phase, "--title", title, "--type", "Bug Fix"],
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout)
+        .map_err(|_| "specs.py did not answer in JSON".to_string())?;
+    if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(format!("specs.py: {error}"));
+    }
+    serde_json::from_value(value).map_err(|_| "specs.py did not name the new task".to_string())
+}
+
 /// Runs `specs.py lint <phase>` in `workspace`. The problems it reports, or why it
 /// could not run: a plan that was not linted is never treated as passing.
 pub fn lint_via_specs_py(workspace: &Path, phase: &str) -> Result<(), Vec<String>> {

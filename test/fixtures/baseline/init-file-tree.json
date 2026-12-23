@@ -126,6 +126,7 @@
   ".agent-workspace/tandem/src/foundry/orchestrator/state_machine.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/supervisor.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/vcs_poller.rs",
+  ".agent-workspace/tandem/src/foundry/orchestrator/verify.rs",
   ".agent-workspace/tandem/src/foundry/runner/env.rs",
   ".agent-workspace/tandem/src/foundry/runner/events.rs",
   ".agent-workspace/tandem/src/foundry/runner/ledger.rs",

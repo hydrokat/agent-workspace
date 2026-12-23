@@ -35,12 +35,14 @@ use crate::foundry::config::{ConfigError, FactoryConfig, Seed};
 use crate::foundry::forge::{self, gh::GhCli, glab::GlabCli};
 use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::SystemGit;
+use crate::foundry::orchestrator::Orchestrator;
 use crate::foundry::orchestrator::delivery::{
     ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
 };
 use crate::foundry::orchestrator::kb_resolver::KbResolver;
 use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
+use crate::foundry::orchestrator::verify::{DeployWatch, VerifyGate};
 use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::session::WorkerRunner;
 use crate::foundry::store::bootstrap::{ensure_factory_layout, factory_root};
@@ -53,6 +55,8 @@ use crate::foundry::store::{FoundryDb, FoundryDbError, SurrealKvDb, Table};
 use crate::prs::{Runners, glab};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the staging gate looks at the sprint.
+const VERIFY_TICK: Duration = Duration::from_secs(5);
 const SUPERVISOR_TICK: Duration = Duration::from_secs(2);
 /// Finished runs waiting for the delivery loop; the supervisor waits when it is full.
 const SUPERVISOR_BUFFER: usize = 16;
@@ -294,6 +298,7 @@ impl Runtime {
             .base_branch
             .clone()
             .or_else(|| git.current_branch().ok());
+        let gate = self.verify_gate(&code, base.clone());
         let (delivery, warning) = match (&base, forge::select(&self.config, &code)) {
             (Some(base), Ok(remote)) => (
                 Some(self.delivery(workers.clone(), git.clone(), base.clone(), code, remote)),
@@ -324,7 +329,27 @@ impl Runtime {
         let (nudge, nudges) = mpsc::channel(1);
         let mut changes = self.bridge.subscribe();
         let repo = self.repo.clone();
+        let mut verify_stop = stopped.clone();
         let handle = tokio::spawn(async move {
+            let verifying = tokio::spawn(async move {
+                let mut reported: Option<String> = None;
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(VERIFY_TICK) => {}
+                        _ = verify_stop.changed() => break,
+                    }
+                    match gate.tick().await {
+                        Ok(_) => reported = None,
+                        Err(error) => {
+                            let text = error.to_string();
+                            if reported.as_deref() != Some(text.as_str()) {
+                                let _ = gate.report(&error).await;
+                                reported = Some(text);
+                            }
+                        }
+                    }
+                }
+            });
             let forward = tokio::spawn(async move {
                 while changes.recv().await.is_some() {
                     let _ = nudge.try_send(());
@@ -352,10 +377,34 @@ impl Runtime {
             });
             let _ = supervisor.run(nudges, stopped).await;
             forward.abort();
+            let _ = verifying.await;
             let _ = record.await;
         });
         self.supervisor = Some((stop, handle));
         warning
+    }
+
+    /// The staging gate, watching the deploy workflow on `base` when the forge is known.
+    fn verify_gate(&self, code: &Path, base: Option<String>) -> VerifyGate<SurrealKvDb> {
+        let orchestrator = Arc::new(Orchestrator::new(self.repo.clone(), self.sync.clone()));
+        let gate = VerifyGate::new(
+            self.repo.clone(),
+            orchestrator,
+            self.sync.clone(),
+            self.workspace.clone(),
+            code.to_path_buf(),
+            self.config.staging.clone(),
+        );
+        let (Some(base), Ok(remote)) = (base, forge::select(&self.config, code)) else {
+            return gate;
+        };
+        let deploys: Arc<dyn DeployWatch> = match remote.provider {
+            crate::prs::VcsProvider::GitHub => Arc::new(GhCli::system(code.to_path_buf(), remote)),
+            crate::prs::VcsProvider::GitLab => {
+                Arc::new(GlabCli::system(code.to_path_buf(), remote))
+            }
+        };
+        gate.with_deploys(deploys, base)
     }
 
     fn kb(&self) -> Arc<KbResolver<SurrealKvDb>> {

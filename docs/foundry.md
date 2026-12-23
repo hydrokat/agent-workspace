@@ -160,6 +160,34 @@ Without the file, CI is the only check. A file that is unconfirmed, a link,
 over 64 KiB, has an unknown key, or runs a shell stops the task with a
 question, since no coder can fix it.
 
+### Verifying staging
+
+When every task of the sprint is merged, the Foundry moves to `VERIFYING` and
+checks staging before the sprint is cleaned up. Each check is a `deploy_run`
+record.
+
+1. With `deploy_workflow` set in `[staging]`, it waits for that workflow's next
+   run on the base branch, for 30 minutes at most. A run an earlier check
+   already judged does not count.
+2. It probes the deployment. With `health_url`, it runs a fixed `curl` against
+   it: http or https only, no redirects, failing on an HTTP error and stopped
+   after `timeout_secs`. With `probe_argv`, it runs that command instead, but
+   only after you allow it. The first time, a question asks you to, and the
+   command never runs until you answer `Run it`.
+3. A healthy deploy records the sprint's staging URL, marks its pull requests'
+   staging as passed and moves the Foundry to `CLEANUP`.
+4. A failed deploy or probe, or one that times out, adds a
+   `T-DEPLOY-FIX-N` task to the sprint's phase with `specs.py new-task`. The
+   failure's log goes in its description, redacted and quoted as data. The
+   sprint goes back to work, and once the fix is merged, staging is checked
+   again.
+5. After three deploy fixes, the next failure becomes a question for you instead
+   of a fourth fix. Answer `Let the Foundry try again` to check once more, or
+   `Leave it to me`.
+
+Without a `[staging]` table the check is skipped: the chat says so, and the
+sprint goes to cleanup with its staging marked not configured.
+
 ## Pull and merge requests
 
 GitHub is read through `gh` and GitLab through `glab`, whichever the `origin`

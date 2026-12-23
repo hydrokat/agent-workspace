@@ -60,6 +60,10 @@ pub enum TransitionCommand {
     ReadyForImplementation {
         sprint: String,
     },
+    /// Every task of the sprint is merged: staging is verified next.
+    SprintMerged,
+    /// Staging failed and a deploy-fix task was queued: the sprint runs again.
+    StagingFailed,
     SprintDelivered {
         prs_merged: bool,
         staging_ok: bool,
@@ -80,6 +84,8 @@ impl TransitionCommand {
             Self::PivotOrReject => "PivotOrReject",
             Self::RevisePlan => "RevisePlan",
             Self::ReadyForImplementation { .. } => "ReadyForImplementation",
+            Self::SprintMerged => "SprintMerged",
+            Self::StagingFailed => "StagingFailed",
             Self::SprintDelivered { .. } => "SprintDelivered",
             Self::CleanupFinished { .. } => "CleanupFinished",
             Self::TriggerHotfix => "TriggerHotfix",
@@ -103,7 +109,11 @@ impl TransitionCommand {
     fn reported_facts(&self) -> bool {
         matches!(
             self,
-            Self::SprintDelivered { .. } | Self::CleanupFinished { .. } | Self::HotfixCompleted
+            Self::SprintMerged
+                | Self::StagingFailed
+                | Self::SprintDelivered { .. }
+                | Self::CleanupFinished { .. }
+                | Self::HotfixCompleted
         )
     }
 
@@ -164,8 +174,10 @@ pub fn transition(
         (PlanReview | Planning, C::PivotOrReject) => Ok(Idle),
         (PlanReview | Planning, C::RevisePlan) => Ok(Planning),
         (PlanReview, C::ReadyForImplementation { .. }) => Ok(ExecutingSprint),
+        (ExecutingSprint, C::SprintMerged) => Ok(Verifying),
+        (Verifying, C::StagingFailed) => Ok(ExecutingSprint),
         (
-            ExecutingSprint,
+            ExecutingSprint | Verifying,
             C::SprintDelivered {
                 prs_merged,
                 staging_ok,

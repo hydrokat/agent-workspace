@@ -39,12 +39,13 @@ fn cleaned() -> C {
     C::CleanupFinished { tree_clean: true }
 }
 
-const ALL_PHASES: [FoundryPhase; 7] = [
+const ALL_PHASES: [FoundryPhase; 8] = [
     Idle,
     IdeaIntake,
     Planning,
     PlanReview,
     ExecutingSprint,
+    Verifying,
     Cleanup,
     HotfixPreempt,
 ];
@@ -57,6 +58,8 @@ fn all_commands() -> Vec<C> {
         C::PivotOrReject,
         C::RevisePlan,
         ready_for_implementation(),
+        C::SprintMerged,
+        C::StagingFailed,
         delivered(),
         cleaned(),
         C::TriggerHotfix,
@@ -91,6 +94,26 @@ fn the_lifecycle_runs_from_intake_to_cleanup_and_back() {
 }
 
 #[test]
+fn a_merged_sprint_is_verified_and_a_staging_failure_sends_it_back_to_work() {
+    let facts = Facts::default();
+    let steps = [
+        (C::SprintMerged, Verifying),
+        (C::StagingFailed, ExecutingSprint),
+        (C::SprintMerged, Verifying),
+        (delivered(), Cleanup),
+    ];
+    let mut phase = ExecutingSprint;
+    for (command, expected) in steps {
+        phase = transition(phase, &command, ActorKind::System, &facts).unwrap();
+        assert_eq!(phase, expected, "after {command:?}");
+    }
+    assert!(matches!(
+        transition(Verifying, &C::SprintMerged, ActorKind::System, &facts),
+        Err(OrchestratorError::IllegalTransition { .. })
+    ));
+}
+
+#[test]
 fn pivot_or_reject_returns_a_plan_in_review_to_intake() {
     let facts = Facts::default();
     assert_eq!(user(PlanReview, &C::PivotOrReject, &facts), Ok(Idle));
@@ -107,7 +130,9 @@ fn every_phase_and_command_pair_matches_the_lifecycle_diagram() {
             (PlanReview | Planning, C::PivotOrReject) => Some(Idle),
             (PlanReview | Planning, C::RevisePlan) => Some(Planning),
             (PlanReview, C::ReadyForImplementation { .. }) => Some(ExecutingSprint),
-            (ExecutingSprint, C::SprintDelivered { .. }) => Some(Cleanup),
+            (ExecutingSprint, C::SprintMerged) => Some(Verifying),
+            (Verifying, C::StagingFailed) => Some(ExecutingSprint),
+            (ExecutingSprint | Verifying, C::SprintDelivered { .. }) => Some(Cleanup),
             (Cleanup, C::CleanupFinished { .. }) => Some(Idle),
             (_, C::TriggerHotfix) => Some(HotfixPreempt),
             (HotfixPreempt, C::HotfixCompleted) => Some(Idle),
@@ -175,6 +200,9 @@ fn agent_cannot_trigger_build_or_hotfix() {
 fn only_the_system_or_the_user_may_report_delivery_cleanup_and_hotfix_completion() {
     let facts = Facts::default();
     for (phase, command) in [
+        (ExecutingSprint, C::SprintMerged),
+        (Verifying, C::StagingFailed),
+        (Verifying, delivered()),
         (ExecutingSprint, delivered()),
         (Cleanup, cleaned()),
         (HotfixPreempt, C::HotfixCompleted),

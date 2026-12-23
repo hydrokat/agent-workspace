@@ -143,7 +143,7 @@ pub struct StagingOutcome {
 }
 
 /// `version: 1.2.3` or `version=1.2.3` on a line of its own.
-fn parse_version(stdout: &str) -> Option<String> {
+pub(crate) fn parse_version(stdout: &str) -> Option<String> {
     stdout.lines().rev().find_map(|line| {
         let line = line.trim();
         let (key, value) = line.split_once([':', '='])?;
