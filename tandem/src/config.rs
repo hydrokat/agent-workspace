@@ -5,6 +5,29 @@ pub const DEFAULT_UPDATE_SPEC: &str = "hydrokat/agent-workspace";
 pub const DEFAULT_UPDATE_INTERVAL: u64 = 14400;
 pub const MIN_UPDATE_INTERVAL: u64 = 600;
 
+/// What the tandem session of a workspace is for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchMode {
+    #[default]
+    Tandem,
+    Factory,
+    Foundry,
+}
+
+impl LaunchMode {
+    pub fn is_factory(self) -> bool {
+        self == Self::Factory
+    }
+}
+
+/// The boolean Factory flag from before there were three modes.
+impl From<bool> for LaunchMode {
+    fn from(factory: bool) -> Self {
+        if factory { Self::Factory } else { Self::Tandem }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub coord_dir: Option<PathBuf>,
@@ -17,7 +40,7 @@ pub struct Config {
     pub claude_dir: PathBuf,
     pub update_interval: u64,
     pub update_check: bool,
-    pub factory: bool,
+    pub mode: LaunchMode,
 }
 
 pub trait EnvSource {
@@ -174,7 +197,14 @@ impl Config {
 
         let color = env.get("NO_COLOR").unwrap_or_default().is_empty();
         let tmux_pane = env.get("TMUX_PANE").unwrap_or_default();
-        let factory = env.get("TANDEM_FACTORY").as_deref() == Some("1");
+        let flag = |name: &str| env.get(name).as_deref() == Some("1");
+        let mode = if flag("TANDEM_FACTORY") {
+            LaunchMode::Factory
+        } else if flag("TANDEM_FOUNDRY") {
+            LaunchMode::Foundry
+        } else {
+            LaunchMode::Tandem
+        };
 
         Ok(Config {
             coord_dir,
@@ -187,7 +217,7 @@ impl Config {
             claude_dir,
             update_interval,
             update_check,
-            factory,
+            mode,
         })
     }
 }

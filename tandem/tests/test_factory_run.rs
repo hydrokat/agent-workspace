@@ -464,7 +464,7 @@ fn cli_run_create_show_list_and_withdraw_work_and_gate_factory_mode() {
 
     enable_factory_mode(&ws);
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: ws.join("state"),
         ..Default::default()
     };

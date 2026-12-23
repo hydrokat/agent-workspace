@@ -1378,6 +1378,24 @@ describe('run.sh --factory', () => {
   });
 });
 
+describe('run.sh --foundry', () => {
+  it('forwards --foundry to tandem exactly once and documents it', async () => {
+    const env = setup();
+    for (const args of [['--foundry', '--yes'], ['--foundry', '--yes', '--', '--foundry']]) {
+      const r = await run(env, args);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.stdout, /TANDEM-BINARY-RAN args=--foundry\n/);
+    }
+    assert.match((await run(env, ['--help'])).out, /--foundry\s+Open tandem with the Foundry dashboard/);
+  });
+
+  it('passes both mode flags on for tandem to refuse', async () => {
+    const env = setup();
+    const r = await run(env, ['--factory', '--foundry', '--yes']);
+    assert.match(r.stdout, /TANDEM-BINARY-RAN args=--foundry --factory\n/);
+  });
+});
+
 describe('run.sh always launches the latest local tandem (source fingerprint)', () => {
   const writeSources = (env, body = 'fn main() {}\n') => {
     mkdirSync(join(env.pkg, 'tandem/src/sub'), { recursive: true });

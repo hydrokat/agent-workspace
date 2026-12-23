@@ -40,6 +40,7 @@ SLUG=""
 MODE=""
 FRESH=0
 FACTORY=0
+FOUNDRY=0
 WEB_MODE=0
 WEB_BIND=""
 WEB_PORT=""
@@ -71,6 +72,7 @@ Options:
   --no             Answer no to every prompt.
   --fresh          Clear coordination directory and start tandem fresh.
   --factory        Start tandem in Factory Mode (deprecated: the Foundry replaces it, ./run.sh foundry).
+  --foundry        Open tandem with the Foundry dashboard in the main window.
   --answers y,n,.. Answer prompts in order from a list (automation); missing answers mean no.
   --no-update      Skip the launch-time workspace self-update check.
   -h, --help       Show this help.
@@ -113,6 +115,7 @@ parse_args() {
       --no) MODE="no" ;;
       --fresh) FRESH=1 ;;
       --factory) FACTORY=1 ;;
+      --foundry) FOUNDRY=1 ;;
       --no-update) NO_UPDATE=1 ;;
       --fetch-runtime) FETCH_RUNTIME=1 ;;
       --answers)
@@ -1123,6 +1126,17 @@ add_factory_passthru() {
   fi
 }
 
+add_foundry_passthru() {
+  [ "$FOUNDRY" -eq 1 ] || return 0
+  local has_foundry=0 a
+  for a in ${PASSTHRU[@]+"${PASSTHRU[@]}"}; do
+    [ "$a" = "--foundry" ] && has_foundry=1
+  done
+  if [ "$has_foundry" -eq 0 ]; then
+    PASSTHRU=("--foundry" ${PASSTHRU[@]+"${PASSTHRU[@]}"})
+  fi
+}
+
 fresh_reset() {
   [ "$FRESH" -eq 1 ] || return 0
   local coord_dir
@@ -1333,6 +1347,7 @@ main() {
   remove_retired_runtime_state
   fresh_reset
   add_factory_passthru
+  add_foundry_passthru
   start_web_if_requested
   if [ "$RUNTIME" = "binary" ]; then
     export TANDEM_SELF="$TANDEM_STATE_DIR/bin/current/tandem/$(binary_exe_name "$SLUG")"

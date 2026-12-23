@@ -219,7 +219,7 @@ fn test_snapshot_json_factory_mode_includes_factory_block() {
         .unwrap();
 
     let config = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Config::default()
     };
     let payload = collect_snapshot_json(&ws, &config).expect("snapshot collection must succeed");

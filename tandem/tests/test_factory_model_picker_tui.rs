@@ -231,7 +231,7 @@ fn status_app_banner_opens_picker_clears_after_update_and_settings_shows_badges(
         coord,
         None,
         Some(Config {
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
             state_dir: ws.state_dir.clone(),
             ..Default::default()
         }),

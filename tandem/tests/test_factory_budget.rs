@@ -688,7 +688,7 @@ fn run_budget_command_is_user_only_validates_upper_bound_and_emits_budget_change
         panic!("expected factory");
     };
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Default::default()
     };
     let mut stdout = Vec::new();

@@ -4,7 +4,7 @@ use std::path::Path;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 use crate::adapters::AgentSpec;
-use crate::config::Config;
+use crate::config::{Config, LaunchMode};
 use crate::state::SavedState;
 use crate::tmux::client::TmuxClient;
 use crate::tmux::layout::SESSION;
@@ -44,6 +44,13 @@ pub struct Cli {
 
     #[arg(long, help = "start in Factory Mode (deprecated)")]
     pub factory: bool,
+
+    #[arg(
+        long,
+        help = "open a session whose main window runs the Foundry dashboard",
+        conflicts_with = "factory"
+    )]
+    pub foundry: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -371,7 +378,12 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
 
     match &cli.command {
         None => {
-            launch(&workspace, &config, cli.resume, cli.fresh, cli.factory)?;
+            let mode = if cli.foundry {
+                LaunchMode::Foundry
+            } else {
+                cli.factory.into()
+            };
+            launch(&workspace, &config, cli.resume, cli.fresh, mode)?;
         }
         Some(Command::Help) => {
             crate::commands::show_help();
@@ -396,6 +408,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
             std::process::exit(code);
         }
         Some(Command::AddAgent) => {
+            if crate::commands::is_foundry_session(&workspace) {
+                return Err(anyhow::anyhow!(crate::commands::NO_AGENTS_IN_FOUNDRY).into());
+            }
             let factory = crate::commands::is_factory_session(&workspace);
             let spec = crate::wizard::runner::run_add_agent_for_session(None, None, factory)?;
             if let Some(s) = spec {
@@ -554,10 +569,10 @@ fn tmux_command(cmd: &Command, workspace: &Path, config: &Config) -> Result<(), 
             crate::commands::quit_menu(&layout, workspace.to_str());
         }
         Command::SaveExit => {
-            crate::commands::save_exit_for(&layout, workspace, config.factory);
+            crate::commands::save_exit_for(&layout, workspace, config.mode.is_factory());
         }
         Command::DiscardExit => {
-            crate::commands::discard_exit_for(&layout, workspace, config.factory);
+            crate::commands::discard_exit_for(&layout, workspace, config.mode.is_factory());
         }
         Command::Reload => {
             crate::commands::reload_ui(&mut layout, workspace, config);
@@ -581,11 +596,18 @@ pub fn launch(
     config: &Config,
     mut resume: bool,
     fresh: bool,
-    factory_flag: bool,
+    flag: impl Into<LaunchMode>,
 ) -> Result<(), anyhow::Error> {
-    let factory = factory_flag || config.factory;
+    let mode = match flag.into() {
+        LaunchMode::Tandem => config.mode,
+        flagged => flagged,
+    };
+    let factory = mode.is_factory();
     let mut effective_config = config.clone();
-    effective_config.factory = factory;
+    effective_config.mode = mode;
+    if mode == LaunchMode::Foundry {
+        refuse_foundry_launch(workspace);
+    }
     if factory {
         use std::io::IsTerminal;
         let env_fn = |k: &str| std::env::var(k).ok();
@@ -600,18 +622,20 @@ pub fn launch(
 
     let inspect = crate::commands::inspect_layout(workspace, &effective_config);
     if inspect.exists() {
-        let running_factory =
-            crate::registry::factory_enabled(&effective_config.state_dir, workspace);
-        if crate::commands::mode_mismatch_prompt(factory, running_factory).is_some() {
-            match crate::commands::ask_mode_conflict(factory, running_factory) {
+        let running = crate::registry::launch_mode(&effective_config.state_dir, workspace);
+        if crate::commands::mode_mismatch_prompt(mode, running).is_some() {
+            if running == LaunchMode::Foundry {
+                refuse_foundry_launch(workspace);
+            }
+            match crate::commands::ask_mode_conflict(mode, running) {
                 Some(crate::commands::ModeConflictChoice::TerminateAndLaunch) => {
-                    let running_label = crate::commands::mode_label(running_factory);
-                    let target_label = crate::commands::mode_label(factory);
+                    let running_label = crate::commands::mode_label(running);
+                    let target_label = crate::commands::mode_label(mode);
                     match crate::commands::terminate_for_mode_switch(
                         &inspect,
                         workspace,
                         &effective_config.state_dir,
-                        running_factory,
+                        running,
                     ) {
                         Ok(0) => eprintln!(
                             "Ending the running {running_label} session and launching {target_label}…"
@@ -630,7 +654,7 @@ pub fn launch(
                 }
                 Some(crate::commands::ModeConflictChoice::AttachRunning) => {
                     let mut running_config = effective_config.clone();
-                    running_config.factory = running_factory;
+                    running_config.mode = running;
                     let running_layout = crate::commands::make_layout(workspace, &running_config);
                     if let Some(notice) = crate::notice::read_notice(workspace)
                         && !notice.seen
@@ -644,9 +668,7 @@ pub fn launch(
                     std::process::exit(2);
                 }
                 None => {
-                    if let Some(msg) =
-                        crate::commands::mode_mismatch_message(factory, running_factory)
-                    {
+                    if let Some(msg) = crate::commands::mode_mismatch_message(mode, running) {
                         eprintln!("{msg}");
                     }
                     std::process::exit(2);
@@ -674,6 +696,9 @@ pub fn launch(
         crate::commands::attach(workspace);
     }
     note_legacy_session();
+    if mode == LaunchMode::Foundry {
+        return crate::commands::start(&[], workspace, &effective_config, None);
+    }
     let mut saved = if fresh {
         if let Err(e) = crate::state::discard(&crate::state::state_path_for(workspace, factory)) {
             eprintln!("Could not discard the saved session: {e}");
@@ -725,6 +750,25 @@ pub fn launch(
     };
 
     crate::commands::start(&final_specs, workspace, &effective_config, saved.as_ref())
+}
+
+/// The Foundry session is opened by the user, at a terminal: an agent's terminal
+/// or a script exits 2 with the session left as it is.
+fn refuse_foundry_launch(workspace: &Path) {
+    use std::io::IsTerminal;
+    let env = |name: &str| std::env::var(name).ok();
+    let pane_role = |pane: &str| crate::factory::commands::lookup_tmux_pane_role(workspace, pane);
+    let caller = crate::factory::approval::Caller::tui(&env, &pane_role);
+    if crate::factory::approval::require_user(&caller).is_err() {
+        eprintln!(
+            "This is an agent's terminal, so nothing was changed. Run tandem --foundry from your own terminal."
+        );
+        std::process::exit(2);
+    }
+    if !std::io::stdin().is_terminal() {
+        eprintln!("tandem --foundry needs a terminal. Nothing was changed.");
+        std::process::exit(2);
+    }
 }
 
 pub fn select_launch_specs<F>(

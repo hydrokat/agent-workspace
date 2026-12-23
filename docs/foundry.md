@@ -21,7 +21,20 @@ sprites with plain characters.
 > The dashboard starts the planner for your ideas (see [Ideas](#ideas) and
 > [Plan review](#plan-review)) and, once `/build` approves a sprint, the workers
 > that deliver it (see [Starting tasks](#starting-tasks)).
-> `./run.sh --foundry` comes in a later release.
+> `./run.sh --foundry` (or `tandem --foundry`) opens a tandem session whose main
+> window is this dashboard.
+
+## Foundry sessions
+
+`./run.sh --foundry` opens the tandem tmux session with the sidebar and status
+windows, and this dashboard in the main window. It needs your own terminal: from
+an agent's terminal or a script it exits 2 and changes nothing. When another mode
+is running in the workspace, you are asked to save and end it, attach to it, or
+cancel, which is the default. `--foundry` cannot be combined with `--factory`.
+
+The Foundry starts its own workers, so agents cannot be added to this session.
+Quitting it leaves your saved tandem and Factory sessions as they were. If you
+quit the dashboard alone, press Enter in its pane to open it again.
 
 ## The screen
 

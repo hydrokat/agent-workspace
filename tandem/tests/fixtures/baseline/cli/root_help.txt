@@ -46,5 +46,6 @@ Options:
       --resume   resume the saved session without asking
       --fresh    start blank with new conversations, without asking (the saved session is replaced)
       --factory  start in Factory Mode (deprecated)
+      --foundry  open a session whose main window runs the Foundry dashboard
   -h, --help     Print help
   -V, --version  Print version

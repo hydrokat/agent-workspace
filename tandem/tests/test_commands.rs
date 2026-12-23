@@ -318,7 +318,7 @@ impl Collision {
             claude_dir,
             update_interval: 14400,
             update_check: false,
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
         };
 
         let layout = tandem::commands::make_layout(&ws, &cfg);

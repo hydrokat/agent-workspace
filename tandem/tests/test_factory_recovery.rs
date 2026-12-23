@@ -27,7 +27,7 @@ fn make_config(workspace: &Path) -> Config {
     Config {
         workspace: Some(workspace.to_path_buf()),
         state_dir: workspace.join(".agent-workspace/state"),
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Default::default()
     }
 }

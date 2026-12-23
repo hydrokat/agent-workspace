@@ -202,7 +202,7 @@ fn cli_simulate_writes_nothing_and_works_without_factory_mode() {
     let before = dir_snapshot(&ws.join(".agent-workspace/factory"));
 
     let cfg = Config {
-        factory: false,
+        mode: tandem::config::LaunchMode::Tandem,
         state_dir: ws.join("state"),
         ..Default::default()
     };

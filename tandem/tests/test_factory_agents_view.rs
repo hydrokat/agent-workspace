@@ -387,7 +387,7 @@ fn the_factory_tab_title_shows_how_many_agents_run() {
         store,
         None,
         Some(Config {
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
             ..Config::default()
         }),
     );

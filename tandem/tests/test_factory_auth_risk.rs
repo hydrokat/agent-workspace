@@ -508,7 +508,7 @@ mod cli {
             panic!("expected factory command");
         };
         let cfg = Config {
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
             ..Config::default()
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());

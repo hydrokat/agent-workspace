@@ -1043,7 +1043,7 @@ fn remediation_regression_checks_cover_socket_env_i_hooks_auth_watch_layout_and_
     let cfg_dir = tmp.path.join(".agent-workspace");
     fs::create_dir_all(&cfg_dir).unwrap();
     let ws_cfg = tandem::config::Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: tmp.path.join(".state"),
         ..Default::default()
     };

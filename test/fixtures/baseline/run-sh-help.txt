@@ -13,6 +13,7 @@ Options:
   --no             Answer no to every prompt.
   --fresh          Clear coordination directory and start tandem fresh.
   --factory        Start tandem in Factory Mode (deprecated: the Foundry replaces it, ./run.sh foundry).
+  --foundry        Open tandem with the Foundry dashboard in the main window.
   --answers y,n,.. Answer prompts in order from a list (automation); missing answers mean no.
   --no-update      Skip the launch-time workspace self-update check.
   -h, --help       Show this help.

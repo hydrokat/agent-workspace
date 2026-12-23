@@ -424,7 +424,7 @@ fn test_status_app_routes_factory_mouse_events() {
         store,
         None,
         Some(Config {
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
             ..Config::default()
         }),
     );

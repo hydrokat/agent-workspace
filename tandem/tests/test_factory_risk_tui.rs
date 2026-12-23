@@ -335,7 +335,7 @@ fn app_for(ws: &std::path::Path) -> StatusApp {
         store,
         None,
         Some(Config {
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
             ..Config::default()
         }),
     );

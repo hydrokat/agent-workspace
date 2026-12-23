@@ -542,7 +542,7 @@ fn cli_run_control_commands_work_and_enforce_factory_mode() {
 
     // Enable factory mode
     let caller = tandem::factory::approval::Caller::cli(true, &no_env, &|_| None);
-    cfg.factory = true;
+    cfg.mode = tandem::config::LaunchMode::Factory;
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = tandem::factory::commands::run_with_caller(
@@ -621,7 +621,7 @@ fn test_factory_run_log_tails_sanitizes_and_validates() {
     fs::write(jdir.join("log.txt"), payload.as_bytes()).unwrap();
 
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Default::default()
     };
 
