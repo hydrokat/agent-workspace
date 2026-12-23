@@ -161,6 +161,10 @@ impl Fixture {
     }
 
     fn start_with(&self, coders: usize) -> Running {
+        self.start_capped(coders, 5)
+    }
+
+    fn start_capped(&self, coders: usize, max_workers: u32) -> Running {
         let git = Arc::new(GitManager::new(
             self.root.join("code"),
             self.root.join(".factory"),
@@ -171,7 +175,7 @@ impl Fixture {
             base_branch: "trunk".into(),
             coders,
             tick: Duration::from_millis(20),
-            max_workers: 5,
+            max_workers,
         };
         let supervisor = Supervisor::new(
             self.repo.clone(),
@@ -551,4 +555,28 @@ async fn an_answer_requeues_the_task_into_its_worktree_with_the_answer() {
             .all(|a| a.action != "supervisor.dispatch_failed")
     );
     running.stop().await;
+}
+
+#[tokio::test]
+async fn independent_tasks_run_side_by_side_but_never_past_max_workers() {
+    for (max_workers, expected) in [(1, 1), (5, 2)] {
+        let fx = fixture().await;
+        fx.executing().await;
+        fx.agents.push_hold(vec![]);
+        fx.agents.push_hold(vec![]);
+        let running = fx.start_capped(2, max_workers);
+
+        fx.until("the runs start", async |fx| {
+            fx.agents.requests().len() == expected
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(
+            fx.agents.requests().len(),
+            expected,
+            "max_workers {max_workers}"
+        );
+        running.stop().await;
+    }
 }

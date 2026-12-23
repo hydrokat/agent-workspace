@@ -201,6 +201,7 @@ struct Rig {
         JoinHandle<Result<(), tandem::foundry::orchestrator::state_machine::OrchestratorError>>,
     >,
     _done: Option<mpsc::Receiver<CodingDone>>,
+    coders: usize,
 }
 
 impl Drop for Rig {
@@ -265,7 +266,21 @@ impl Rig {
             shutdown: None,
             handle: None,
             _done: None,
+            coders: 1,
         }
+    }
+
+    /// A second coder and an independent task, `t-002`, that owns `src/b.rs`.
+    async fn with_sibling(mut self) -> Self {
+        self.repo.put(slot(2, "backend")).await.unwrap();
+        let mut sibling = task();
+        sibling.id = "p-001-demo/t-002".into();
+        sibling.code = "t-002".into();
+        sibling.title = "Add the farewell".into();
+        sibling.owned_paths = vec!["src/b.rs".into()];
+        self.repo.put(sibling).await.unwrap();
+        self.coders = 2;
+        self
     }
 
     fn worktree(&self) -> PathBuf {
@@ -320,7 +335,7 @@ impl Rig {
             git,
             SupervisorConfig {
                 base_branch: "trunk".into(),
-                coders: 1,
+                coders: self.coders,
                 tick: Duration::from_millis(20),
                 max_workers: 5,
             },
@@ -927,4 +942,94 @@ async fn e2e_crash_recovery_and_cleanup() {
     ] {
         assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
     }
+}
+
+#[tokio::test]
+async fn e2e_non_blocking_user_decision() {
+    let mut rig = Rig::new(ScriptedChecks::default())
+        .await
+        .with_sibling()
+        .await;
+    rig.agents.push(vec![RunnerEvent::DecisionRequired {
+        severity: tandem::foundry::store::models::QuestionSeverity::Destructive,
+        prompt: "Drop the legacy greeting table?".into(),
+        options: vec!["Keep it".into(), "Drop it".into()],
+    }]);
+    let farewell = rig
+        .root
+        .join(".factory/worktrees/coding")
+        .join(format!("{SPRINT}-p-001-t-002/src/b.rs"));
+    rig.agents.push_effect(vec![completed()], move || {
+        fs::create_dir_all(farewell.parent().unwrap()).unwrap();
+        fs::write(&farewell, "pub fn bye() {}\n").unwrap();
+    });
+    rig.agents.push(approve());
+    rig.executing().await;
+    rig.start();
+
+    let blocked = rig.settles(TaskStatus::BlockedUser).await;
+    assert_eq!(blocked.id, TASK);
+    let sibling = "p-001-demo/t-002";
+    let mut ready = None;
+    for _ in 0..500 {
+        let task: TaskRecord = rig.repo.get(sibling).await.unwrap().unwrap();
+        if task.status == TaskStatus::MergeReady {
+            ready = Some(task);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        ready.is_some(),
+        "the sibling reached its merge while the task waited"
+    );
+    let slots: Vec<AgentSlot> = rig.repo.list().await.unwrap();
+    assert!(
+        slots
+            .iter()
+            .all(|s| s.current_task.as_deref() != Some(TASK)),
+        "the blocked task holds no slot: {slots:?}"
+    );
+    let pull = rig
+        .repo
+        .list::<PullRequestRecord>()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.task.as_deref() == Some(sibling))
+        .expect("the sibling's request");
+    rig.repo
+        .update::<PullRequestRecord>(&pull.id, |p| p.state = PrState::Merged)
+        .await
+        .unwrap();
+    rig.repo
+        .update::<TaskRecord>(sibling, |t| t.status = TaskStatus::Merged)
+        .await
+        .unwrap();
+
+    rig.agents.push_hold(Vec::new());
+    let question = rig.repo.list::<QuestionRecord>().await.unwrap().remove(0);
+    tandem::foundry::orchestrator::scheduler::TaskScheduler::new(
+        rig.repo.clone(),
+        &tandem::foundry::config::FactoryConfig::default(),
+    )
+    .answer_question(
+        &question.id,
+        "Keep it",
+        &Actor {
+            kind: ActorKind::User,
+            id: "me".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    rig.settles(TaskStatus::Coding).await;
+    let sibling: TaskRecord = rig.repo.get(sibling).await.unwrap().unwrap();
+    assert_eq!(sibling.status, TaskStatus::Merged);
+    let prompts = rig.prompts(SlotRole::Coder);
+    assert!(
+        prompts.last().is_some_and(|p| p.contains("Keep it")),
+        "the answer reaches the coder: {prompts:?}"
+    );
 }

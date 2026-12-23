@@ -340,7 +340,7 @@ impl Runtime {
         };
         let config = SupervisorConfig {
             base_branch: base.unwrap_or_else(|| "HEAD".to_string()),
-            coders: 1,
+            coders: self.config.max_workers as usize,
             tick: SUPERVISOR_TICK,
             max_workers: self.config.max_workers,
         };

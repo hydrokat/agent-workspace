@@ -108,9 +108,13 @@ branches are ever deleted.
 ### Starting tasks
 
 While a sprint is executing, the dashboard hands its ready tasks to coders: a
-task whose dependencies are merged and whose paths no running task holds. Each
-coder gets an idle coder slot and its own worktree, and runs one at a time for
-now. The slot shows what the coder last said it was doing, and its token use is
+task whose dependencies are merged and whose paths no unmerged task holds. A
+path is compared by its fixed part (`src/**/*.rs` is `src`), and a task that
+lists no paths runs alone. Coders run side by side, up to `max_workers` and the
+idle coder slots; a reviewer and an integrator slot are kept free only while
+requests wait for them. A task that waits for your answer frees its slot, so
+the others carry on, and the answer puts it back in the queue. Each coder gets
+its own worktree. The slot shows what the coder last said it was doing, and its token use is
 added to the budget. Quitting the dashboard asks running coders to save their
 session and stop. A task whose worktree cannot be created is marked failed and
 its slot is freed. The tasks come from the one repository linked to the

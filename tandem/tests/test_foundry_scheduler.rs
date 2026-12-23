@@ -7,7 +7,7 @@ use tandem::foundry::config::FactoryConfig;
 use tandem::factory::broker::git::{AllowedGitSubcommand, GitError};
 use tandem::foundry::git::worktrees::{GitRunner, SystemGit, WorktreeManager};
 use tandem::foundry::orchestrator::scheduler::{
-    Limits, MAX_RETRIES, TaskScheduler, paths_overlap, ready_tasks, task_slug,
+    Limits, MAX_RETRIES, TaskScheduler, path_prefix, paths_overlap, ready_tasks, task_slug,
 };
 use tandem::foundry::orchestrator::state_machine::OrchestratorError;
 use tandem::foundry::store::models::*;
@@ -40,6 +40,7 @@ fn task(code: &str, status: TaskStatus, paths: &[&str], depends: &[&str]) -> Tas
 fn limits(max_workers: usize) -> Limits {
     Limits {
         max_workers,
+        reserve_reviewer: false,
         reserve_integrator: false,
     }
 }
@@ -148,6 +149,7 @@ fn workers_are_capped_and_one_slot_is_kept_for_the_integrator() {
     assert_eq!(ready(&tasks, 0).len(), 0);
     let reserved = Limits {
         max_workers: 3,
+        reserve_reviewer: false,
         reserve_integrator: true,
     };
     assert_eq!(ready_tasks(&tasks, "s-001-demo", reserved).len(), 2);
@@ -157,6 +159,89 @@ fn workers_are_capped_and_one_slot_is_kept_for_the_integrator() {
     running[1].status = TaskStatus::Coding;
     assert_eq!(ready(&running, 3).len(), 1);
     assert_eq!(ready(&running, 2).len(), 0);
+}
+
+#[test]
+fn globs_compare_by_their_fixed_prefix_and_a_bare_glob_covers_everything() {
+    assert_eq!(path_prefix("src/**/*.rs"), "src");
+    assert_eq!(path_prefix("./web/src/*.tsx"), "web/src");
+    assert_eq!(path_prefix("docs/guide.md"), "docs/guide.md");
+    assert_eq!(path_prefix("*.md"), "");
+    assert!(paths_overlap("src/**/*.rs", "src/foundry/a.rs"));
+    assert!(
+        paths_overlap("web/{a,b}/x", "web/c"),
+        "the brace is cut at web"
+    );
+    assert!(!paths_overlap("docs/*.md", "src/a.rs"));
+    assert!(paths_overlap("*.rs", "anything/at/all"));
+
+    let tasks = vec![
+        task("t-001", TaskStatus::Coding, &["src/**/*.rs"], &[]),
+        task("t-002", TaskStatus::Queued, &["src/foundry/a.rs"], &[]),
+        task("t-003", TaskStatus::Queued, &["docs/*.md"], &[]),
+    ];
+    assert_eq!(ready(&tasks, 5), ["p-001-demo/t-003"]);
+}
+
+#[test]
+fn unmerged_work_keeps_its_paths_and_only_live_runs_use_workers() {
+    for holding in [
+        TaskStatus::PrOpen,
+        TaskStatus::InReview,
+        TaskStatus::Remediating,
+        TaskStatus::WaitingCi,
+        TaskStatus::MergeReady,
+    ] {
+        let tasks = vec![
+            task("t-001", holding, &["src/a.rs"], &[]),
+            task("t-002", TaskStatus::Queued, &["src/a.rs"], &[]),
+            task("t-003", TaskStatus::Queued, &["src/b.rs"], &[]),
+        ];
+        assert_eq!(ready(&tasks, 5), ["p-001-demo/t-003"], "{holding:?}");
+    }
+    let waiting_merge = vec![
+        task("t-001", TaskStatus::MergeReady, &["src/a.rs"], &[]),
+        task("t-002", TaskStatus::Queued, &["src/b.rs"], &[]),
+    ];
+    assert_eq!(
+        ready(&waiting_merge, 1),
+        ["p-001-demo/t-002"],
+        "a merge wait runs nothing"
+    );
+    let in_review = vec![
+        task("t-001", TaskStatus::InReview, &["src/a.rs"], &[]),
+        task("t-002", TaskStatus::Queued, &["src/b.rs"], &[]),
+    ];
+    assert!(
+        ready(&in_review, 1).is_empty(),
+        "its run still holds a worker"
+    );
+}
+
+#[test]
+fn reviewer_and_integrator_slots_are_reserved_only_while_requests_wait_for_them() {
+    let queued: Vec<_> = (1..=4)
+        .map(|n| {
+            task(
+                &format!("t-00{n}"),
+                TaskStatus::Queued,
+                &[&format!("src/{n}")],
+                &[],
+            )
+        })
+        .collect();
+    let both = Limits {
+        max_workers: 4,
+        reserve_reviewer: true,
+        reserve_integrator: true,
+    };
+    assert_eq!(ready_tasks(&queued, "s-001-demo", both).len(), 2);
+    let none = Limits {
+        reserve_reviewer: false,
+        reserve_integrator: false,
+        ..both
+    };
+    assert_eq!(ready_tasks(&queued, "s-001-demo", none).len(), 4);
 }
 
 #[test]
@@ -690,4 +775,41 @@ async fn the_service_schedules_within_the_configured_limit_and_reserves_the_inte
         .await
         .unwrap();
     assert!(scheduler.ready("s-001-demo").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_stored_queue_reserves_a_reviewer_while_a_request_is_in_review_and_releases_it() {
+    let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+    for n in 1..=4 {
+        repo.put(task(
+            &format!("t-00{n}"),
+            TaskStatus::Queued,
+            &[&format!("src/{n}")],
+            &[],
+        ))
+        .await
+        .unwrap();
+    }
+    repo.update::<TaskRecord>("p-001-demo/t-001", |t| t.status = TaskStatus::InReview)
+        .await
+        .unwrap();
+    let config = FactoryConfig {
+        max_workers: 3,
+        ..FactoryConfig::default()
+    };
+    let scheduler = TaskScheduler::new(repo.clone(), &config);
+
+    assert_eq!(
+        scheduler.ready("s-001-demo").await.unwrap().len(),
+        1,
+        "one run in review and one reviewer reserved"
+    );
+    repo.update::<TaskRecord>("p-001-demo/t-001", |t| t.status = TaskStatus::MergeReady)
+        .await
+        .unwrap();
+    assert_eq!(
+        scheduler.ready("s-001-demo").await.unwrap().len(),
+        3,
+        "released once nothing waits for a review"
+    );
 }

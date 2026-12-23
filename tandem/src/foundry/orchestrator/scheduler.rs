@@ -21,7 +21,9 @@ fn storage(error: FoundryDbError) -> OrchestratorError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_workers: usize,
-    /// Keep one slot free for the integrator/QA agent while pull requests wait.
+    /// Keep one slot free for a reviewer while pull requests wait for review.
+    pub reserve_reviewer: bool,
+    /// Keep one slot free for the integrator while pull requests are in CI.
     pub reserve_integrator: bool,
 }
 
@@ -39,10 +41,39 @@ pub fn task_slug(task: &TaskRecord) -> String {
     }
 }
 
-/// Equal paths, or one inside the other, compared by whole path components.
+/// The fixed directory part of a path or glob: `src/**/*.rs` is `src`, and a
+/// glob with no fixed part (`*.rs`) is the whole tree, `""`.
+pub fn path_prefix(path: &str) -> String {
+    let path = path.trim().trim_start_matches("./");
+    let fixed: Vec<&str> = path
+        .split('/')
+        .take_while(|part| !part.contains(['*', '?', '[', '{']))
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    fixed.join("/")
+}
+
+/// Equal paths, or one inside the other, compared by whole path components
+/// after globs are cut to their fixed prefix. The whole tree overlaps anything.
 pub fn paths_overlap(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
-    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+    let (a, b) = (path_prefix(a), path_prefix(b));
+    a.is_empty()
+        || b.is_empty()
+        || a == b
+        || a.starts_with(&format!("{b}/"))
+        || b.starts_with(&format!("{a}/"))
+}
+
+/// A task with a live run: coding, or on its way through delivery.
+fn is_active(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Coding
+            | TaskStatus::PrOpen
+            | TaskStatus::InReview
+            | TaskStatus::Remediating
+            | TaskStatus::WaitingCi
+    )
 }
 
 fn dependency_id(task: &TaskRecord, dependency: &str) -> String {
@@ -53,29 +84,32 @@ fn dependency_id(task: &TaskRecord, dependency: &str) -> String {
 }
 
 /// The tasks of `sprint` that can start now, in task id order: pending, every
-/// dependency merged, touching no file a running or already chosen task touches,
-/// and within the worker limit. A task with no owned paths runs alone.
+/// dependency merged, touching no file an unmerged task in flight or an already
+/// chosen task touches, and within the worker limit. Tasks in flight (coding or
+/// in delivery) count against the limit; one waiting for the user's `/merge`
+/// only keeps its paths. A task with no owned paths runs alone.
 pub fn ready_tasks(tasks: &[TaskRecord], sprint: &str, limits: Limits) -> Vec<String> {
     let status: HashMap<&str, TaskStatus> =
         tasks.iter().map(|t| (t.id.as_str(), t.status)).collect();
     let in_sprint = |task: &&TaskRecord| task.sprint.as_deref() == Some(sprint);
-    let running: Vec<&TaskRecord> = tasks
+    let holding: Vec<&TaskRecord> = tasks
         .iter()
         .filter(in_sprint)
-        .filter(|t| t.status == TaskStatus::Coding)
+        .filter(|t| is_active(t.status) || t.status == TaskStatus::MergeReady)
         .collect();
+    let active = holding.iter().filter(|t| is_active(t.status)).count();
 
-    let reserved = usize::from(limits.reserve_integrator);
+    let reserved = usize::from(limits.reserve_reviewer) + usize::from(limits.reserve_integrator);
     let mut capacity = limits
         .max_workers
         .saturating_sub(reserved)
-        .saturating_sub(running.len());
-    let mut claimed: Vec<&str> = running
+        .saturating_sub(active);
+    let mut claimed: Vec<&str> = holding
         .iter()
         .flat_map(|t| t.owned_paths.iter().map(String::as_str))
         .collect();
-    let mut alone = running.iter().any(|t| t.owned_paths.is_empty());
-    let mut started = running.len();
+    let mut alone = holding.iter().any(|t| t.owned_paths.is_empty());
+    let mut started = holding.len();
 
     let mut pending: Vec<&TaskRecord> = tasks
         .iter()
@@ -138,12 +172,15 @@ impl<D: FoundryDb> TaskScheduler<D> {
     /// configured worker limit.
     pub async fn ready(&self, sprint: &str) -> Result<Vec<String>, OrchestratorError> {
         let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
-        let pull_requests_waiting = tasks
-            .iter()
-            .any(|t| t.sprint.as_deref() == Some(sprint) && t.status.awaits_merge());
+        let waiting = |wanted: &[TaskStatus]| {
+            tasks
+                .iter()
+                .any(|t| t.sprint.as_deref() == Some(sprint) && wanted.contains(&t.status))
+        };
         let limits = Limits {
             max_workers: self.max_workers,
-            reserve_integrator: pull_requests_waiting,
+            reserve_reviewer: waiting(&[TaskStatus::PrOpen, TaskStatus::InReview]),
+            reserve_integrator: waiting(&[TaskStatus::Remediating, TaskStatus::WaitingCi]),
         };
         Ok(ready_tasks(&tasks, sprint, limits))
     }

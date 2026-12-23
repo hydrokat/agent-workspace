@@ -249,27 +249,29 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         else {
             return Ok(());
         };
-        let Some(task_id) = self.scheduler.ready(&sprint).await?.into_iter().next() else {
-            return Ok(());
-        };
-        let Some(task) = self
-            .repo
-            .get::<TaskRecord>(&task_id)
-            .await
-            .map_err(storage)?
-        else {
-            return Ok(());
-        };
-        let Some(slot) = claim_coder_slot(&self.repo, &task_id).await? else {
-            return Ok(());
-        };
-        match self.cut(&sprint, &task).await {
-            Ok(worktree) => {
-                self.start(runs, task_id, slot, worktree);
-                Ok(())
+        // The ready set already keeps its tasks' paths apart, so every task in it
+        // can start in this pass, as far as coders and slots allow.
+        for task_id in self.scheduler.ready(&sprint).await? {
+            if runs.len() >= self.config.coders {
+                break;
             }
-            Err(error) => self.refuse(&task_id, slot, error).await,
+            let Some(task) = self
+                .repo
+                .get::<TaskRecord>(&task_id)
+                .await
+                .map_err(storage)?
+            else {
+                continue;
+            };
+            let Some(slot) = claim_coder_slot(&self.repo, &task_id).await? else {
+                break;
+            };
+            match self.cut(&sprint, &task).await {
+                Ok(worktree) => self.start(runs, task_id, slot, worktree),
+                Err(error) => self.refuse(&task_id, slot, error).await?,
+            }
         }
+        Ok(())
     }
 
     /// The task's coding worktree, recorded on the task, which leaves the queue. A
