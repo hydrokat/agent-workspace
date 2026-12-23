@@ -274,6 +274,9 @@ pub struct FactoryState {
     /// `/abort` during a sprint: nothing new starts until `/build`.
     #[serde(default)]
     pub paused: bool,
+    /// Factory Mode's data has been imported.
+    #[serde(default)]
+    pub legacy_imported: bool,
 }
 
 impl Default for FactoryState {
@@ -286,6 +289,7 @@ impl Default for FactoryState {
             max_workers: DEFAULT_MAX_WORKERS,
             preempt_stack: Vec::new(),
             paused: false,
+            legacy_imported: false,
         }
     }
 }

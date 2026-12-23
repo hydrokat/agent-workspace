@@ -39,7 +39,7 @@ use crate::foundry::git::worktrees::SystemGit;
 use crate::foundry::orchestrator::Orchestrator;
 use crate::foundry::orchestrator::cleanup::Cleaner;
 use crate::foundry::orchestrator::delivery::{
-    ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
+    CHECKS_FILE, ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
 };
 use crate::foundry::orchestrator::kb_resolver::KbResolver;
 use crate::foundry::orchestrator::merge::{CiWatch, MergeProbe};
@@ -52,6 +52,7 @@ use crate::foundry::runner::session::WorkerRunner;
 use crate::foundry::store::bootstrap::{ensure_factory_layout, factory_root};
 use crate::foundry::store::ipc::IpcServer;
 use crate::foundry::store::live::{EventReceiver, LiveBridge};
+use crate::foundry::store::migrate;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
@@ -188,6 +189,10 @@ impl Runtime {
         let factory_dir = ensure_factory_layout(workspace)?;
         let db = Arc::new(SurrealKvDb::open(&factory_dir).await?);
         let repo = Repo::new(db.clone());
+        // Before the state is read, which creates it and would keep the worker
+        // limit from being imported.
+        let mut notices =
+            migrate::import_once(workspace, &factory_dir.join(CHECKS_FILE), &repo).await;
         let state = repo.factory_state().await?;
         let seed = Seed {
             token_budget: settings(&factory_dir, BUDGET_FILE, BudgetConfig::parse)
@@ -206,7 +211,6 @@ impl Runtime {
             }
         };
         let sync = Arc::new(MarkdownSync::new(repo.clone(), workspace));
-        let mut notices = Vec::new();
         match sync.sync_all().await {
             Ok(report) => notices.extend(
                 report

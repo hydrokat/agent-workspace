@@ -1,5 +1,6 @@
 //! One-way import of the legacy Factory store. The legacy files are only read.
 
+use std::io::Write as _;
 use std::path::Path;
 
 use serde::Serialize;
@@ -14,6 +15,9 @@ use crate::factory::store::FactoryStore;
 
 pub const MIGRATION_MARKER_ID: &str = "migration:legacy_factory";
 const MAX_LEGACY_WORKERS: usize = 16;
+pub const MAX_LEGACY_LOG_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_LEGACY_SETTINGS_BYTES: u64 = 1024 * 1024;
+const MAX_PROPOSAL_TIMEOUT_SECS: u64 = 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -71,6 +75,17 @@ pub async fn import_legacy_factory<D: FoundryDb>(
     if !store.exists() {
         return Ok(None);
     }
+    for (name, limit) in [
+        ("events.jsonl", MAX_LEGACY_LOG_BYTES),
+        ("settings.json", MAX_LEGACY_SETTINGS_BYTES),
+    ] {
+        if std::fs::metadata(store.root.join(name)).is_ok_and(|m| m.len() > limit) {
+            return Err(FoundryDbError::InvalidInput(format!(
+                "legacy Factory {name} is over {} MiB; nothing was imported",
+                limit / (1024 * 1024)
+            )));
+        }
+    }
 
     let replay = store.replay_all().map_err(legacy)?;
     if replay.log.skipped > 0 {
@@ -88,7 +103,13 @@ pub async fn import_legacy_factory<D: FoundryDb>(
     let mut open_questions = CoordStore::new(coordination).queries();
     open_questions.retain(|q| q.status == "open" && q.task.starts_with("idea:"));
     open_questions.sort_by(|a, b| a.id.cmp(&b.id));
-
+    // A question's id is read from inside its file, unlike idea and run ids.
+    if let Some(query) = open_questions.iter().find(|q| !plain_id(&q.id)) {
+        return Err(FoundryDbError::InvalidInput(format!(
+            "legacy question id {:?} is not a plain name; nothing was imported",
+            query.id
+        )));
+    }
     let checksum = {
         let questions: Vec<_> = open_questions
             .iter()
@@ -200,6 +221,128 @@ pub async fn import_legacy_factory<D: FoundryDb>(
     })
     .await?;
     Ok(Some(report))
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn counted(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+#[derive(Serialize)]
+struct Proposal<'a> {
+    test: &'a [Vec<String>],
+    lint: &'a [Vec<String>],
+    timeout_secs: u64,
+}
+
+/// Factory Mode's confirmed check commands as an unconfirmed checks file: the
+/// first target is active and the others are comments. `None` when there are none.
+fn checks_proposal(workspace: &Path) -> Result<Option<String>, FoundryDbError> {
+    let settings = FactoryStore::new(workspace).settings().map_err(legacy)?;
+    let plain = |text: &str| !text.chars().any(char::is_control);
+    let mut text = String::new();
+    for (target, checks) in &settings.checks {
+        let commands = || checks.test.iter().chain(&checks.lint);
+        if checks.confirmed_by.is_none()
+            || commands().next().is_none()
+            || !plain(target)
+            || !commands().flatten().all(|arg| plain(arg))
+        {
+            continue;
+        }
+        let block = toml::to_string(&Proposal {
+            test: &checks.test,
+            lint: &checks.lint,
+            timeout_secs: checks.timeout_secs.clamp(1, MAX_PROPOSAL_TIMEOUT_SECS),
+        })
+        .map_err(|e| FoundryDbError::InvalidInput(format!("checks proposal: {e}")))?;
+        if text.is_empty() {
+            text = format!(
+                "# Proposed from Factory Mode's checks for {target}. Nothing is pushed until you\n\
+                 # review them and add confirmed_by = \"<your name>\", or delete this file.\n{block}"
+            );
+        } else {
+            text.push_str(&format!("\n# Factory Mode's checks for {target}:\n"));
+            for line in block.lines() {
+                text.push_str(&format!("# {line}\n"));
+            }
+        }
+    }
+    Ok((!text.is_empty()).then_some(text))
+}
+
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(text.as_bytes())
+}
+
+async fn import_and_mark<D: FoundryDb>(
+    workspace: &Path,
+    checks_path: &Path,
+    repo: &Repo<D>,
+) -> Result<Vec<String>, FoundryDbError> {
+    let Some(report) = import_legacy_factory(workspace, repo).await? else {
+        return Ok(Vec::new());
+    };
+    let mut state = repo.factory_state().await?;
+    state.legacy_imported = true;
+    repo.put(state).await?;
+
+    let mut notices = Vec::new();
+    if report.ideas + report.runs + report.questions > 0 {
+        notices.push(format!(
+            "Imported from Factory Mode: {}, {}, {}. Approvals, permission grants and sign-in \
+             confirmations were not imported: confirm them again here.",
+            counted(report.ideas, "idea"),
+            counted(report.runs, "run"),
+            counted(report.questions, "open question"),
+        ));
+    }
+    let name = checks_path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    match checks_proposal(workspace) {
+        Ok(None) => {}
+        Ok(Some(text)) => notices.push(match write_new(checks_path, &text) {
+            Ok(()) => format!(
+                "Factory Mode's check commands are in {name}, unconfirmed: nothing is pushed \
+                 until you set confirmed_by there, or delete the file."
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                format!("{name} already exists, so Factory Mode's check commands were not copied.")
+            }
+            Err(error) => format!("Factory Mode's check commands were not copied: {error}"),
+        }),
+        Err(error) => notices.push(format!(
+            "Factory Mode's check commands were not copied: {error}"
+        )),
+    }
+    Ok(notices)
+}
+
+/// Imports Factory Mode's data on the first start that finds it, and returns
+/// what to tell the user. A refused import is tried again on the next start.
+pub async fn import_once<D: FoundryDb>(
+    workspace: &Path,
+    checks_path: &Path,
+    repo: &Repo<D>,
+) -> Vec<String> {
+    let result = match repo.get::<FactoryState>(FACTORY_STATE_ID).await {
+        Ok(Some(state)) if state.legacy_imported => return Vec::new(),
+        Ok(_) => import_and_mark(workspace, checks_path, repo).await,
+        Err(error) => Err(error),
+    };
+    result.unwrap_or_else(|error| vec![format!("Factory Mode data was not imported: {error}")])
 }
 
 /// The store layout this tandem writes. `schema_version:main` holds the layout a

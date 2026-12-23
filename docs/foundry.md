@@ -36,6 +36,20 @@ The Foundry starts its own workers, so agents cannot be added to this session.
 Quitting it leaves your saved tandem and Factory sessions as they were. If you
 quit the dashboard alone, press Enter in its pane to open it again.
 
+## Coming from Factory Mode
+
+The first start in a workspace that has `.agent-workspace/factory/` imports it
+once: ideas, runs, open questions and the worker limit. The Factory files are only
+read. Approvals, permission grants and sign-in confirmations are never imported,
+so confirm them again in the Foundry.
+
+Confirmed check commands are written to `.factory/checks.toml` without
+`confirmed_by`. Nothing is pushed until you review the file and add it, or delete
+the file. An existing `checks.toml` is never overwritten.
+
+An import that is refused (a symlinked or oversized file, an unreadable log line)
+shows why, leaves the dashboard open and is tried again at the next start.
+
 ## The screen
 
 At 110 columns or wider the chat takes one third and the fortress two thirds.
