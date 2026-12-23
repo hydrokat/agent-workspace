@@ -121,6 +121,7 @@
   ".agent-workspace/tandem/src/foundry/orchestrator/plan_review.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/planner.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/preempt.rs",
+  ".agent-workspace/tandem/src/foundry/orchestrator/recovery.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/scheduler.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/staging.rs",
   ".agent-workspace/tandem/src/foundry/orchestrator/state_machine.rs",

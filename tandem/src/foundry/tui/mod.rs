@@ -36,10 +36,12 @@ use crate::foundry::forge::{self, gh::GhCli, glab::GlabCli};
 use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::SystemGit;
 use crate::foundry::orchestrator::Orchestrator;
+use crate::foundry::orchestrator::cleanup::Cleaner;
 use crate::foundry::orchestrator::delivery::{
     ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
 };
 use crate::foundry::orchestrator::kb_resolver::KbResolver;
+use crate::foundry::orchestrator::recovery::Recovery;
 use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
 use crate::foundry::orchestrator::verify::{DeployWatch, VerifyGate};
@@ -298,7 +300,24 @@ impl Runtime {
             .base_branch
             .clone()
             .or_else(|| git.current_branch().ok());
-        let gate = self.verify_gate(&code, base.clone());
+        let orchestrator = Arc::new(Orchestrator::new(self.repo.clone(), self.sync.clone()));
+        let gate = self.verify_gate(orchestrator.clone(), &code, base.clone());
+        let recovery = Recovery::new(self.repo.clone(), git.clone());
+        let mut cleaner = Cleaner::new(
+            orchestrator,
+            self.repo.clone(),
+            SystemGit,
+            code.clone(),
+            factory_root(&self.workspace),
+            Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64())
+            }),
+        );
+        if let Some(base) = &base {
+            cleaner = cleaner.with_base_branch(base.clone());
+        }
         let (delivery, warning) = match (&base, forge::select(&self.config, &code)) {
             (Some(base), Ok(remote)) => (
                 Some(self.delivery(workers.clone(), git.clone(), base.clone(), code, remote)),
@@ -331,8 +350,14 @@ impl Runtime {
         let repo = self.repo.clone();
         let mut verify_stop = stopped.clone();
         let handle = tokio::spawn(async move {
+            if let Err(error) = recovery.run().await {
+                let _ = gate
+                    .notify(format!("Recovery after the restart stopped: {error}"))
+                    .await;
+            }
             let verifying = tokio::spawn(async move {
                 let mut reported: Option<String> = None;
+                let mut blocked: Option<String> = None;
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep(VERIFY_TICK) => {}
@@ -345,6 +370,25 @@ impl Runtime {
                             if reported.as_deref() != Some(text.as_str()) {
                                 let _ = gate.report(&error).await;
                                 reported = Some(text);
+                            }
+                        }
+                    }
+                    match cleaner.clean_if_due().await {
+                        Ok(Some(_)) => {
+                            blocked = None;
+                            let _ = gate
+                                .notify(
+                                    "Cleanup finished: the sprint is done and the Foundry is idle."
+                                        .into(),
+                                )
+                                .await;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let text = error.to_string();
+                            if blocked.as_deref() != Some(text.as_str()) {
+                                let _ = gate.notify(format!("Cleanup stopped: {text}")).await;
+                                blocked = Some(text);
                             }
                         }
                     }
@@ -385,8 +429,12 @@ impl Runtime {
     }
 
     /// The staging gate, watching the deploy workflow on `base` when the forge is known.
-    fn verify_gate(&self, code: &Path, base: Option<String>) -> VerifyGate<SurrealKvDb> {
-        let orchestrator = Arc::new(Orchestrator::new(self.repo.clone(), self.sync.clone()));
+    fn verify_gate(
+        &self,
+        orchestrator: Arc<Orchestrator<SurrealKvDb>>,
+        code: &Path,
+        base: Option<String>,
+    ) -> VerifyGate<SurrealKvDb> {
         let gate = VerifyGate::new(
             self.repo.clone(),
             orchestrator,

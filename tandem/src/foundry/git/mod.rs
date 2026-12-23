@@ -214,6 +214,74 @@ impl<G: GitRunner> GitManager<G> {
         })
     }
 
+    /// Where a sprint task's coding worktree is cut.
+    pub fn coding_path(&self, sprint: &str, task: &str) -> Result<PathBuf, OrchestratorError> {
+        coding_branch(sprint, task)?;
+        Ok(self.kind_root("coding")?.join(format!("{sprint}-{task}")))
+    }
+
+    /// Puts back the coding worktree of a task whose folder is gone but whose
+    /// `foundry/sprint-<sprint>/<task>` branch is still there.
+    pub fn reopen(&self, sprint: &str, task: &str) -> Result<Worktree, OrchestratorError> {
+        let branch = coding_branch(sprint, task)?;
+        let path = self.coding_path(sprint, task)?;
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(OrchestratorError::AlreadyExists(path.display().to_string()));
+        }
+        let local = format!("refs/heads/{branch}");
+        self.git(
+            AllowedGitSubcommand::RevParse,
+            &["--verify", "--quiet", &local],
+            &self.repo,
+        )
+        .map_err(|_| OrchestratorError::NotReady(format!("{branch} does not exist")))?;
+        self.prune()?;
+        self.git(
+            AllowedGitSubcommand::Worktree,
+            &["add", "--", utf8(&path)?, &branch],
+            &self.repo,
+        )?;
+        Ok(Worktree { path, branch })
+    }
+
+    /// The folders directly under `coding/` and `review/`, resolved, and apart
+    /// the entries that are links, which are never followed.
+    pub fn worktree_dirs(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), OrchestratorError> {
+        let (mut dirs, mut links) = (Vec::new(), Vec::new());
+        for kind in ["coding", "review"] {
+            let root = self.kind_root(kind)?;
+            let entries = fs::read_dir(&root)
+                .map_err(|e| OrchestratorError::Unsafe(format!("{}: {e}", root.display())))?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                        dirs.push(self.inside(&path)?)
+                    }
+                    _ => links.push(path),
+                }
+            }
+        }
+        dirs.sort();
+        links.sort();
+        Ok((dirs, links))
+    }
+
+    /// Whether `worktree` is a review checkout rather than a coding worktree.
+    pub fn is_review(&self, worktree: &Path) -> Result<bool, OrchestratorError> {
+        let wt = self.inside(worktree)?;
+        Ok(wt.parent() == Some(self.kind_root("review")?.as_path()))
+    }
+
+    /// The branch `worktree` has checked out, or `None` when it is detached.
+    pub fn checked_out(&self, worktree: &Path) -> Result<Option<String>, OrchestratorError> {
+        let wt = self.inside(worktree)?;
+        Ok(self
+            .git(AllowedGitSubcommand::SymbolicRef, &["--short", "HEAD"], &wt)
+            .ok()
+            .map(|name| name.trim().to_string()))
+    }
+
     /// The commit `worktree` is at.
     pub fn head(&self, worktree: &Path) -> Result<String, OrchestratorError> {
         let wt = self.inside(worktree)?;

@@ -10,7 +10,9 @@ use tandem::foundry::git::HARDENED_CONFIG;
 use tandem::foundry::git::refs::is_foundry_branch;
 use tandem::foundry::git::worktrees::GitRunner;
 use tandem::foundry::orchestrator::Orchestrator;
-use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
+use tandem::foundry::orchestrator::cleanup::{
+    CLEAN_AGAIN, Cleaner, CleanupRequest, CleanupTarget, LEAVE_IT, cleanup_question_id,
+};
 use tandem::foundry::orchestrator::state_machine::OrchestratorError;
 use tandem::foundry::store::models::*;
 use tandem::foundry::store::repo::Repo;
@@ -69,6 +71,12 @@ impl GitRunner for ScriptGit {
                 } else {
                     String::new()
                 })
+            }
+            AllowedGitSubcommand::Worktree if args.first() == Some(&"remove") => {
+                if let Some(path) = args.last() {
+                    let _ = fs::remove_dir_all(path);
+                }
+                Ok(String::new())
             }
             AllowedGitSubcommand::Push => match self.push_error.lock().unwrap().clone() {
                 Some(stderr) => Err(GitError::Failed {
@@ -234,6 +242,7 @@ async fn a_clean_sprint_loses_its_worktrees_and_branches_and_returns_to_idle() {
     let fx = fixture().await;
     fx.cleaning().await;
     let path = fx.worktree("wt-sprint-s-001-demo-task-p-001-t-001");
+    let canonical = path.canonicalize().unwrap();
     let git = ScriptGit::with_remote();
     git.existing.lock().unwrap().push(BRANCH.into());
 
@@ -243,7 +252,7 @@ async fn a_clean_sprint_loses_its_worktrees_and_branches_and_returns_to_idle() {
         .await
         .unwrap();
 
-    let canonical = path.canonicalize().unwrap();
+    assert!(!path.exists());
     assert_eq!(report.worktrees_removed, std::slice::from_ref(&canonical));
     assert_eq!(report.local_branches_deleted, [BRANCH]);
     assert_eq!(report.remote_branches_deleted, [BRANCH]);
@@ -771,7 +780,7 @@ async fn a_finished_hotfix_is_cleaned_and_the_interrupted_sprint_resumes() {
     pr.task = None;
     pr.head_branch = hotfix_branch.into();
     fx.repo.put(pr).await.unwrap();
-    let path = fx.worktree("wt-hotfix-hf-1a2b3c4d");
+    let path = fx.worktree("wt-hotfix-hf-1a2b3c4d").canonicalize().unwrap();
     let git = ScriptGit::with_remote();
     git.existing.lock().unwrap().push(hotfix_branch.into());
 
@@ -779,7 +788,7 @@ async fn a_finished_hotfix_is_cleaned_and_the_interrupted_sprint_resumes() {
     cleanup.target = CleanupTarget::Hotfix("hf-1a2b3c4d".into());
     let (report, state) = fx.cleaner(git.clone()).cleanup(cleanup).await.unwrap();
 
-    assert_eq!(report.worktrees_removed, [path.canonicalize().unwrap()]);
+    assert_eq!(report.worktrees_removed, [path]);
     assert_eq!(report.local_branches_deleted, [hotfix_branch]);
     assert_eq!(state.status, FactoryStatus::ExecutingSprint);
     assert_eq!(state.current_sprint.as_deref(), Some(SPRINT));
@@ -885,4 +894,226 @@ async fn a_real_repository_and_remote_end_up_without_foundry_branches_or_worktre
     let remote_refs = real_git(&remote, &["branch", "--format=%(refname:short)"]);
     assert!(remote_refs.contains("trunk") && remote_refs.contains("feature/user-work"));
     assert!(!remote_refs.contains("foundry/"));
+}
+
+const NEW_BRANCH: &str = "foundry/sprint-s-001-demo/p-001-t-001";
+
+#[tokio::test]
+async fn the_coding_and_review_worktrees_of_the_new_layout_are_cleaned() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    fx.repo
+        .update::<TaskRecord>("p-001-demo/t-001", |t| {
+            t.branch_name = Some(NEW_BRANCH.into())
+        })
+        .await
+        .unwrap();
+    let mut pull = pull_request(PrState::Merged, "passed");
+    pull.head_branch = NEW_BRANCH.into();
+    fx.repo.put(pull).await.unwrap();
+    let coding = fx
+        .worktree("coding/s-001-demo-p-001-t-001")
+        .canonicalize()
+        .unwrap();
+    let review = fx.worktree("review/pr-7").canonicalize().unwrap();
+    let git = ScriptGit::with_remote();
+    git.existing.lock().unwrap().push(NEW_BRANCH.into());
+
+    let (report, state) = fx
+        .cleaner(git.clone())
+        .cleanup(request(system()))
+        .await
+        .unwrap();
+
+    let mut removed = report.worktrees_removed.clone();
+    removed.sort();
+    let mut expected = vec![coding.clone(), review.clone()];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert_eq!(report.local_branches_deleted, [NEW_BRANCH]);
+    assert_eq!(state.status, FactoryStatus::Idle);
+    let done = audits(&fx.repo, "orchestrator.cleanup").await;
+    assert_eq!(
+        done[0].details["worktrees"].as_array().unwrap().len(),
+        2,
+        "each removal is audited"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_with_an_open_pull_request_survives_even_a_waived_cleanup() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    fx.repo
+        .put(pull_request(PrState::Open, "pending"))
+        .await
+        .unwrap();
+    let git = ScriptGit::with_remote();
+    git.existing.lock().unwrap().push(BRANCH.into());
+    let mut waived = request(user());
+    waived.waive_gates = true;
+
+    let (report, _) = fx
+        .cleaner(git.clone())
+        .with_base_branch("main".into())
+        .cleanup(waived)
+        .await
+        .unwrap();
+
+    assert_eq!(report.branches_kept, [BRANCH]);
+    assert!(report.local_branches_deleted.is_empty());
+    assert!(report.remote_branches_deleted.is_empty());
+    assert!(
+        git.calls()
+            .iter()
+            .all(|c| !c.contains("-D") && !c.contains("--delete")),
+        "{:?}",
+        git.calls()
+    );
+}
+
+#[tokio::test]
+async fn the_base_branch_is_never_deleted() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    fx.repo
+        .update::<TaskRecord>("p-001-demo/t-001", |t| t.branch_name = Some("main".into()))
+        .await
+        .unwrap();
+    let git = ScriptGit::with_remote();
+    git.existing.lock().unwrap().push("main".into());
+
+    let refused = fx
+        .cleaner(git.clone())
+        .with_base_branch("main".into())
+        .cleanup(request(system()))
+        .await;
+
+    assert!(
+        matches!(refused, Err(OrchestratorError::Unsafe(_))),
+        "{refused:?}"
+    );
+    assert!(
+        git.calls().iter().all(|c| !c.contains("main")),
+        "{:?}",
+        git.calls()
+    );
+    assert_eq!(fx.phase().await, FactoryStatus::Cleanup);
+}
+
+#[tokio::test]
+async fn a_leftover_worktree_keeps_the_factory_in_cleanup_and_is_asked_about() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    let stray = fx.worktree("coding/s-009-other-p-009-t-001");
+
+    let blocked = fx
+        .cleaner(ScriptGit::with_remote())
+        .cleanup(request(system()))
+        .await;
+
+    assert!(
+        matches!(blocked, Err(OrchestratorError::Git(_))),
+        "{blocked:?}"
+    );
+    assert_eq!(fx.phase().await, FactoryStatus::Cleanup);
+    assert!(
+        stray.is_dir(),
+        "a worktree that is not the sprint's is left alone"
+    );
+    let question: QuestionRecord = fx
+        .repo
+        .get(&cleanup_question_id(SPRINT))
+        .await
+        .unwrap()
+        .expect("a question lists what is left");
+    assert_eq!(question.status, QuestionStatus::Pending);
+    assert_eq!(question.options, [CLEAN_AGAIN, LEAVE_IT]);
+    assert!(
+        question.prompt.contains("s-009-other-p-009-t-001"),
+        "{}",
+        question.prompt
+    );
+    assert_eq!(
+        audits(&fx.repo, "orchestrator.cleanup_blocked").await.len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_linked_coding_folder_is_refused_before_anything_is_removed() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    let outside = fx.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("precious.txt"), "mine\n").unwrap();
+    let worktrees = fx.factory.join("worktrees");
+    let _ = fs::remove_dir_all(worktrees.join("coding"));
+    symlink(&outside, worktrees.join("coding")).unwrap();
+    let git = ScriptGit::with_remote();
+
+    let refused = fx.cleaner(git.clone()).cleanup(request(system())).await;
+
+    assert!(
+        matches!(refused, Err(OrchestratorError::Unsafe(_))),
+        "{refused:?}"
+    );
+    assert!(outside.join("precious.txt").is_file());
+    assert!(
+        git.calls()
+            .iter()
+            .all(|c| !c.starts_with("worktree remove")),
+        "{:?}",
+        git.calls()
+    );
+}
+
+#[tokio::test]
+async fn a_due_cleanup_runs_once_and_waits_while_its_question_is_open() {
+    let fx = fixture().await;
+    let cleaner = fx.cleaner(ScriptGit::with_remote());
+    assert!(
+        cleaner.clean_if_due().await.unwrap().is_none(),
+        "not in CLEANUP"
+    );
+    fx.cleaning().await;
+    let stray = fx.worktree("coding/s-009-other-p-009-t-001");
+
+    assert!(cleaner.clean_if_due().await.is_err());
+    assert!(
+        cleaner.clean_if_due().await.unwrap().is_none(),
+        "the open question holds it"
+    );
+    assert_eq!(
+        audits(&fx.repo, "orchestrator.cleanup_blocked").await.len(),
+        1
+    );
+
+    fs::remove_dir_all(&stray).unwrap();
+    let user = user();
+    fx.repo
+        .answer_question(&cleanup_question_id(SPRINT), CLEAN_AGAIN, user)
+        .await
+        .unwrap();
+    assert!(cleaner.clean_if_due().await.unwrap().is_some());
+    assert_eq!(fx.phase().await, FactoryStatus::Idle);
+}
+
+#[tokio::test]
+async fn a_cleanup_left_to_the_user_is_not_run_again() {
+    let fx = fixture().await;
+    fx.cleaning().await;
+    let cleaner = fx.cleaner(ScriptGit::with_remote());
+    let _stray = fx.worktree("coding/s-009-other-p-009-t-001");
+    assert!(cleaner.clean_if_due().await.is_err());
+    fx.repo
+        .answer_question(&cleanup_question_id(SPRINT), LEAVE_IT, user())
+        .await
+        .unwrap();
+
+    assert!(cleaner.clean_if_due().await.unwrap().is_none());
+    assert_eq!(
+        audits(&fx.repo, "orchestrator.cleanup_blocked").await.len(),
+        1
+    );
 }

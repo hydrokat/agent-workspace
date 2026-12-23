@@ -371,6 +371,7 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         }
 
         let (handle, control) = AgentHandle::channel(req.run_id.clone());
+        let handle = handle.with_pid(child.id());
         let policy = RolePolicy::for_request(&req);
         let driver = Driver {
             repo: self.repo.clone(),

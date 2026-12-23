@@ -188,6 +188,40 @@ record.
 Without a `[staging]` table the check is skipped: the chat says so, and the
 sprint goes to cleanup with its staging marked not configured.
 
+### Cleaning up
+
+In `CLEANUP` the dashboard cleans the sprint up on its own:
+
+- it removes the sprint's worktrees, `coding/<sprint>-<task>` and the
+  `review/pr-<n>` checkouts of its pull requests;
+- it deletes the sprint's `foundry/…` branches, locally and on the remote;
+- it never deletes the base branch, or a branch whose pull request is still open,
+  even when you waive the delivery gate;
+- it never follows a link, and touches nothing outside `.factory/worktrees/`.
+
+The audit log lists every worktree removed and every branch kept. If the
+repository's `git status` is not clean afterwards, or a worktree is left under
+`.factory/worktrees/`, the Foundry stays in `CLEANUP` and asks you about what is
+left. Answer `Clean up again` once you have dealt with it, or `Leave it to me`
+to stop it trying.
+
+### After a crash
+
+When the dashboard starts, it first recovers from whatever the last one left:
+
+1. Every slot a dead run held is freed. The process id it recorded is written to
+   the audit log, and the process is never signalled: the number may belong to
+   another program by now. An agent worker stops by itself when the dashboard
+   that started it goes away.
+2. Runs still marked started are closed: `PREEMPTED` when their task's worktree
+   held work, `FAILED` otherwise.
+3. Every task that was in flight goes back to the queue. Its worktree is
+   kept, with any unsaved work in a checkpoint commit. A task whose worktree is
+   gone starts again from its branch.
+4. Worktrees under `.factory/worktrees/` that belong to no task are removed when
+   they hold nothing. One that holds work gets a checkpoint commit, is kept, and
+   becomes a question for you. Review checkouts are always removed.
+
 ## Pull and merge requests
 
 GitHub is read through `gh` and GitLab through `glab`, whichever the `origin`

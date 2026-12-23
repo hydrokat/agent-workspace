@@ -470,6 +470,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         let (tx, mut rx) = mpsc::channel(EVENT_BUFFER);
         let handle = self.agents.spawn(req, tx).await?;
         control.attach(handle.clone());
+        if let Some(pid) = handle.pid() {
+            self.repo
+                .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+                    if slot.current_task.as_deref() == Some(spec.task.as_str()) {
+                        slot.pid = Some(pid);
+                    }
+                })
+                .await
+                .map_err(storage)?;
+        }
 
         let mut gathered = Gathered::default();
         while let Some(event) = rx.recv().await {

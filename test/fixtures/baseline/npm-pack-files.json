@@ -393,6 +393,7 @@
   "tandem/src/foundry/orchestrator/plan_review.rs",
   "tandem/src/foundry/orchestrator/planner.rs",
   "tandem/src/foundry/orchestrator/preempt.rs",
+  "tandem/src/foundry/orchestrator/recovery.rs",
   "tandem/src/foundry/orchestrator/scheduler.rs",
   "tandem/src/foundry/orchestrator/staging.rs",
   "tandem/src/foundry/orchestrator/state_machine.rs",

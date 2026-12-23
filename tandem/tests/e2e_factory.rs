@@ -16,8 +16,12 @@ use tandem::foundry::forge::mock::{ForgeCall, MockForge};
 use tandem::foundry::forge::{Check, ReviewVerdict as PostedVerdict};
 use tandem::foundry::git::worktrees::{GitRunner, SystemGit};
 use tandem::foundry::git::{GitManager, HARDENED_CONFIG};
+use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
 use tandem::foundry::orchestrator::delivery::{ChecksReport, Delivery, DeliveryConfig, HostChecks};
+use tandem::foundry::orchestrator::recovery::Recovery;
 use tandem::foundry::orchestrator::supervisor::{CodingDone, Supervisor, SupervisorConfig};
+use tandem::foundry::orchestrator::verify::{Verified, VerifyGate};
 use tandem::foundry::runner::RunnerEvent;
 use tandem::foundry::runner::events::{Finding, FindingSeverity};
 use tandem::foundry::runner::mock::MockAgentRunner;
@@ -756,4 +760,171 @@ fn nothing_in_the_loop_can_merge() {
     }
     let integrator = include_str!("../src/foundry/orchestrator/integrator.rs");
     assert!(!integrator.contains("try_auto_merge"));
+}
+
+#[tokio::test]
+async fn e2e_crash_recovery_and_cleanup() {
+    let mut rig = Rig::new(ScriptedChecks::default()).await;
+    rig.agents.push_hold(Vec::new());
+    rig.executing().await;
+    rig.start();
+    rig.settles(TaskStatus::Coding).await;
+    fs::create_dir_all(rig.worktree().join("src")).unwrap();
+    fs::write(rig.worktree().join("src/a.rs"), "pub fn half() {}\n").unwrap();
+    let git_manager = GitManager::new(rig.root.join("code"), rig.root.join(".factory"), SystemGit);
+    let trunk = git(&rig.root.join("code"), &["rev-parse", "trunk"]);
+    let stray_review = git_manager.review(99, trunk.trim()).unwrap();
+    let mut reused = Command::new("sleep").arg("30").spawn().unwrap();
+
+    rig.handle.take().unwrap().abort();
+    rig.shutdown.take();
+    rig.repo
+        .put(WorkerRunRecord {
+            id: "run-crashed".into(),
+            task: TASK.into(),
+            sprint: Some(SPRINT.into()),
+            runner_type: RunnerType::LocalWorktree,
+            external_run_id: None,
+            status: "STARTED".into(),
+            tokens_used: 0,
+            cost_usd: 0.0,
+            log_path: None,
+            failure_kind: None,
+        })
+        .await
+        .unwrap();
+    rig.repo
+        .update::<AgentSlot>("slot-1", |s| s.pid = Some(reused.id()))
+        .await
+        .unwrap();
+
+    let report = Recovery::new(rig.repo.clone(), Arc::new(git_manager))
+        .run()
+        .await
+        .unwrap();
+
+    assert!(
+        report.slots_cleared.contains(&"slot-1".to_string()),
+        "{report:?}"
+    );
+    let slot: AgentSlot = rig.repo.get("slot-1").await.unwrap().unwrap();
+    assert_eq!((slot.pid, slot.current_task.as_deref()), (None, None));
+    assert_eq!(slot.status, SlotStatus::IdlePub);
+    assert!(
+        reused.try_wait().unwrap().is_none(),
+        "a reused PID is never signalled"
+    );
+    reused.kill().unwrap();
+    let _ = reused.wait();
+    assert_eq!(
+        report.runs_closed,
+        [("run-crashed".to_string(), "PREEMPTED".to_string())]
+    );
+    assert_eq!(
+        report.worktrees_removed,
+        std::slice::from_ref(&stray_review)
+    );
+    assert!(!stray_review.exists());
+    let task = rig.task().await;
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert!(rig.worktree().is_dir(), "the task keeps its worktree");
+    assert!(
+        git(&rig.worktree(), &["status", "--porcelain"])
+            .trim()
+            .is_empty(),
+        "the half-done work is checkpointed"
+    );
+
+    rig.coder_writes("pub fn hello() {}\n");
+    rig.agents.push(approve());
+    rig.start();
+    rig.settles(TaskStatus::MergeReady).await;
+    rig.shutdown.take().map(|s| s.send(true));
+    if let Some(handle) = rig.handle.take() {
+        let _ = handle.await;
+    }
+    assert_eq!(rig.remote_file(), "pub fn hello() {}");
+    let pull = rig
+        .repo
+        .list::<PullRequestRecord>()
+        .await
+        .unwrap()
+        .remove(0);
+    rig.repo
+        .update::<PullRequestRecord>(&pull.id, |p| p.state = PrState::Merged)
+        .await
+        .unwrap();
+    rig.repo
+        .update::<TaskRecord>(TASK, |t| t.status = TaskStatus::Merged)
+        .await
+        .unwrap();
+
+    let sync = Arc::new(MarkdownSync::new(rig.repo.clone(), &rig.root));
+    let orchestrator = Arc::new(Orchestrator::new(rig.repo.clone(), sync.clone()));
+    let gate = VerifyGate::new(
+        rig.repo.clone(),
+        orchestrator.clone(),
+        sync,
+        rig.root.clone(),
+        rig.root.join("code"),
+        None,
+    );
+    assert_eq!(gate.tick().await.unwrap(), Verified::Skipped);
+    let (cleaned, state) = Cleaner::new(
+        orchestrator,
+        rig.repo.clone(),
+        LocalRemoteGit,
+        rig.root.join("code"),
+        rig.root.join(".factory"),
+        Arc::new(|| 2_000_000_000.0),
+    )
+    .with_base_branch("trunk".into())
+    .cleanup(CleanupRequest {
+        target: CleanupTarget::Sprint(SPRINT.into()),
+        actor: Actor {
+            kind: ActorKind::System,
+            id: "orchestrator".into(),
+        },
+        waive_gates: false,
+        current_job_started_at: None,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(state.status, FactoryStatus::Idle);
+    assert_eq!(cleaned.local_branches_deleted, [BRANCH]);
+    assert_eq!(
+        cleaned.remote_branches_deleted.first().map(String::as_str),
+        Some(BRANCH)
+    );
+    let code = rig.root.join("code");
+    assert!(git(&code, &["status", "--porcelain"]).trim().is_empty());
+    assert!(
+        git(&code, &["branch", "--list", "foundry/*"])
+            .trim()
+            .is_empty()
+    );
+    assert!(git(&code, &["branch", "--list", "trunk"]).contains("trunk"));
+    let remote = rig.root.join("remote.git");
+    assert!(
+        git(&remote, &["branch", "--list", "foundry/*"])
+            .trim()
+            .is_empty()
+    );
+    for kind in ["coding", "review"] {
+        let left: Vec<_> = fs::read_dir(rig.root.join(".factory/worktrees").join(kind))
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "{kind}: {left:?}");
+    }
+    let actions = rig.audit_actions().await;
+    for action in [
+        "recovery.slot_cleared",
+        "recovery.run_closed",
+        "recovery.worktree_removed",
+        "recovery.task_requeued",
+        "orchestrator.cleanup",
+    ] {
+        assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
+    }
 }

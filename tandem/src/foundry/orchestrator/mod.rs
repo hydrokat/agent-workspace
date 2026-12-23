@@ -13,6 +13,7 @@ pub mod plan_diff;
 pub mod plan_review;
 pub mod planner;
 pub mod preempt;
+pub mod recovery;
 pub mod scheduler;
 pub mod staging;
 pub mod state_machine;

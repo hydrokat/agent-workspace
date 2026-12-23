@@ -273,7 +273,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
     }
 
     /// The task's coding worktree, recorded on the task, which leaves the queue. A
-    /// task that runs again, after an answer, goes back into the worktree it has.
+    /// task that runs again goes back into the worktree it has, or into one opened
+    /// again from its branch when the folder is gone.
     async fn cut(&self, sprint: &str, task: &TaskRecord) -> Result<Worktree, OrchestratorError> {
         let git = self.git.clone();
         let (sprint, slug, base) = (
@@ -286,8 +287,12 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             .clone()
             .zip(task.branch_name.clone())
             .filter(|(path, _)| std::path::Path::new(path).is_dir());
+        let branch_kept = earlier.is_none() && task.branch_name.is_some();
         let worktree = tokio::task::spawn_blocking(move || match earlier {
             Some((path, branch)) => git.existing(std::path::Path::new(&path), &branch),
+            None if branch_kept => git
+                .reopen(&sprint, &slug)
+                .or_else(|_| git.coding(&sprint, &slug, &base)),
             None => git.coding(&sprint, &slug, &base),
         })
         .await

@@ -16,7 +16,7 @@ use super::scheduler::task_slug;
 use super::state_machine::{OrchestratorError, TransitionCommand};
 use super::{Orchestrator, TransitionRequest};
 use crate::factory::broker::git::{AllowedGitSubcommand, GitError};
-use crate::foundry::git::refs::is_foundry_branch;
+use crate::foundry::git::refs::{coding_branch, is_foundry_branch};
 use crate::foundry::git::worktrees::{GitRunner, valid_ident};
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
@@ -26,6 +26,9 @@ pub const ARTIFACT_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_REPORTED_LINES: usize = 20;
 const REMOTE_GONE: &str = "remote ref does not exist";
 const WAIVER: &str = "the cleanup waiver";
+const KINDS: [&str; 2] = ["coding", "review"];
+pub const CLEAN_AGAIN: &str = "Clean up again";
+pub const LEAVE_IT: &str = "Leave it to me";
 
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
@@ -75,6 +78,8 @@ pub struct CleanupReport {
     pub local_branches_deleted: Vec<String>,
     pub remote_branches_deleted: Vec<String>,
     pub remote_failures: Vec<String>,
+    /// Branches left alone because a pull request on them is still open.
+    pub branches_kept: Vec<String>,
     pub artifacts_purged: usize,
     pub tmp_purged: usize,
 }
@@ -91,6 +96,7 @@ pub struct Cleaner<D: FoundryDb, G: GitRunner + 'static> {
     repo_path: PathBuf,
     factory_dir: PathBuf,
     clock: Clock,
+    base_branch: Option<String>,
 }
 
 impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
@@ -109,7 +115,14 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
             repo_path,
             factory_dir,
             clock,
+            base_branch: None,
         }
+    }
+
+    /// The branch pull requests merge into, which cleanup never deletes.
+    pub fn with_base_branch(mut self, base: String) -> Self {
+        self.base_branch = Some(base);
+        self
     }
 
     async fn git(
@@ -142,8 +155,11 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         if fs::symlink_metadata(&root).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(unsafe_path(&root, "is a symlink"));
         }
-        let parent = path.parent();
-        if parent != Some(root.as_path()) && parent != Some(canonical_root.as_path()) {
+        let parents = self.worktree_parents(&root, &canonical_root)?;
+        if !path
+            .parent()
+            .is_some_and(|parent| parents.iter().any(|p| p == parent))
+        {
             return Err(unsafe_path(path, "not directly inside .factory/worktrees"));
         }
         let meta = match fs::symlink_metadata(path) {
@@ -155,25 +171,87 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
             return Err(unsafe_path(path, "not a real directory"));
         }
         let canonical = fs::canonicalize(path).map_err(|e| unsafe_path(path, &e.to_string()))?;
-        if canonical.parent() != Some(canonical_root.as_path()) {
+        if !canonical
+            .parent()
+            .is_some_and(|parent| parents.iter().any(|p| p == parent))
+        {
             return Err(unsafe_path(path, "resolves outside .factory/worktrees"));
         }
         Ok(Some(canonical))
+    }
+
+    /// `.factory/worktrees` and its `coding` and `review` folders, as written and
+    /// resolved. A folder that is a link is refused.
+    fn worktree_parents(
+        &self,
+        root: &Path,
+        canonical_root: &Path,
+    ) -> Result<Vec<PathBuf>, OrchestratorError> {
+        let mut parents = vec![root.to_path_buf(), canonical_root.to_path_buf()];
+        for kind in KINDS {
+            let dir = root.join(kind);
+            if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(unsafe_path(&dir, "is a symlink"));
+            }
+            parents.push(dir);
+            parents.push(canonical_root.join(kind));
+        }
+        Ok(parents)
+    }
+
+    /// What is still in `.factory/worktrees` after cleanup, besides its empty
+    /// `coding` and `review` folders.
+    fn leftovers(&self) -> Result<Vec<String>, OrchestratorError> {
+        let root = self.worktrees_root();
+        let mut left = Vec::new();
+        for (path, _) in entries(&root)? {
+            let kind = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if KINDS.contains(&kind) && path.is_dir() {
+                left.extend(
+                    entries(&path)?
+                        .into_iter()
+                        .map(|(p, _)| p.display().to_string()),
+                );
+            } else {
+                left.push(path.display().to_string());
+            }
+        }
+        left.sort();
+        Ok(left)
     }
 
     async fn plan(&self, target: &CleanupTarget) -> Result<Plan, OrchestratorError> {
         let id = target.id();
         let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
         let own_prefix = format!("foundry/sprint-{id}-");
+        let (own, own_dir) = match target {
+            CleanupTarget::Sprint(_) => (own_prefix.clone(), format!("foundry/sprint-{id}/")),
+            CleanupTarget::Hotfix(_) => (own_prefix.clone(), format!("foundry/hotfix-{id}/")),
+        };
         let mut branches = BTreeSet::new();
         let mut paths: Vec<PathBuf> = Vec::new();
         let root = self.worktrees_root();
-        for task in tasks.iter().filter(|t| t.sprint.as_deref() == Some(id)) {
+        let ours: Vec<&TaskRecord> = tasks
+            .iter()
+            .filter(|t| t.sprint.as_deref() == Some(id))
+            .collect();
+        for task in &ours {
             let slug = task_slug(task);
             branches.insert(format!("{own_prefix}{slug}"));
             paths.push(root.join(format!("wt-sprint-{id}-task-{slug}")));
+            if matches!(target, CleanupTarget::Sprint(_)) && coding_branch(id, &slug).is_ok() {
+                if task.branch_name.is_none() {
+                    branches.insert(format!("{own_dir}{slug}"));
+                }
+                paths.push(root.join("coding").join(format!("{id}-{slug}")));
+            }
             if let Some(branch) = &task.branch_name {
-                if !is_foundry_branch(branch) || !branch.starts_with(&own_prefix) {
+                if !is_foundry_branch(branch)
+                    || !(branch.starts_with(&own) || branch.starts_with(&own_dir))
+                {
                     return Err(OrchestratorError::Unsafe(format!(
                         "task {} names the branch {branch:?}, which is not one of this sprint's",
                         task.id
@@ -188,6 +266,14 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         if matches!(target, CleanupTarget::Hotfix(_)) {
             branches.insert(format!("foundry/hotfix-{id}"));
             paths.push(root.join(format!("wt-hotfix-{id}")));
+        }
+        let task_ids: BTreeSet<&str> = ours.iter().map(|t| t.id.as_str()).collect();
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        for pull in pulls
+            .iter()
+            .filter(|p| p.task.as_deref().is_some_and(|t| task_ids.contains(t)))
+        {
+            paths.push(root.join("review").join(format!("pr-{}", pull.pr_number)));
         }
         if let Some(bad) = branches.iter().find(|b| !is_foundry_branch(b)) {
             return Err(OrchestratorError::Unsafe(format!(
@@ -241,6 +327,40 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
                         || pr.staging_status.eq_ignore_ascii_case("not_configured")
                 }),
         })
+    }
+
+    /// Cleans up the current sprint once the factory is in `CLEANUP`, as the
+    /// system. Nothing runs while the question a blocked cleanup asked is open,
+    /// or after the user answered it to leave the cleanup to them.
+    pub async fn clean_if_due(&self) -> Result<Option<CleanupReport>, OrchestratorError> {
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        let (FactoryStatus::Cleanup, Some(sprint)) = (state.status, state.current_sprint.clone())
+        else {
+            return Ok(None);
+        };
+        let asked = self
+            .repo
+            .get::<QuestionRecord>(&cleanup_question_id(&sprint))
+            .await
+            .map_err(storage)?;
+        let again = asked.as_ref().is_none_or(|q| {
+            q.status == QuestionStatus::Answered && q.answer.as_deref() == Some(CLEAN_AGAIN)
+        });
+        if !again {
+            return Ok(None);
+        }
+        let (report, _) = self
+            .cleanup(CleanupRequest {
+                target: CleanupTarget::Sprint(sprint),
+                actor: Actor {
+                    kind: ActorKind::System,
+                    id: "cleanup".to_string(),
+                },
+                waive_gates: false,
+                current_job_started_at: None,
+            })
+            .await?;
+        Ok(Some(report))
     }
 
     pub async fn cleanup(
@@ -318,8 +438,18 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
             .git(AllowedGitSubcommand::Status, vec!["--porcelain".into()])
             .await
             .map_err(git_error)?;
-        if !porcelain.trim().is_empty() {
-            let lines: Vec<&str> = porcelain.lines().take(MAX_REPORTED_LINES).collect();
+        let leftovers = self.leftovers()?;
+        if !porcelain.trim().is_empty() || !leftovers.is_empty() {
+            let lines: Vec<String> = porcelain
+                .lines()
+                .map(str::to_string)
+                .chain(
+                    leftovers
+                        .iter()
+                        .map(|path| format!("left in .factory/worktrees: {path}")),
+                )
+                .take(MAX_REPORTED_LINES)
+                .collect();
             self.repo
                 .audit(
                     actor,
@@ -329,6 +459,7 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
                 )
                 .await
                 .map_err(storage)?;
+            self.ask_about(&id, &lines).await?;
             return Err(OrchestratorError::Git(format!(
                 "the working tree is not clean after cleanup:\n{}",
                 lines.join("\n")
@@ -342,7 +473,8 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
                 &id,
                 json!({
                     "sprint": id,
-                    "worktrees": report.worktrees_removed.len(),
+                    "worktrees": report.worktrees_removed,
+                    "branches_kept": report.branches_kept,
                     "local_branches": report.local_branches_deleted,
                     "remote_branches": report.remote_branches_deleted,
                     "remote_failures": report.remote_failures,
@@ -367,6 +499,34 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
             }
         };
         Ok((report, state))
+    }
+
+    /// The question that lists what cleanup left behind. The factory stays in
+    /// `CLEANUP` until the user answers it.
+    async fn ask_about(&self, id: &str, lines: &[String]) -> Result<(), OrchestratorError> {
+        self.repo
+            .put(QuestionRecord {
+                id: cleanup_question_id(id),
+                sprint: Some(id.to_string()),
+                task: None,
+                kind: QuestionKind::Decision,
+                prompt: format!(
+                    "Cleanup of {id} left these behind, so the sprint is not finished:\n{}",
+                    lines.join("\n")
+                ),
+                options: vec![CLEAN_AGAIN.to_string(), LEAVE_IT.to_string()],
+                answer: None,
+                kb_checked_paths: Vec::new(),
+                kb_vagueness_reason: None,
+                status: QuestionStatus::Pending,
+                actor: Actor {
+                    kind: ActorKind::System,
+                    id: "cleanup".to_string(),
+                },
+                severity: Some(QuestionSeverity::Escalated),
+            })
+            .await
+            .map_err(storage)
     }
 
     async fn remove_worktrees(
@@ -395,7 +555,23 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         plan: &Plan,
         report: &mut CleanupReport,
     ) -> Result<(), OrchestratorError> {
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        let open: BTreeSet<&str> = pulls
+            .iter()
+            .filter(|p| p.state == PrState::Open)
+            .map(|p| p.head_branch.as_str())
+            .collect();
+        let mut doomed = Vec::new();
         for branch in &plan.branches {
+            if open.contains(branch.as_str())
+                || self.base_branch.as_deref() == Some(branch.as_str())
+            {
+                report.branches_kept.push(branch.clone());
+            } else {
+                doomed.push(branch.clone());
+            }
+        }
+        for branch in &doomed {
             let listed = self
                 .git(
                     AllowedGitSubcommand::Branch,
@@ -424,7 +600,7 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         if !remotes.lines().any(|line| line.trim() == "origin") {
             return Ok(());
         }
-        for branch in &plan.branches {
+        for branch in &doomed {
             let deleted = self
                 .git(
                     AllowedGitSubcommand::Push,
@@ -444,6 +620,11 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         }
         Ok(())
     }
+}
+
+/// The question a blocked cleanup of `id` asks.
+pub fn cleanup_question_id(id: &str) -> String {
+    format!("question-cleanup-{id}")
 }
 
 fn git_error(error: GitError) -> OrchestratorError {

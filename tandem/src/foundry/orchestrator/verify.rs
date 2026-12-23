@@ -308,6 +308,11 @@ impl<D: FoundryDb> VerifyGate<D> {
         Ok(())
     }
 
+    /// A status note to the chat from the loop that runs the gate.
+    pub async fn notify(&self, text: String) -> Result<(), VerifyError> {
+        self.note(None, text).await
+    }
+
     /// Tells the chat why verification cannot go on, such as a probe the user
     /// did not allow.
     pub async fn report(&self, error: &VerifyError) -> Result<(), VerifyError> {

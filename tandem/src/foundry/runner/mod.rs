@@ -191,6 +191,7 @@ pub struct AgentHandle {
     run_id: String,
     commands: mpsc::UnboundedSender<HostCommand>,
     end: watch::Receiver<Option<RunEnd>>,
+    pid: Option<u32>,
 }
 
 /// The runner's side of an [`AgentHandle`].
@@ -209,6 +210,7 @@ impl AgentHandle {
                 run_id: run_id.into(),
                 commands: command_tx,
                 end: end_rx,
+                pid: None,
             },
             RunControl {
                 commands: command_rx,
@@ -219,6 +221,18 @@ impl AgentHandle {
 
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// The handle of a run whose process is `pid`, for the slot to record.
+    pub fn with_pid(mut self, pid: Option<u32>) -> Self {
+        self.pid = pid;
+        self
+    }
+
+    /// The run's process, when it has one. Only shown and recorded: nothing ever
+    /// signals a process by a recorded id, which may since belong to another one.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// Asks the run to stop. Returns at once; [`AgentHandle::wait`] reports the end.
