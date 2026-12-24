@@ -5,7 +5,7 @@
 - **Status**: {{status}}
 - **Start Date**: {{start_date}}
 - **End Date**: {{end_date}}
-- **Target Window**: 1 Week (7 Days)
+- **Target Window**: {{window}}
 - **AI-Assisted Capacity Limit**: {{capacity_days}} Days
 - **Committed Capacity**: [Committed Days] Days
 - **Total Phases**: [Total Phases Count]
