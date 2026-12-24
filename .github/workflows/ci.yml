@@ -76,6 +76,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Foundry offline E2E
+        run: cargo test --locked --test e2e_factory
+        timeout-minutes: 10
 
   tandem-macos:
     runs-on: macos-latest

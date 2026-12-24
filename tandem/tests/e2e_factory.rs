@@ -4,433 +4,321 @@
 //! ready for the user's `/merge`. It never merges.
 #![cfg(unix)]
 
-use std::collections::VecDeque;
+#[path = "common/foundry_e2e.rs"]
+mod foundry_e2e;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tandem::factory::broker::git::{AllowedGitSubcommand, GitError, run_git_with_config};
-use tandem::foundry::forge::mock::{ForgeCall, MockForge};
-use tandem::foundry::forge::{Check, ReviewVerdict as PostedVerdict};
-use tandem::foundry::git::worktrees::{GitRunner, SystemGit, WorktreeManager};
-use tandem::foundry::git::{GitManager, HARDENED_CONFIG};
+use foundry_e2e::*;
+use tandem::foundry::config::StagingSettings;
+use tandem::foundry::forge::ReviewVerdict as PostedVerdict;
+use tandem::foundry::forge::mock::ForgeCall;
+use tandem::foundry::forge::{MergeState, Mergeable, ReviewDecision};
+use tandem::foundry::git::GitManager;
+use tandem::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::orchestrator::build_gate::{BuildGate, BuildStep};
 use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
-use tandem::foundry::orchestrator::delivery::{ChecksReport, Delivery, DeliveryConfig, HostChecks};
+use tandem::foundry::orchestrator::intake::IdeaIntake;
+use tandem::foundry::orchestrator::merge::{MergeProbe, Readiness};
+use tandem::foundry::orchestrator::plan_review::{PlanResult, PlanReview};
+use tandem::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use tandem::foundry::orchestrator::preempt::{PreemptConfig, Preemptor};
 use tandem::foundry::orchestrator::recovery::Recovery;
-use tandem::foundry::orchestrator::supervisor::{CodingDone, Supervisor, SupervisorConfig};
 use tandem::foundry::orchestrator::verify::{Verified, VerifyGate};
 use tandem::foundry::runner::RunnerEvent;
-use tandem::foundry::runner::events::{Finding, FindingSeverity};
 use tandem::foundry::runner::mock::MockAgentRunner;
-use tandem::foundry::runner::session::{RunnerConfig, WorkerRunner};
+use tandem::foundry::runner::session::WorkerRunner;
+use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::models::*;
-use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::MarkdownSync;
-use tandem::foundry::store::{FakeFoundryDb, bootstrap};
-use tandem::prs::{CiFailureKind, CiStatus, VcsProvider};
-use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tandem::foundry::tui::actions::{Action, Executor, Reply};
+use tandem::prs::{CliRun, CliRunner};
 
-const SPRINT: &str = "s-030-demo";
-const TASK: &str = "p-001-demo/t-001";
-const BRANCH: &str = "foundry/sprint-s-030-demo/p-001-t-001";
+const REPORT: &str = "# Feasibility: greetings\n<!-- feasibility: {\"verdict\": \"feasible\", \"effort\": \"S\", \"recommended\": \"A\", \"unknowns\": 0} -->\n\n**Verdict**: Feasible — two functions\n**Effort**: S — small\n\n## Approaches\n| | Approach | Pros | Cons | Effort |\n|---|---|---|---|---|\n| A (Recommended) | Two functions | a | b | S |\n\n## Risks & regressions\n- none known\n";
+const PHASE: &str = "p-001-greetings";
 
-/// Pushes to the test's bare remote, which is on local disk: the Foundry's own
-/// runner refuses `file://` remotes.
-struct LocalRemoteGit;
-
-impl GitRunner for LocalRemoteGit {
-    fn run(
-        &self,
-        subcommand: AllowedGitSubcommand,
-        args: &[&str],
-        cwd: &Path,
-    ) -> Result<String, GitError> {
-        let config: Vec<&str> = HARDENED_CONFIG
-            .iter()
-            .copied()
-            .filter(|setting| *setting != "protocol.file.allow=never")
-            .collect();
-        run_git_with_config(&config, subcommand, args, cwd, Duration::from_secs(15))
+/// The planner's spec: two tasks that touch nothing of each other's.
+fn write_plan(root: &Path) {
+    let dir = root.join("specs").join(PHASE);
+    fs::create_dir_all(&dir).unwrap();
+    let tasks = [
+        ("t-001", "Add the greeting", "src/a.rs"),
+        ("t-002", "Add the farewell", "src/b.rs"),
+    ];
+    let mut plan = String::from("# Implementation Plan: Greetings\n\n## Tasks\n");
+    let mut manifest = Vec::new();
+    for (code, title, path) in tasks {
+        plan.push_str(&format!("- [ ] {code}: [New Feature] {title}\n"));
+        let body = format!(
+            "# {code}: {title}\n\n## Objectives\n- [ ] do it\n\n## Affected Paths\n- `{path}`\n\n\
+             ## Depends On\n- None\n\n## Status\n- [ ] Pending\n"
+        );
+        fs::write(dir.join(format!("{code}.md")), body).unwrap();
+        manifest.push(serde_json::json!({
+            "code": code, "title": title, "owned_paths": [path],
+            "depends_on": [], "verify_cmd": null
+        }));
     }
+    plan.push_str("\n## Open Questions\n- None\n");
+    fs::write(dir.join("impl.md"), plan).unwrap();
+    let manifest = serde_json::json!({ "tasks": manifest });
+    fs::write(dir.join("tasks.json"), manifest.to_string()).unwrap();
 }
 
-/// Host checks that fail on the attempts listed, and record every attempt.
-#[derive(Default)]
-struct ScriptedChecks {
-    failing: Mutex<VecDeque<bool>>,
-    runs: Mutex<Vec<PathBuf>>,
-}
-
-impl ScriptedChecks {
-    fn failing_first(times: usize) -> Self {
-        let checks = Self::default();
-        checks.failing.lock().unwrap().extend(vec![true; times]);
-        checks
-    }
-}
-
-impl HostChecks for ScriptedChecks {
-    fn run(&self, worktree: &Path, _attempt: u32) -> ChecksReport {
-        self.runs.lock().unwrap().push(worktree.to_path_buf());
-        if self.failing.lock().unwrap().pop_front().unwrap_or(false) {
-            ChecksReport::Failed {
-                summary: "test: 1 failed (exit 101): assertion left == right".into(),
+/// `gh`, as far as `/merge` uses it: it reads a request's head and merges its
+/// branch into the remote's `trunk`, through a clone of its own.
+fn gh(root: PathBuf, pulls: Vec<PullRequestRecord>) -> CliRunner {
+    Arc::new(move |_, args: &[String]| {
+        let number: u64 = args[2].parse().unwrap();
+        let pull = pulls.iter().find(|p| p.pr_number == number).unwrap();
+        let stdout = match args[1].as_str() {
+            "view" => serde_json::json!({
+                "headRefOid": pull.head_sha, "state": "OPEN", "isDraft": false
+            })
+            .to_string(),
+            "merge" => {
+                let clone = root.join("merger");
+                if !clone.exists() {
+                    git(&root, &["clone", "-q", "remote.git", "merger"]);
+                }
+                git(&clone, &["fetch", "-q", "origin"]);
+                git(&clone, &["reset", "-q", "--hard", "origin/trunk"]);
+                git(
+                    &clone,
+                    &["merge", "-q", "--no-ff", "-m", "merge", &pull.head_sha],
+                );
+                git(&clone, &["push", "-q", "origin", "trunk"]);
+                String::new()
             }
-        } else {
-            ChecksReport::Passed {
-                summary: "test: ok".into(),
-            }
-        }
-    }
+            other => panic!("unexpected gh {other}: {args:?}"),
+        };
+        Ok(CliRun {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    })
 }
 
-fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
+#[tokio::test]
+async fn e2e_happy_path_full_delivery() {
+    let mut rig = Rig::empty(ScriptedChecks::default()).await;
+    let root = rig.root.clone();
+    let code = root.join("code");
+    // The dashboard knows the repository by a forge URL; pushes stay on disk.
+    let remote = root.join("remote.git");
+    git(
+        &code,
+        &["remote", "set-url", "origin", "https://github.com/o/r.git"],
     );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn slot(index: u32, tech_role: &str) -> AgentSlot {
-    AgentSlot {
-        id: format!("slot-{index}"),
-        slot_index: index,
-        dwarf_name: format!("Dwarf {index}"),
-        dwarf_role: "Mason".into(),
-        tech_role: tech_role.into(),
-        role: SlotRole::for_tech_role(tech_role),
-        status: SlotStatus::IdlePub,
-        current_task: None,
-        pid: None,
-        heartbeat_at: None,
-        room: "pub".into(),
-        pos_x: 0,
-        pos_y: 0,
-        activity: "idle".into(),
-        mood: "ok".into(),
-        last_task: None,
-        prs_merged: 0,
+    git(
+        &code,
+        &["config", "remote.origin.pushurl", remote.to_str().unwrap()],
+    );
+    git(&code, &["config", "protocol.https.allow", "never"]);
+    for dir in ["specs/feasibility", "sprints", "codebase-symlinks"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
     }
-}
+    std::os::unix::fs::symlink(&code, root.join("codebase-symlinks/code")).unwrap();
+    let ignored = "code/\nremote.git/\nmerger/\n.factory/\ncodebase-symlinks/\n";
+    fs::write(root.join(".gitignore"), ignored).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-qm", "init"]);
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".into(),
+    };
 
-fn task() -> TaskRecord {
-    TaskRecord {
-        id: TASK.into(),
-        spec: Some("p-001-demo".into()),
-        sprint: Some(SPRINT.into()),
-        code: "t-001".into(),
-        title: "Add the greeting".into(),
-        file_path: None,
-        content_hash: None,
-        owned_paths: vec!["src/a.rs".into()],
-        depends_on: Vec::new(),
-        verify_cmd: None,
-        status: TaskStatus::Queued,
-        objectives_done: 0,
-        objectives_total: 1,
-        progress_pct: 0.0,
-        worktree_path: None,
-        branch_name: None,
-        retry_count: 0,
-        review_rounds: 0,
-    }
-}
+    let sync = Arc::new(MarkdownSync::new(rig.repo.clone(), &root));
+    let orchestrator = Arc::new(Orchestrator::new(rig.repo.clone(), sync.clone()));
+    let planner = Arc::new(Planner::new(
+        rig.repo.clone(),
+        Arc::new(rig.agents.clone()),
+        root.clone(),
+        PlannerConfig::default(),
+    ));
+    let intake = IdeaIntake::new(
+        rig.repo.clone(),
+        orchestrator.clone(),
+        planner.clone(),
+        root.clone(),
+    );
+    let workspace = root.clone();
+    rig.agents.push_effect(vec![completed()], move || {
+        fs::write(workspace.join("specs/feasibility/greetings.md"), REPORT).unwrap();
+    });
+    intake.submit("add greetings", &user).await.unwrap();
+    intake.drain().await.unwrap();
+    intake
+        .choose("I#1", "Two functions (recommended)", &user)
+        .await
+        .unwrap();
+    let workspace = root.clone();
+    rig.agents
+        .push_effect(vec![completed()], move || write_plan(&workspace));
+    let review = PlanReview::new(
+        rig.repo.clone(),
+        orchestrator.clone(),
+        planner,
+        sync.clone(),
+        root.clone(),
+    )
+    .with_lint(Arc::new(|_, _| Ok(())));
+    let planned = review.plan("idea-1").await.unwrap();
+    assert!(matches!(planned, PlanResult::Ready { .. }), "{planned:?}");
 
-fn completed() -> RunnerEvent {
-    RunnerEvent::Completed {
-        summary: "done".into(),
-        files_changed: vec!["src/a.rs".into()],
-    }
-}
-
-fn approve() -> Vec<RunnerEvent> {
-    vec![RunnerEvent::ReviewResult {
-        approved: true,
-        findings: Vec::new(),
-    }]
-}
-
-fn reject(comment: &str) -> Vec<RunnerEvent> {
-    vec![RunnerEvent::ReviewResult {
-        approved: false,
-        findings: vec![Finding {
-            file: "src/a.rs".into(),
-            line: Some(1),
-            severity: FindingSeverity::High,
-            blocking: true,
-            comment: comment.into(),
-        }],
-    }]
-}
-
-fn failed_ci(job: &str) -> Vec<Check> {
-    vec![Check {
-        id: job.into(),
-        run_id: format!("run-{job}"),
-        name: "test".into(),
-        workflow: "ci".into(),
-        status: CiStatus::Failed,
-        conclusion: Some("failure".into()),
-        failure: Some(CiFailureKind::CodeDefect),
-        started_at: None,
-        completed_at: None,
-        url: String::new(),
-    }]
-}
-
-struct Rig {
-    root: PathBuf,
-    repo: Repo<FakeFoundryDb>,
-    agents: MockAgentRunner,
-    forge: Arc<MockForge>,
-    checks: Arc<ScriptedChecks>,
-    shutdown: Option<watch::Sender<bool>>,
-    handle: Option<
-        JoinHandle<Result<(), tandem::foundry::orchestrator::state_machine::OrchestratorError>>,
-    >,
-    _done: Option<mpsc::Receiver<CodingDone>>,
-    coders: usize,
-    workers: Option<Arc<WorkerRunner<FakeFoundryDb, MockAgentRunner>>>,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        if let Some(shutdown) = &self.shutdown {
-            let _ = shutdown.send(true);
-        }
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-impl Rig {
-    async fn new(checks: ScriptedChecks) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("foundry-e2e-{}", uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(root.join("code")).unwrap();
-        let root = root.canonicalize().unwrap();
-        let code = root.join("code");
-        let remote = root.join("remote.git");
-        git(
-            &root,
-            &[
-                "init",
-                "-q",
-                "--bare",
-                "-b",
-                "trunk",
-                remote.to_str().unwrap(),
-            ],
+    let build = BuildGate::new(
+        rig.repo.clone(),
+        orchestrator.clone(),
+        sync.clone(),
+        root.clone(),
+    )
+    .with_sprint_tool(Arc::new(|root: &Path, _change| {
+        let dir = root.join("sprints").join(SPRINT);
+        fs::create_dir_all(&dir).unwrap();
+        let text = format!(
+            "# Sprint {SPRINT}\n\n## Metadata\n- **Sprint**: {SPRINT}\n- **Status**: open\n\n\
+             ## Prioritized Scope (MoSCoW & RICE)\n\n| Phase | MoSCoW |\n|---|---|\n| {PHASE} | Must Have |\n"
         );
-        git(&code, &["init", "-q", "-b", "trunk"]);
-        git(&code, &["config", "user.name", "t"]);
-        git(&code, &["config", "user.email", "t@example.com"]);
-        fs::write(code.join("README.md"), "demo\n").unwrap();
-        git(&code, &["add", "README.md"]);
-        git(&code, &["commit", "-qm", "init"]);
-        git(
-            &code,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&code, &["push", "-q", "origin", "trunk"]);
-        bootstrap::ensure_factory_layout(&root).unwrap();
-        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
-        for record in [slot(0, "orchestrator"), slot(1, "backend"), slot(3, "qa")] {
-            repo.put(record).await.unwrap();
-        }
-        repo.put(task()).await.unwrap();
-        Self {
-            root,
-            repo: repo.clone(),
-            agents: MockAgentRunner::new().recording(repo),
-            forge: Arc::new(
-                MockForge::new()
-                    .with_provider(VcsProvider::GitHub)
-                    .with_next_number(7)
-                    .with_git(LocalRemoteGit),
-            ),
-            checks: Arc::new(checks),
-            shutdown: None,
-            handle: None,
-            _done: None,
-            coders: 1,
-            workers: None,
-        }
-    }
+        fs::write(dir.join("sprint.md"), text).unwrap();
+        Ok(serde_json::json!({ "sprint": SPRINT }))
+    }));
+    let BuildStep::Offered { question, .. } = build.build(None, &user).await.unwrap() else {
+        panic!("a plan in no sprint is offered one")
+    };
+    let card: QuestionRecord = rig.repo.get(&question).await.unwrap().unwrap();
+    let step = build
+        .settle(&question, &card.options[0], &user)
+        .await
+        .unwrap();
+    assert!(matches!(step, Some(BuildStep::Built { .. })), "{step:?}");
 
-    /// A second coder and an independent task, `t-002`, that owns `src/b.rs`.
-    async fn with_sibling(mut self) -> Self {
-        self.repo.put(slot(2, "backend")).await.unwrap();
-        let mut sibling = task();
-        sibling.id = "p-001-demo/t-002".into();
-        sibling.code = "t-002".into();
-        sibling.title = "Add the farewell".into();
-        sibling.owned_paths = vec!["src/b.rs".into()];
-        self.repo.put(sibling).await.unwrap();
-        self.coders = 2;
-        self
-    }
-
-    fn worktree(&self) -> PathBuf {
-        self.root
-            .join(".factory/worktrees/coding")
-            .join(format!("{SPRINT}-p-001-t-001"))
-    }
-
-    /// A coder run that writes `text` to `src/a.rs` in the task's worktree.
-    fn coder_writes(&self, text: &'static str) {
-        let file = self.worktree().join("src/a.rs");
-        self.agents.push_effect(vec![completed()], move || {
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(&file, text).unwrap();
+    // Both coders write their own file; a reviewer's checkout is left alone.
+    for _ in 0..4 {
+        let mut events = vec![completed()];
+        events.extend(approve());
+        rig.agents.push_effect_in(events, |checkout: &Path| {
+            let name = checkout.file_name().unwrap().to_string_lossy().into_owned();
+            for (task, file) in [("p-001-t-001", "a"), ("p-001-t-002", "b")] {
+                if name == format!("{SPRINT}-{task}") {
+                    fs::create_dir_all(checkout.join("src")).unwrap();
+                    let text = format!("pub fn {file}() {{}}\n");
+                    fs::write(checkout.join(format!("src/{file}.rs")), text).unwrap();
+                }
+            }
         });
     }
+    rig.repo.put(slot(2, "backend")).await.unwrap();
+    rig.coders = 2;
+    rig.start();
+    let tasks = [format!("{PHASE}/t-001"), format!("{PHASE}/t-002")];
+    for task in &tasks {
+        rig.reaches(task, TaskStatus::MergeReady).await;
+    }
+    assert!(rig.forge.merge_calls().is_empty(), "the loop never merges");
+    rig.stop().await;
 
-    fn start(&mut self) {
-        let sync = Arc::new(MarkdownSync::new(self.repo.clone(), &self.root));
-        let workers = Arc::new(WorkerRunner::new(
-            self.repo.clone(),
-            sync,
-            self.root.join(".factory"),
-            Arc::new(self.agents.clone()),
-            None,
-            RunnerConfig::default(),
-        ));
-        self.workers = Some(workers.clone());
-        let git = Arc::new(GitManager::new(
-            self.root.join("code"),
-            self.root.join(".factory"),
-            SystemGit,
-        ));
-        let delivery = Delivery::new(
-            self.repo.clone(),
-            workers.clone(),
-            self.forge.clone(),
-            git.clone(),
-            self.checks.clone(),
-            DeliveryConfig {
-                base_branch: "trunk".into(),
-                review_cycle_cap: 3,
-                ci_fix_cap: 3,
-                ci_poll: Duration::from_millis(10),
-                ci_timeout: Duration::from_secs(10),
-                tick: Duration::from_millis(10),
+    let pulls: Vec<PullRequestRecord> = rig.repo.list().await.unwrap();
+    assert_eq!(pulls.len(), 2, "{pulls:?}");
+    for pull in &pulls {
+        rig.forge.set_merge_state(
+            pull.pr_number,
+            MergeState {
+                open: true,
+                draft: false,
+                mergeable: Mergeable::Yes,
+                blocked: false,
+                review: ReviewDecision::None,
+                head_sha: pull.head_sha.clone(),
             },
         );
-        let (done_tx, done) = mpsc::channel(4);
-        let supervisor = Supervisor::new(
-            self.repo.clone(),
-            workers,
-            git,
-            SupervisorConfig {
-                base_branch: "trunk".into(),
-                coders: self.coders,
-                tick: Duration::from_millis(20),
-                max_workers: 5,
+    }
+    let probe: Arc<dyn MergeProbe> = rig.forge.clone();
+    let runner = gh(root.clone(), pulls.clone());
+    let executor = Executor::new(rig.repo.clone(), sync.clone(), root.clone())
+        .with_env(Arc::new(env))
+        .with_pane_role(Arc::new(|_| None))
+        .with_probes(Arc::new(move |_, _| Some(probe.clone())))
+        .with_merge_runner(Arc::new(move |_| runner.clone()));
+    for pull in &pulls {
+        let pr_id = pull.id.clone();
+        let checked = executor
+            .execute(Action::CheckMerge {
+                pr_id: pr_id.clone(),
+                force: false,
+            })
+            .await;
+        let [
+            Reply::MergeChecked {
+                readiness: Readiness::Ready { evidence },
+                ..
             },
-            done_tx,
-        )
-        .with_delivery(Arc::new(delivery));
-        let (shutdown, rx) = watch::channel(false);
-        let (_nudge, nudges) = mpsc::channel(1);
-        self.handle = Some(tokio::spawn(supervisor.run(nudges, rx)));
-        self.shutdown = Some(shutdown);
-        self._done = Some(done);
+        ] = checked.as_slice()
+        else {
+            panic!("{checked:?}")
+        };
+        let merged = executor
+            .execute(Action::Merge {
+                pr_id,
+                evidence: evidence.clone(),
+            })
+            .await;
+        assert!(matches!(merged.as_slice(), [Reply::Said(_)]), "{merged:?}");
+    }
+    for file in ["src/a.rs", "src/b.rs"] {
+        git(&remote, &["cat-file", "-e", &format!("trunk:{file}")]);
     }
 
-    async fn executing(&self) {
-        let mut state = self.repo.factory_state().await.unwrap();
-        state.status = FactoryStatus::ExecutingSprint;
-        state.current_sprint = Some(SPRINT.into());
-        self.repo.put(state).await.unwrap();
-    }
+    let gate = VerifyGate::new(
+        rig.repo.clone(),
+        orchestrator.clone(),
+        sync,
+        root.clone(),
+        code.clone(),
+        Some(StagingSettings {
+            deploy_workflow: None,
+            health_url: Some(healthy_server()),
+            probe_argv: None,
+            timeout_secs: 10,
+        }),
+    );
+    let verified = gate.tick().await.unwrap();
+    assert!(matches!(verified, Verified::Healthy { .. }), "{verified:?}");
 
-    async fn task(&self) -> TaskRecord {
-        self.repo.get::<TaskRecord>(TASK).await.unwrap().unwrap()
-    }
+    let (_, state) = Cleaner::new(
+        orchestrator,
+        rig.repo.clone(),
+        LocalRemoteGit,
+        code.clone(),
+        root.join(".factory"),
+        Arc::new(|| 2_000_000_000.0),
+    )
+    .with_base_branch("trunk".into())
+    .cleanup(CleanupRequest {
+        target: CleanupTarget::Sprint(SPRINT.into()),
+        actor: Actor {
+            kind: ActorKind::System,
+            id: "orchestrator".into(),
+        },
+        waive_gates: false,
+        current_job_started_at: None,
+    })
+    .await
+    .unwrap();
 
-    /// Waits for the task to settle in `status`, failing on any other end state.
-    async fn settles(&self, status: TaskStatus) -> TaskRecord {
-        for _ in 0..1500 {
-            let task = self.task().await;
-            if task.status == status {
-                return task;
-            }
-            assert!(
-                !matches!(task.status, TaskStatus::Failed | TaskStatus::Merged)
-                    && (status == TaskStatus::BlockedUser
-                        || task.status != TaskStatus::BlockedUser),
-                "task ended {:?} waiting for {status:?}; audit: {:?}",
-                task.status,
-                self.audit_actions().await
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!(
-            "task never reached {status:?}: {:?}; audit: {:?}",
-            self.task().await.status,
-            self.audit_actions().await
-        );
-    }
+    assert_eq!(state.status, FactoryStatus::Idle);
+    rig.assert_no_leftovers();
+}
 
-    async fn audit_actions(&self) -> Vec<String> {
-        let mut rows: Vec<AuditRecord> = self.repo.list().await.unwrap();
-        rows.sort_by(|a, b| a.at.total_cmp(&b.at));
-        rows.into_iter().map(|a| a.action).collect()
-    }
-
-    async fn cycles(&self) -> Vec<ReviewCycleRecord> {
-        let mut cycles: Vec<ReviewCycleRecord> = self.repo.list().await.unwrap();
-        cycles.sort_by_key(|c| c.round);
-        cycles
-    }
-
-    fn pushes(&self) -> usize {
-        self.forge
-            .calls()
-            .iter()
-            .filter(|c| matches!(c, ForgeCall::Push { .. }))
-            .count()
-    }
-
-    fn remote_file(&self) -> String {
-        git(
-            &self.root.join("remote.git"),
-            &["show", &format!("{BRANCH}:src/a.rs")],
-        )
-    }
-
-    fn prompts(&self, role: SlotRole) -> Vec<String> {
-        self.agents
-            .requests()
-            .into_iter()
-            .filter(|r| r.role == role)
-            .map(|r| r.prompt)
-            .collect()
-    }
-
-    async fn slot(&self, index: u32) -> AgentSlot {
-        self.repo
-            .get::<AgentSlot>(&format!("slot-{index}"))
-            .await
-            .unwrap()
-            .unwrap()
-    }
+#[test]
+fn the_harness_passes_no_forge_token_on() {
+    assert_eq!(env("GH_TOKEN"), None);
 }
 
 #[tokio::test]
@@ -916,26 +804,7 @@ async fn e2e_crash_recovery_and_cleanup() {
         cleaned.remote_branches_deleted.first().map(String::as_str),
         Some(BRANCH)
     );
-    let code = rig.root.join("code");
-    assert!(git(&code, &["status", "--porcelain"]).trim().is_empty());
-    assert!(
-        git(&code, &["branch", "--list", "foundry/*"])
-            .trim()
-            .is_empty()
-    );
-    assert!(git(&code, &["branch", "--list", "trunk"]).contains("trunk"));
-    let remote = rig.root.join("remote.git");
-    assert!(
-        git(&remote, &["branch", "--list", "foundry/*"])
-            .trim()
-            .is_empty()
-    );
-    for kind in ["coding", "review"] {
-        let left: Vec<_> = fs::read_dir(rig.root.join(".factory/worktrees").join(kind))
-            .unwrap()
-            .collect();
-        assert!(left.is_empty(), "{kind}: {left:?}");
-    }
+    rig.assert_no_leftovers();
     let actions = rig.audit_actions().await;
     for action in [
         "recovery.slot_cleared",
@@ -974,19 +843,7 @@ async fn e2e_non_blocking_user_decision() {
     let blocked = rig.settles(TaskStatus::BlockedUser).await;
     assert_eq!(blocked.id, TASK);
     let sibling = "p-001-demo/t-002";
-    let mut ready = None;
-    for _ in 0..500 {
-        let task: TaskRecord = rig.repo.get(sibling).await.unwrap().unwrap();
-        if task.status == TaskStatus::MergeReady {
-            ready = Some(task);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        ready.is_some(),
-        "the sibling reached its merge while the task waited"
-    );
+    rig.reaches(sibling, TaskStatus::MergeReady).await;
     let slots: Vec<AgentSlot> = rig.repo.list().await.unwrap();
     assert!(
         slots
@@ -1084,31 +941,6 @@ impl Rig {
         .with_checkpoints(Arc::new(GitManager::new(code, factory, SystemGit)))
     }
 
-    async fn task_named(&self, id: &str) -> TaskRecord {
-        self.repo.get::<TaskRecord>(id).await.unwrap().unwrap()
-    }
-
-    async fn reaches(&self, id: &str, status: TaskStatus) -> TaskRecord {
-        for _ in 0..3000 {
-            let task = self.task_named(id).await;
-            if task.status == status {
-                return task;
-            }
-            assert!(
-                !matches!(task.status, TaskStatus::Failed | TaskStatus::BlockedUser),
-                "{id} ended {:?}; audit: {:?}",
-                task.status,
-                self.audit_actions().await
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!(
-            "{id} never reached {status:?}: {:?}; audit: {:?}",
-            self.task_named(id).await.status,
-            self.audit_actions().await
-        );
-    }
-
     /// Two coders mid-task, each with a half-written file.
     async fn two_coding(mut self) -> Self {
         self = self.with_sibling().await;
@@ -1118,12 +950,7 @@ impl Rig {
         self.start();
         for (task, dir, file) in [(TASK, "p-001-t-001", "a"), (OTHER, "p-001-t-002", "b")] {
             self.reaches(task, TaskStatus::Coding).await;
-            for _ in 0..500 {
-                if self.agents.requests().len() == 2 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            self.spawned(2).await;
             let dir = self.worktrees().join(format!("coding/{SPRINT}-{dir}"));
             fs::create_dir_all(dir.join("src")).unwrap();
             fs::write(dir.join(format!("src/{file}.rs")), "// half\n").unwrap();
@@ -1319,12 +1146,7 @@ async fn a_worker_that_saves_its_work_for_a_hotfix_is_not_delivered() {
     rig.executing().await;
     rig.start();
     rig.settles(TaskStatus::Coding).await;
-    for _ in 0..500 {
-        if !rig.agents.requests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    rig.spawned(1).await;
     fs::create_dir_all(rig.worktree().join("src")).unwrap();
     fs::write(rig.worktree().join("src/a.rs"), "// half\n").unwrap();
     rig.script_hotfix();
