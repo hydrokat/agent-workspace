@@ -3,7 +3,7 @@ use crate::sources::specs::read_file_capped;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const DEFAULT_CAPACITY_DAYS: f64 = 5.0;
+const DEFAULT_CAPACITY_DAYS: f64 = 10.0;
 const WONT_HAVE: &str = "Won't Have";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

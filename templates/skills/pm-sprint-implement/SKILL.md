@@ -136,6 +136,7 @@ Every task executed under `/pm-sprint-implement` must satisfy the full `/spec-im
      ```bash
      python3 .agents/skills/spec-planner/scripts/specs.py compile all
      ```
+   - If the user wants to close the sprint now, run `/pm-sprint-close` before pruning, because its closing meeting reads the task files.
    - Perform a guarded dry run of phase pruning scoped strictly to the sprint's own phases (using phase names from `sprints.py show`):
      ```bash
      python3 .agents/skills/spec-planner/scripts/specs.py prune --phases <sprint-phases...>
@@ -152,7 +153,7 @@ Every task executed under `/pm-sprint-implement` must satisfy the full `/spec-im
      ```
      Remind the user to commit the deletion, since git is the restore point.
    - If the user declines or nothing is eligible, say so and proceed without deleting. Only the orchestrator session may perform pruning; subagents never prune.
-   - Present a completion summary to the user and recommend running `/pm-sprint-close` to finalize deliverables and produce stakeholder close reports.
+   - Present a completion summary to the user and recommend running `/pm-sprint-close` if the sprint is still open. It holds the closing meeting and writes the sprint retrospective and the minutes of the meeting.
 
 ## Mandates
 

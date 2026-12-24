@@ -248,7 +248,7 @@ your-project-agent-workspace/
 │   ├── best-practices/                # Operating principles
 │   ├── business-flows/                # Your project-specific flows (never touched by update)
 │   └── context-history/
-├── sprints/                           # 1-week sprints (s-###-<slug>/ with sprint.md, BRD, FRD, FSD)
+├── sprints/                           # 2-week sprints (s-###-<slug>/ with sprint.md, BRD, FRD, FSD)
 │   └── README.md
 ├── specs/                             # Your implementation plans (never touched by update)
 │   └── in-progress.md                 # Live list of active tasks/specs, per-task next steps
@@ -302,11 +302,12 @@ Skills in `.agents/skills/` are triggered by name in Claude Code, Antigravity, C
 
 | Command | What it does |
 |---|---|
-| `/pm-new-sprint` | Plan a 1-week sprint with RICE + MoSCoW prioritization, capacity check, and HTML stakeholder docs (BRD, FRD, FSD) |
+| `/pm-new-sprint` | Plan a 2-week sprint with RICE + MoSCoW prioritization, capacity check, and HTML stakeholder docs (BRD, FRD, FSD) |
 | `/pm-sprint-explain [sprint]` | Explain sprint value, business goals, scope, and MoSCoW deliverables in plain language |
 | `/pm-sprint-lock [sprint]` | Lock sprint scope to prevent ad-hoc additions; freeze commitments |
 | `/pm-sprint-unlock [sprint]` | Unlock a locked sprint with user confirmation and logged rationale |
-| `/pm-sprint-close [sprint]` | Close completed sprint, evaluate deliverables, and handle carry-over |
+| `/pm-sprint-close [sprint]` | Handle carry-over, hold a closing meeting between the team roles, write the sprint retrospective and minutes, and close the sprint |
+| `/pm-sprint-cleanup [range]` | Delete completed sprints and their specs closed at least 1 week, 1 month, 3 months, or 1 year ago, after a dry run and confirmation; incomplete work is never deleted |
 | `/pm-sprint-implement [sprint]` | Implement sprint phases in MoSCoW order with multi-agent collision prevention and wave isolation |
 | `/pm-sprint-status [sprint]` | Live sprint dashboard with active agent claims, deliverables, and sequential/parallel ETAs |
 | `/pm-sprint-list` | List all historical, active, and planned sprints |
@@ -593,7 +594,7 @@ macOS (Homebrew) is tested; Linux (apt, dnf) is covered by stubbed tests only.
 
 The window shows the agent sidebar on the left, the agent grid in the main area, and the status window below. The status window features six tabs:
 - **Status:** live agent sessions, active claims, repository branches and worktrees, and sprint progress summary.
-- **Sprint:** the active 1-week sprint in full, tracking capacity vs committed days, task progress, days left, and phase progress in MoSCoW order.
+- **Sprint:** the active sprint in full, tracking capacity vs committed days, task progress, days left, and phase progress in MoSCoW order.
 - **Spec:** ongoing specification phases with their branch strategy, progress bar, task status ordered by task id with in-progress marker `▶`, and next-up labelling.
 - **Task:** ongoing tasks with objective checklist progress, owning session and pane, heartbeat age, branch, worktree, claimed paths, and next step from `in-progress.md`. Press `Alt+g` to jump to the owning agent's tmux pane.
 - **Queries:** non-blocking questions queued by your agents.

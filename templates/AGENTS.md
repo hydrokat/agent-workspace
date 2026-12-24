@@ -17,7 +17,7 @@ n/a
 - **[`/codebase-symlinks`](./codebase-symlinks/)**: **Linked Codebases.** Symlinked sibling repositories for adjacent project context.
 - **[`/knowledgebase`](./knowledgebase/)**: **Reference Material.** Contains guidelines, best practices, and historical context.
 - **[`/specs`](./specs/)**: **Active Task Tracking.** Implementation plans (`impl.md`), task-specific breakdowns, and `in-progress.md` tracking all work currently underway.
-- **[`/sprints`](./sprints/)**: **Sprint Planning & Governance.** Active and historical 1-week sprint directories (`s-###-<slug>/`) with BRD, FRD, FSD deliverables.
+- **[`/sprints`](./sprints/)**: **Sprint Planning & Governance.** Active and historical 2-week sprint directories (`s-###-<slug>/`) with BRD, FRD, FSD, retrospective, and minutes deliverables.
 - **[`/.tmp`](./.tmp/)**: **Agent Working Files.** Scratch space for in-progress agent output. Safe to delete at any time.
 - **`src/`**: (Optional) Application or library source code.
 
@@ -136,7 +136,7 @@ For opencode, model ids are `provider/model` (for example `anthropic/claude-sonn
 | `frontend-dev` | Sonnet 4.6 | 2.0 Flash | `gpt-5.3-codex` | `anthropic/claude-sonnet-4-6` | Component + UI work; hands-on coding in Codex |
 | `qa-engineer` | Sonnet 4.6 | 2.0 Flash | `gpt-5.3-codex` | `anthropic/claude-sonnet-4-6` | Test generation, debugging, and validation workflows |
 | `business-analyst` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Requirements, specs, and structured documentation |
-| `project-manager` | Sonnet 4.6 | 2.5 Pro | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Sprint governance, 1-week capacity planning, RICE/MoSCoW |
+| `project-manager` | Sonnet 4.6 | 2.5 Pro | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Sprint governance, 2-week capacity planning, RICE/MoSCoW |
 | `generalist` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4-mini` | `anthropic/claude-sonnet-4-6` | Batch/broad tasks; speed matters |
 | `technical-writer` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Writing quality; balanced polish and cost |
 | `terminal-agent` | Haiku 4.5 | 2.0 Flash Lite | `gpt-5.4-mini` | `anthropic/claude-haiku-4-5` | Fast shell execution; lightweight subagent fit |

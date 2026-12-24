@@ -7,7 +7,7 @@
 
 ## Lock Governance Invariant
 
-Sprint scope is frozen for the active 1-week cycle. No new normal feature phases or spec additions may be added until the current sprint closes and the next sprint opens.
+Sprint scope is frozen for the active sprint. No new normal feature phases or spec additions may be added until the current sprint closes and the next sprint opens.
 
 ### Emergency Hotfix Bypass Policy
 

@@ -54,3 +54,12 @@ A script that deletes must not decide what to delete:
 - Test against real, hand-written files, not only the templates. A `## Status` line can be free text, so status resolution falls back to the plan's Timeline label.
 - Never find a Markdown section with `str.partition("## Status")` or a bare regex. The heading text also appears in prose and in code fences. Scan lines, skip fenced blocks, and require the heading at the start of a line.
 - `argparse` treats a leading `-` argument as an option and exits 2 with usage on stderr, not JSON. Tests for invalid ids should not use `-x`-style values.
+
+## Scripts that delete
+
+As in `sprints.py cleanup`:
+- **Bind the deletion to what the user saw.** The dry run returns an id made from the exact list and the current commit. `--apply` works the list out again and refuses when the id differs.
+- **"Clean" in git is not "restorable".** `git status --porcelain` hides ignored files, so add `--ignored`. A repository nested inside the directory also looks clean, but its history would be lost: look for mode `160000` in `git ls-files -s`.
+- **Move aside, then delete.** Rename the directory first, so a failure never leaves half of it in place and a second run can finish.
+- **Write the log before the deletion**, with the commit to restore from.
+- **Measure age from the recorded event.** Planned dates can lie far from what happened: a sprint often closes before its End Date.

@@ -9,7 +9,7 @@ This skill manages requests to unlock a locked sprint (`locked` -> `open`). Beca
 
 ## Agent Mandates
 
-- **Strict PM Skepticism**: Unlocking an active sprint is not recommended. Actively explain the risks (capacity overrun, review bottlenecks, broken 1-week timeline).
+- **Strict PM Skepticism**: Unlocking an active sprint is not recommended. Actively explain the risks (capacity overrun, review bottlenecks, broken sprint timeline).
 - **Mandatory Double-Check**: Never unlock automatically. Require explicit user confirmation (`--confirm`) and a non-empty business justification (`--reason`).
 
 ## Workflows

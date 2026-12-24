@@ -63,7 +63,7 @@ For each selected phase:
 - Determine MoSCoW priority (default: `Should Have`).
 - Use default RICE scores: Reach 100, Impact 1.0, Confidence 0.8, Effort calculated at 0.5 days per task (or from scan).
 - Enforce the sprint capacity gate:
-  - Standard budget: 5.0 days AI-assisted human capacity.
+  - Standard budget: 10.0 days AI-assisted human capacity.
   - Limit: at most 3 phases and 15 tasks.
   - Must Have tasks must not exceed 70% of total capacity.
   - If the selection exceeds capacity, display the overload warning and require an explicit "yes, overload" response from the user before proceeding.

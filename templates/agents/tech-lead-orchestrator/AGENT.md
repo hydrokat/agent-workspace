@@ -52,7 +52,7 @@ Act as the senior technical lead and system architect for complex work. This age
 
 Primary team:
 
-- `project-manager` for sprint planning, 1-week AI capacity limits, RICE and MoSCoW prioritization, scope lock governance, and stakeholder deliverable tracking
+- `project-manager` for sprint planning, 2-week AI capacity limits, RICE and MoSCoW prioritization, scope lock governance, and stakeholder deliverable tracking
 - `business-analyst` for requirement gathering, specs, business flows, and knowledgebase updates
 - `technical-writer` for documentation, README updates, and non-spec docs
 - `senior-backend-dev` for Laravel, PHP, APIs, database, and server-side logic

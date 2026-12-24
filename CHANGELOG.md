@@ -43,6 +43,19 @@
 - **Foundry questions (Version impact: Patch)**: a task waiting on an open question stays `BLOCKED_USER` when its Markdown is read again, instead of going back to the queue before the question is answered.
 - **`gh` and `glab` runs (Version impact: Patch)**: a run is retried briefly when Linux reports the program busy (`ETXTBSY`), which happens when the file was just written or replaced, so it no longer fails as "could not be run".
 
+## [1.34.0] — 2026-12-24
+
+### Added
+
+- **Sprint retrospective and minutes of the meeting (`p-046`, Version impact: Minor)**: `/pm-sprint-close` now holds a closing meeting between the team roles (project manager, business analyst, tech lead, developer, QA, and others by the work done), each run as its own agent where the CLI allows it. The project manager writes `sprint-retrospective.html` and `minutes-of-the-meeting.html`. The new `sprints.py closing-docs` creates both with the facts of the sprint filled in.
+- **`/pm-sprint-cleanup`**: deletes completed sprints and their specs that were closed at least 1 week, 1 month, 3 months, 1 year, or a custom time ago. It shows a dry run, asks once, deletes, and reports. Anything incomplete, claimed, in progress, needed by unfinished work, shared with a sprint that stays, or not committed to git is kept, with the reason. `sprints/cleanup-log.md` names the commit to restore each entry from, and sprint and phase numbers in it are never used again.
+
+### Changed
+
+- **Sprints hold 10 effort-days over 2 weeks**, instead of 5 over 1 week. A sprint still holds at most 3 phases and 15 tasks, and a single phase above 5 days or 12 tasks is still split. Existing sprints keep the limit and dates in their `sprint.md`.
+- **`sprints.py close` refuses to close a sprint** until its retrospective and minutes are finished, also with `--carry-over`. Sprints that are already closed are not affected.
+- `sprints.py create` rejects a `--start` or `--end` that is not a `YYYY-MM-DD` date.
+
 ## [1.33.0] — 2026-12-12
 
 ### Added

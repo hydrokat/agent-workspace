@@ -60,7 +60,7 @@ def test_pm_backlogs_skill_assets_and_metadata() -> None:
     assert "name: pm-backlogs" in text
     assert "/pm-backlogs" in text
     assert "sprints.py backlog" in text
-    assert "5.0" in text  # Capacity limit
+    assert "10.0 days" in text  # Capacity limit
     assert "Must Have" in text
     assert "pm-new-sprint" in text
     assert "sprint.md" in text
@@ -69,14 +69,14 @@ def test_pm_backlogs_skill_assets_and_metadata() -> None:
 def test_commands_catalog_includes_pm_backlogs(workspace: Path) -> None:
     res = out(run(workspace, "commands"))
     cmds = {c["command"]: c for c in res["commands"]}
-    assert len(res["commands"]) == 10
+    assert len(res["commands"]) == 11
     assert "/pm-backlogs" in cmds
     assert cmds["/pm-backlogs"]["usable"] is True
 
-    # Check pm-commands docs say ten
+    # Check pm-commands docs say eleven
     pm_cmds_skill = (SKILLS_DIR / "pm-commands/SKILL.md").read_text(encoding="utf-8")
-    assert "nine" not in pm_cmds_skill.lower()
-    assert "ten" in pm_cmds_skill.lower()
+    assert " ten " not in pm_cmds_skill.lower()
+    assert "eleven" in pm_cmds_skill.lower()
 
 
 def test_backlog_add_phase_lint_end_to_end(workspace: Path) -> None:

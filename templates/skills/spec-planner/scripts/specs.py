@@ -126,6 +126,7 @@ METADATA_ALIASES = {
 STATUSES = ("Pending", "In Progress", "Blocked", "In Review", "Done")
 TYPES = ("New Feature", "Enhancement", "Bug Fix")
 DELIVERY = "Delivery"
+CLEANUP_ROW_RE = re.compile(r"^\| \d{4}-\d{2}-\d{2} \| phase \| p-(\d{3})-[a-z0-9-]+ \|", re.MULTILINE)
 PHASE_DIR_RE = re.compile(r"^p-(\d{3})-[a-z0-9-]+$")
 LEGACY_DIR_RE = re.compile(r"^phase-(\d{3})(?:-[a-z0-9-]+)?$")
 NUMBER_ARG_RE = re.compile(r"^(?:p-|phase-)?(\d{1,3})$")
@@ -753,9 +754,7 @@ def cmd_show(args: argparse.Namespace) -> None:
 
 
 def cmd_next_phase(args: argparse.Namespace) -> None:
-    specs = find_specs(args.root)
-    numbers = [phase_number(d.name) for d in phase_dirs(specs)]
-    emit({"next": f"{max(numbers, default=0) + 1:03d}"})
+    emit({"next": f"{next_phase_number(find_specs(args.root)):03d}"})
 
 
 def cmd_next_task(args: argparse.Namespace) -> None:
@@ -826,8 +825,15 @@ def check_branch(value: str, label: str) -> str:
     return value
 
 
+def deleted_phase_numbers(specs: Path) -> list[int]:
+    log = specs.parent / "sprints" / "cleanup-log.md"
+    if log.is_symlink() or not log.is_file():
+        return []
+    return [int(n) for n in CLEANUP_ROW_RE.findall(log.read_text(encoding="utf-8", errors="replace"))]
+
+
 def next_phase_number(specs: Path) -> int:
-    return max((phase_number(d.name) for d in phase_dirs(specs)), default=0) + 1
+    return max([*(phase_number(d.name) for d in phase_dirs(specs)), *deleted_phase_numbers(specs)], default=0) + 1
 
 
 def cmd_new_phase(args: argparse.Namespace) -> None:
