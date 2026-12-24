@@ -32,7 +32,7 @@ use self::state_machine::{Facts, FoundryPhase, OrchestratorError, TransitionComm
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::{MarkdownSync, SyncReport};
-use crate::foundry::store::{FoundryDb, FoundryDbError};
+use crate::foundry::store::{FoundryDb, FoundryDbError, Write};
 
 const INBOX_CAPACITY: usize = 32;
 const STATE_SUBJECT: &str = "factory_state:main";
@@ -58,6 +58,7 @@ pub(crate) enum StateEffect {
     Preempt {
         frame: PreemptFrame,
         hotfix_sprint: String,
+        records: Vec<Write>,
     },
     /// With `HotfixCompleted`: pop the top frame and restore its spec and sprint.
     Resume,
@@ -239,6 +240,7 @@ impl<D: FoundryDb> Orchestrator<D> {
             StateEffect::Preempt {
                 frame,
                 hotfix_sprint,
+                ..
             } => {
                 updated.preempt_stack.push(frame.clone());
                 updated.current_sprint = Some(hotfix_sprint.clone());
@@ -247,6 +249,7 @@ impl<D: FoundryDb> Orchestrator<D> {
             StateEffect::PlannedSpec(spec) => updated.current_spec = Some(spec.clone()),
             StateEffect::Resume => {
                 if let Some(frame) = updated.preempt_stack.pop() {
+                    updated.rebase_due.extend(frame.paused_tasks);
                     updated.current_spec = frame.spec_id;
                     updated.current_sprint = frame.sprint_id;
                 }
@@ -271,8 +274,33 @@ impl<D: FoundryDb> Orchestrator<D> {
             )
             .await
             .map_err(storage)?;
-        self.repo.put(updated.clone()).await.map_err(storage)?;
+        let mut writes = vec![self.repo.upsert_write(updated.clone()).map_err(storage)?];
+        match effect {
+            StateEffect::Preempt { records, .. } => writes.extend(records),
+            StateEffect::Resume => writes.extend(self.unpaused(&updated).await?),
+            StateEffect::None | StateEffect::PlannedSpec(_) => {}
+        }
+        self.repo.db().apply(writes).await.map_err(storage)?;
         Ok(updated)
+    }
+
+    /// The write that reopens the sprint a resumed hotfix had paused.
+    async fn unpaused(&self, state: &FactoryState) -> Result<Option<Write>, OrchestratorError> {
+        let Some(sprint) = &state.current_sprint else {
+            return Ok(None);
+        };
+        match self
+            .repo
+            .get::<SprintRecord>(sprint)
+            .await
+            .map_err(storage)?
+        {
+            Some(mut record) if record.status == preempt::PAUSED_SPRINT => {
+                record.status = "open".to_string();
+                Ok(Some(self.repo.upsert_write(record).map_err(storage)?))
+            }
+            _ => Ok(None),
+        }
     }
 
     async fn decide(

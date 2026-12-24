@@ -715,6 +715,10 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerControl for WorkerRunner<D, R
         Ok(())
     }
 
+    fn is_running(&self, slot: &AgentSlot) -> bool {
+        locked(&self.live).contains_key(&slot.slot_index)
+    }
+
     /// Stops the worker's agent; the run is recorded as preempted.
     fn interrupt(&self, slot: &AgentSlot) -> Result<(), OrchestratorError> {
         let control = self.control_for(slot)?;

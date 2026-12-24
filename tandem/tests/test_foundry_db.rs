@@ -310,6 +310,7 @@ async fn every_record_type_round_trips_through_the_schema() {
         paused_at: 12.0,
         phase: Some(FactoryStatus::ExecutingSprint),
         hotfix_id: Some("hf-1".into()),
+        checkpoints: Vec::new(),
     });
     repo.put(state.clone()).await.unwrap();
     assert_eq!(repo.factory_state().await.unwrap(), state);
@@ -450,6 +451,7 @@ async fn preempt_stack_is_last_in_first_out_under_concurrency() {
         paused_at: 1.0,
         phase: None,
         hotfix_id: None,
+        checkpoints: Vec::new(),
     };
     repo.push_preempt(frame("first")).await.unwrap();
     let handles: Vec<_> = (0..20)

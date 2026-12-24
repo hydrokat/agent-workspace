@@ -17,12 +17,13 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::kb_resolver::KbResolver;
+use super::preempt::CHECKPOINT_MESSAGE;
 use super::recovery::Recovery;
 use super::scheduler::{TaskScheduler, answers_for, task_slug};
 use super::state_machine::OrchestratorError;
 use crate::foundry::config::FactoryConfig;
-use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::{GitRunner, Worktree};
+use crate::foundry::git::{GitManager, Rebase};
 use crate::foundry::runner::session::{RunOutcome, WorkerRunner, WorkerSpec};
 use crate::foundry::runner::{AgentRunner, RunStatus};
 use crate::foundry::store::models::*;
@@ -101,12 +102,16 @@ pub async fn claim_slot<D: FoundryDb>(
     task: &str,
     role: SlotRole,
 ) -> Result<Option<u32>, OrchestratorError> {
+    // A slot a hotfix took from its worker is free for the hotfix's own runs.
+    let preempting =
+        repo.factory_state().await.map_err(storage)?.status == FactoryStatus::HotfixPreempt;
     let _writes = repo.write_guard().await;
     let mut slots: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
     slots.sort_by_key(|slot| slot.slot_index);
     let Some(mut slot) = slots.into_iter().find(|slot| {
         slot_role(slot) == Some(role)
-            && slot.status == SlotStatus::IdlePub
+            && (slot.status == SlotStatus::IdlePub
+                || (preempting && slot.status == SlotStatus::PausedHotfix))
             && slot.current_task.is_none()
     }) else {
         return Ok(None);
@@ -195,6 +200,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), OrchestratorError> {
         let mut runs = Runs::new();
+        // The sprint the runs in flight belong to.
+        let mut running = None;
         let mut tick = tokio::time::interval(self.config.tick);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -219,7 +226,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 Some(()) = nudges.recv() => {}
                 _ = tick.tick() => {}
             }
-            if let Err(error) = self.dispatch(&mut runs).await {
+            if let Err(error) = self.dispatch(&mut runs, &mut running).await {
                 self.repo
                     .audit(
                         system(),
@@ -240,16 +247,25 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         Ok(())
     }
 
-    /// Starts the next ready task when a sprint is executing and a coder is free.
-    async fn dispatch(&self, runs: &mut Runs) -> Result<(), OrchestratorError> {
+    /// Starts the next ready task when a sprint or a hotfix is executing and a
+    /// coder is free. A hotfix first stops what is left of the interrupted sprint,
+    /// such as a delivery waiting for CI.
+    async fn dispatch(
+        &self,
+        runs: &mut Runs,
+        running: &mut Option<String>,
+    ) -> Result<(), OrchestratorError> {
         let state = self.repo.factory_state().await.map_err(storage)?;
-        if state.paused && !runs.is_empty() {
+        let preempted =
+            state.status == FactoryStatus::HotfixPreempt && *running != state.current_sprint;
+        if (state.paused || preempted) && !runs.is_empty() {
             return self.pause(runs).await;
         }
         if state.paused || runs.len() >= self.config.coders {
             return Ok(());
         }
-        let (FactoryStatus::ExecutingSprint, Some(sprint)) = (state.status, state.current_sprint)
+        let (FactoryStatus::ExecutingSprint | FactoryStatus::HotfixPreempt, Some(sprint)) =
+            (state.status, state.current_sprint)
         else {
             return Ok(());
         };
@@ -270,8 +286,18 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             let Some(slot) = claim_coder_slot(&self.repo, &task_id).await? else {
                 break;
             };
-            match self.cut(&sprint, &task).await {
-                Ok(worktree) => self.start(runs, task_id, slot, worktree),
+            let cut = match self.cut(&sprint, &task).await {
+                Ok(worktree) => self
+                    .rebase_after_hotfix(&task_id, &worktree)
+                    .await
+                    .map(|brief| (worktree, brief)),
+                Err(error) => Err(error),
+            };
+            match cut {
+                Ok((worktree, brief)) => {
+                    *running = Some(sprint.clone());
+                    self.start(runs, task_id, slot, worktree, brief);
+                }
                 Err(error) => self.refuse(&task_id, slot, error).await?,
             }
         }
@@ -344,7 +370,61 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         Ok(worktree)
     }
 
-    fn start(&self, runs: &mut Runs, task: String, slot: u32, worktree: Worktree) {
+    /// Puts a task a hotfix paused on top of the base branch as it is now. A
+    /// branch that is already pushed stays as it is, since pushes are never forced.
+    /// Returns what to tell the coder when the rebase conflicts.
+    async fn rebase_after_hotfix(
+        &self,
+        task: &str,
+        worktree: &Worktree,
+    ) -> Result<Option<String>, OrchestratorError> {
+        let due = self.repo.factory_state().await.map_err(storage)?.rebase_due;
+        if !due.iter().any(|id| id == task) {
+            return Ok(None);
+        }
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        let pushed = pulls
+            .iter()
+            .any(|p| p.state == PrState::Open && p.head_branch == worktree.branch);
+        let mut brief = None;
+        if !pushed {
+            let (git, path, base) = (
+                self.git.clone(),
+                worktree.path.clone(),
+                self.config.base_branch.clone(),
+            );
+            let rebase = tokio::task::spawn_blocking(move || {
+                git.checkpoint(&path, CHECKPOINT_MESSAGE)?;
+                git.rebase_onto(&path, &base)
+            })
+            .await
+            .map_err(|e| OrchestratorError::Git(e.to_string()))??;
+            if let Rebase::Conflicts { files } = rebase {
+                brief = Some(format!(
+                    "A hotfix changed {base}. Rebasing this branch onto {base} conflicts in: {}. \
+                     Rebase onto {base} and resolve the conflicts, keeping both changes.",
+                    files.join(", "),
+                    base = self.config.base_branch,
+                ));
+            }
+        }
+        self.repo
+            .update::<FactoryState>(FACTORY_STATE_ID, |state| {
+                state.rebase_due.retain(|id| id != task);
+            })
+            .await
+            .map_err(storage)?;
+        Ok(brief)
+    }
+
+    fn start(
+        &self,
+        runs: &mut Runs,
+        task: String,
+        slot: u32,
+        worktree: Worktree,
+        brief: Option<String>,
+    ) {
         let (workers, repo) = (self.workers.clone(), self.repo.clone());
         let (delivery, kb) = (self.delivery.clone(), self.kb.clone());
         runs.spawn(async move {
@@ -354,7 +434,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 worktree: worktree.path.clone(),
                 read_only: false,
                 answers: answers_for(&repo, &task).await.unwrap_or_default(),
-                brief: None,
+                brief,
             };
             let outcome = workers.run_worker(spec).await.map_err(|e| e.to_string());
             if outcome.is_err() {
@@ -366,8 +446,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             }
             let succeeded = question.is_none()
                 && matches!(&outcome, Ok(run) if run.status == RunStatus::Success);
+            // A worker that saved its work for a hotfix is not finished: its task
+            // is not delivered.
+            let paused = repo
+                .get::<AgentSlot>(&format!("slot-{slot}"))
+                .await
+                .is_ok_and(|s| s.is_some_and(|s| s.status == SlotStatus::PausedHotfix));
             let delivery = match delivery {
-                Some(delivery) if succeeded => Some(delivery.deliver(&task, slot, &worktree).await),
+                Some(delivery) if succeeded && !paused => {
+                    Some(delivery.deliver(&task, slot, &worktree).await)
+                }
                 _ => None,
             };
             CodingDone {

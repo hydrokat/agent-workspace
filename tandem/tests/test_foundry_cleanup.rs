@@ -753,6 +753,7 @@ async fn a_finished_hotfix_is_cleaned_and_the_interrupted_sprint_resumes() {
         paused_at: 1.0,
         phase: Some(FactoryStatus::ExecutingSprint),
         hotfix_id: Some("hf-1a2b3c4d".into()),
+        checkpoints: Vec::new(),
     });
     fx.repo.put(state).await.unwrap();
     let mut paused = AgentSlot {

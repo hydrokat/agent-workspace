@@ -14,11 +14,12 @@ use std::time::Duration;
 use tandem::factory::broker::git::{AllowedGitSubcommand, GitError, run_git_with_config};
 use tandem::foundry::forge::mock::{ForgeCall, MockForge};
 use tandem::foundry::forge::{Check, ReviewVerdict as PostedVerdict};
-use tandem::foundry::git::worktrees::{GitRunner, SystemGit};
+use tandem::foundry::git::worktrees::{GitRunner, SystemGit, WorktreeManager};
 use tandem::foundry::git::{GitManager, HARDENED_CONFIG};
 use tandem::foundry::orchestrator::Orchestrator;
 use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
 use tandem::foundry::orchestrator::delivery::{ChecksReport, Delivery, DeliveryConfig, HostChecks};
+use tandem::foundry::orchestrator::preempt::{PreemptConfig, Preemptor};
 use tandem::foundry::orchestrator::recovery::Recovery;
 use tandem::foundry::orchestrator::supervisor::{CodingDone, Supervisor, SupervisorConfig};
 use tandem::foundry::orchestrator::verify::{Verified, VerifyGate};
@@ -202,6 +203,7 @@ struct Rig {
     >,
     _done: Option<mpsc::Receiver<CodingDone>>,
     coders: usize,
+    workers: Option<Arc<WorkerRunner<FakeFoundryDb, MockAgentRunner>>>,
 }
 
 impl Drop for Rig {
@@ -267,6 +269,7 @@ impl Rig {
             handle: None,
             _done: None,
             coders: 1,
+            workers: None,
         }
     }
 
@@ -308,6 +311,7 @@ impl Rig {
             None,
             RunnerConfig::default(),
         ));
+        self.workers = Some(workers.clone());
         let git = Arc::new(GitManager::new(
             self.root.join("code"),
             self.root.join(".factory"),
@@ -1032,4 +1036,311 @@ async fn e2e_non_blocking_user_decision() {
         prompts.last().is_some_and(|p| p.contains("Keep it")),
         "the answer reaches the coder: {prompts:?}"
     );
+}
+
+const OTHER: &str = "p-001-demo/t-002";
+
+/// Writes each paused task's finished file, whichever run comes first, so the
+/// order the resumed coders and reviewers spawn in does not matter.
+fn finish_paused(worktrees: PathBuf) -> impl FnOnce() + Send + 'static {
+    move || {
+        for (task, file) in [("p-001-t-001", "a"), ("p-001-t-002", "b")] {
+            let dir = worktrees.join(format!("coding/{SPRINT}-{task}"));
+            let text = format!("pub fn {file}_done() {{}}\n");
+            fs::write(dir.join(format!("src/{file}.rs")), text).unwrap();
+        }
+    }
+}
+
+impl Rig {
+    fn worktrees(&self) -> PathBuf {
+        self.root.join(".factory/worktrees")
+    }
+
+    fn preemptor(
+        &self,
+    ) -> Preemptor<FakeFoundryDb, SystemGit, Arc<WorkerRunner<FakeFoundryDb, MockAgentRunner>>>
+    {
+        let sync = Arc::new(MarkdownSync::new(self.repo.clone(), &self.root));
+        let (code, factory) = (self.root.join("code"), self.root.join(".factory"));
+        Preemptor::new(
+            Arc::new(Orchestrator::new(self.repo.clone(), sync)),
+            self.repo.clone(),
+            Arc::new(WorktreeManager::new(
+                code.clone(),
+                factory.clone(),
+                SystemGit,
+            )),
+            self.workers.clone().expect("started"),
+            PreemptConfig {
+                checkpoint_timeout: Duration::from_millis(300),
+                poll_interval: Duration::from_millis(10),
+            },
+        )
+        .with_checkpoints(Arc::new(GitManager::new(code, factory, SystemGit)))
+    }
+
+    async fn task_named(&self, id: &str) -> TaskRecord {
+        self.repo.get::<TaskRecord>(id).await.unwrap().unwrap()
+    }
+
+    async fn reaches(&self, id: &str, status: TaskStatus) -> TaskRecord {
+        for _ in 0..3000 {
+            let task = self.task_named(id).await;
+            if task.status == status {
+                return task;
+            }
+            assert!(
+                !matches!(task.status, TaskStatus::Failed | TaskStatus::BlockedUser),
+                "{id} ended {:?}; audit: {:?}",
+                task.status,
+                self.audit_actions().await
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "{id} never reached {status:?}: {:?}; audit: {:?}",
+            self.task_named(id).await.status,
+            self.audit_actions().await
+        );
+    }
+
+    /// Two coders mid-task, each with a half-written file.
+    async fn two_coding(mut self) -> Self {
+        self = self.with_sibling().await;
+        self.agents.push_hold(Vec::new());
+        self.agents.push_hold(Vec::new());
+        self.executing().await;
+        self.start();
+        for (task, dir, file) in [(TASK, "p-001-t-001", "a"), (OTHER, "p-001-t-002", "b")] {
+            self.reaches(task, TaskStatus::Coding).await;
+            for _ in 0..500 {
+                if self.agents.requests().len() == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let dir = self.worktrees().join(format!("coding/{SPRINT}-{dir}"));
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(dir.join(format!("src/{file}.rs")), "// half\n").unwrap();
+        }
+        self
+    }
+
+    /// The hotfix's coder and reviewer.
+    fn script_hotfix(&self) {
+        let worktrees = self.worktrees();
+        self.agents.push_effect(vec![completed()], move || {
+            let hotfix = fs::read_dir(worktrees)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    name.starts_with("wt-hotfix-")
+                })
+                .expect("the hotfix worktree");
+            fs::write(hotfix.join("fix.rs"), "pub fn fix() {}\n").unwrap();
+        });
+        self.agents.push(approve());
+    }
+
+    fn script_resumed(&self) {
+        for _ in 0..4 {
+            let mut events = vec![completed()];
+            events.extend(approve());
+            self.agents
+                .push_effect(events, finish_paused(self.worktrees()));
+        }
+    }
+
+    /// Records the hotfix's request as merged, and `file` as what it put on the
+    /// local base branch.
+    async fn merge_hotfix(&self, hotfix: &str, file: &str, text: &str) {
+        let id = format!("{hotfix}/t-001");
+        let pull = self
+            .repo
+            .list::<PullRequestRecord>()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.task.as_deref() == Some(id.as_str()))
+            .expect("the hotfix request");
+        let code = self.root.join("code");
+        fs::create_dir_all(code.join(file).parent().unwrap()).unwrap();
+        fs::write(code.join(file), text).unwrap();
+        git(&code, &["add", file]);
+        git(&code, &["commit", "-qm", "hotfix merged"]);
+        self.repo
+            .update::<PullRequestRecord>(&pull.id, |p| p.state = PrState::Merged)
+            .await
+            .unwrap();
+        self.repo
+            .update::<TaskRecord>(&id, |t| t.status = TaskStatus::Merged)
+            .await
+            .unwrap();
+    }
+
+    /// Verifies and cleans the merged hotfix, which pops the stack.
+    async fn finish_hotfix(&self) {
+        let sync = Arc::new(MarkdownSync::new(self.repo.clone(), &self.root));
+        let orchestrator = Arc::new(Orchestrator::new(self.repo.clone(), sync.clone()));
+        let gate = VerifyGate::new(
+            self.repo.clone(),
+            orchestrator.clone(),
+            sync,
+            self.root.clone(),
+            self.root.join("code"),
+            None,
+        );
+        assert_eq!(gate.tick().await.unwrap(), Verified::Skipped);
+        assert_eq!(gate.tick().await.unwrap(), Verified::Idle, "verified once");
+        let cleaned = Cleaner::new(
+            orchestrator,
+            self.repo.clone(),
+            LocalRemoteGit,
+            self.root.join("code"),
+            self.root.join(".factory"),
+            Arc::new(|| 2_000_000_000.0),
+        )
+        .with_base_branch("trunk".into())
+        .clean_if_due()
+        .await
+        .unwrap();
+        assert!(cleaned.is_some(), "{:?}", self.audit_actions().await);
+    }
+}
+
+fn user() -> Actor {
+    Actor {
+        kind: ActorKind::User,
+        id: "me".into(),
+    }
+}
+
+#[tokio::test]
+async fn e2e_hotfix_preemption_and_resume() {
+    let rig = Rig::new(ScriptedChecks::default()).await.two_coding().await;
+    rig.script_hotfix();
+
+    let started = rig
+        .preemptor()
+        .trigger_hotfix(user(), "Fix the login crash", "trunk")
+        .await
+        .unwrap();
+
+    let state = rig.repo.factory_state().await.unwrap();
+    let frame = &state.preempt_stack[0];
+    assert_eq!(frame.checkpoints.len(), 2, "{frame:?}");
+    for checkpoint in &frame.checkpoints {
+        let subject = git(
+            &rig.root.join("code"),
+            &["log", "-1", "--format=%s", &checkpoint.sha],
+        );
+        assert_eq!(subject, "wip: preempt checkpoint");
+    }
+
+    let fix = format!("{}/t-001", started.id);
+    rig.reaches(&fix, TaskStatus::MergeReady).await;
+    let branch = format!("foundry/hotfix-{}", started.id);
+    let remote = rig.root.join("remote.git");
+    assert_eq!(
+        git(&remote, &["show", &format!("{branch}:fix.rs")]),
+        "pub fn fix() {}"
+    );
+    for task in [TASK, OTHER] {
+        assert_eq!(rig.task_named(task).await.status, TaskStatus::Queued);
+    }
+    assert!(
+        rig.forge.merge_calls().is_empty(),
+        "the hotfix waits for /merge"
+    );
+
+    rig.script_resumed();
+    rig.merge_hotfix(&started.id, "fix.rs", "pub fn fix() {}\n")
+        .await;
+    rig.finish_hotfix().await;
+
+    let state = rig.repo.factory_state().await.unwrap();
+    assert_eq!(state.status, FactoryStatus::ExecutingSprint);
+    assert_eq!(state.current_sprint.as_deref(), Some(SPRINT));
+    assert!(state.preempt_stack.is_empty());
+    for (id, file) in [(TASK, "a"), (OTHER, "b")] {
+        let task = rig.reaches(id, TaskStatus::MergeReady).await;
+        let branch = task.branch_name.unwrap();
+        let code = rig.root.join("code");
+        assert_eq!(
+            git(&remote, &["show", &format!("{branch}:src/{file}.rs")]),
+            format!("pub fn {file}_done() {{}}")
+        );
+        let subjects = git(&code, &["log", "--format=%s", &branch]);
+        assert!(subjects.contains("wip: preempt checkpoint"), "{subjects}");
+        assert!(subjects.contains("hotfix merged"), "rebased: {subjects}");
+    }
+    let actions = rig.audit_actions().await;
+    for action in ["orchestrator.hotfix_started", "orchestrator.hotfix_resumed"] {
+        assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_task_that_conflicts_with_the_hotfix_goes_back_to_its_coder() {
+    let rig = Rig::new(ScriptedChecks::default()).await.two_coding().await;
+    rig.script_hotfix();
+    let started = rig
+        .preemptor()
+        .trigger_hotfix(user(), "Fix it", "trunk")
+        .await
+        .unwrap();
+    rig.reaches(&format!("{}/t-001", started.id), TaskStatus::MergeReady)
+        .await;
+
+    rig.script_resumed();
+    rig.merge_hotfix(&started.id, "src/a.rs", "pub fn hotfixed() {}\n")
+        .await;
+    rig.finish_hotfix().await;
+    rig.reaches(OTHER, TaskStatus::MergeReady).await;
+
+    let told: Vec<String> = rig
+        .prompts(SlotRole::Coder)
+        .into_iter()
+        .filter(|p| p.contains("conflicts in: src/a.rs"))
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", rig.prompts(SlotRole::Coder));
+    assert!(told[0].contains(TASK), "{}", told[0]);
+}
+
+#[tokio::test]
+async fn a_worker_that_saves_its_work_for_a_hotfix_is_not_delivered() {
+    let mut rig = Rig::new(ScriptedChecks::default()).await;
+    rig.agents.push_until_told();
+    rig.executing().await;
+    rig.start();
+    rig.settles(TaskStatus::Coding).await;
+    for _ in 0..500 {
+        if !rig.agents.requests().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fs::create_dir_all(rig.worktree().join("src")).unwrap();
+    fs::write(rig.worktree().join("src/a.rs"), "// half\n").unwrap();
+    rig.script_hotfix();
+
+    let started = rig
+        .preemptor()
+        .trigger_hotfix(user(), "Fix it", "trunk")
+        .await
+        .unwrap();
+
+    rig.reaches(&format!("{}/t-001", started.id), TaskStatus::MergeReady)
+        .await;
+    assert_eq!(rig.agents.messages().len(), 1, "it was told to save");
+    assert_eq!(rig.task().await.status, TaskStatus::Queued);
+    let pushed: Vec<_> = rig
+        .forge
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, ForgeCall::Push { branch } if branch == BRANCH))
+        .collect();
+    assert!(pushed.is_empty(), "half-done work stays local: {pushed:?}");
 }

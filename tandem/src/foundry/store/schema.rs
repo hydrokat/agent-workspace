@@ -12,6 +12,7 @@ DEFINE FIELD OVERWRITE preempt_stack ON factory_state TYPE array<object>;
 DEFINE FIELD OVERWRITE preempt_stack.* ON factory_state TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE paused ON factory_state TYPE option<bool>;
 DEFINE FIELD OVERWRITE legacy_imported ON factory_state TYPE option<bool>;
+DEFINE FIELD OVERWRITE rebase_due ON factory_state TYPE option<array<string>>;
 
 DEFINE TABLE OVERWRITE spec SCHEMAFULL;
 DEFINE FIELD OVERWRITE file_path ON spec TYPE string;

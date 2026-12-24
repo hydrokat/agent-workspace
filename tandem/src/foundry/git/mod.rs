@@ -87,12 +87,28 @@ impl<G: GitRunner> GitManager<G> {
             return Err(unsafe_path());
         }
         let real = fs::canonicalize(path).map_err(|_| unsafe_path())?;
+        if self.is_hotfix_checkout(&real) {
+            return Ok(real);
+        }
         for kind in ["coding", "review"] {
             if real.parent() == Some(self.kind_root(kind)?.as_path()) {
                 return Ok(real);
             }
         }
         Err(unsafe_path())
+    }
+
+    /// The `wt-hotfix-<id>` checkout a hotfix is coded in, directly under the
+    /// worktrees root.
+    fn is_hotfix_checkout(&self, real: &Path) -> bool {
+        let named = real
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("wt-hotfix-"));
+        named
+            && self
+                .kind_root("coding")
+                .is_ok_and(|coding| coding.parent() == real.parent())
     }
 
     fn add(&self, path: PathBuf, branch: &str, base: &str) -> Result<Worktree, OrchestratorError> {
@@ -195,7 +211,8 @@ impl<G: GitRunner> GitManager<G> {
             )));
         }
         let wt = self.inside(path)?;
-        if wt.parent() != Some(self.kind_root("coding")?.as_path()) {
+        if wt.parent() != Some(self.kind_root("coding")?.as_path()) && !self.is_hotfix_checkout(&wt)
+        {
             return Err(OrchestratorError::Unsafe(format!(
                 "{} is not a coding worktree",
                 path.display()

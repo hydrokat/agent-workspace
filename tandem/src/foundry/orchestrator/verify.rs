@@ -351,8 +351,49 @@ impl<D: FoundryDb> VerifyGate<D> {
                 self.verify(&sprint).await
             }
             FactoryStatus::Verifying => self.verify(&sprint).await,
+            // A hotfix is verified where it is: its phase ends with its cleanup.
+            FactoryStatus::HotfixPreempt => {
+                if !self.all_merged(&sprint).await? || self.judged(&sprint).await? {
+                    return Ok(Verified::Idle);
+                }
+                self.verify(&sprint).await
+            }
             _ => Ok(Verified::Idle),
         }
+    }
+
+    /// Whether every request of the sprint already carries a passing verdict.
+    async fn judged(&self, sprint: &str) -> Result<bool, VerifyError> {
+        let tasks: Vec<String> = self
+            .sprint_tasks(sprint)
+            .await?
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        let mut ours = pulls
+            .iter()
+            .filter(|p| p.task.as_ref().is_some_and(|t| tasks.contains(t)))
+            .peekable();
+        Ok(ours.peek().is_some()
+            && ours.all(|p| matches!(p.staging_status.as_str(), "PASSED" | "NOT_CONFIGURED")))
+    }
+
+    async fn preempting(&self) -> Result<bool, VerifyError> {
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        Ok(state.status == FactoryStatus::HotfixPreempt)
+    }
+
+    /// Moves a verified sprint on to its cleanup.
+    async fn delivered(&self) -> Result<(), VerifyError> {
+        if self.preempting().await? {
+            return Ok(());
+        }
+        self.transition(TransitionCommand::SprintDelivered {
+            prs_merged: true,
+            staging_ok: true,
+        })
+        .await
     }
 
     async fn sprint_tasks(&self, sprint: &str) -> Result<Vec<TaskRecord>, VerifyError> {
@@ -439,11 +480,7 @@ impl<D: FoundryDb> VerifyGate<D> {
 
     async fn skip(&self, sprint: &str) -> Result<Verified, VerifyError> {
         self.mark_pulls(sprint, "NOT_CONFIGURED").await?;
-        self.transition(TransitionCommand::SprintDelivered {
-            prs_merged: true,
-            staging_ok: true,
-        })
-        .await?;
+        self.delivered().await?;
         self.audit(
             "verify.skipped",
             sprint,
@@ -674,11 +711,7 @@ impl<D: FoundryDb> VerifyGate<D> {
                 .map_err(storage)?;
         }
         self.mark_pulls(sprint, "PASSED").await?;
-        self.transition(TransitionCommand::SprintDelivered {
-            prs_merged: true,
-            staging_ok: true,
-        })
-        .await?;
+        self.delivered().await?;
         self.audit(
             "verify.healthy",
             sprint,
@@ -742,7 +775,8 @@ impl<D: FoundryDb> VerifyGate<D> {
             json!({ "deploy_run": run.id, "status": status, "failures": failures }),
         )
         .await?;
-        if failures > MAX_DEPLOY_FIXES {
+        // A hotfix has no plan to add a fix task to: the user decides at once.
+        if failures > MAX_DEPLOY_FIXES || self.preempting().await? {
             return self.escalate(sprint, failures, &log).await;
         }
         self.queue_fix(sprint, failures, &log).await

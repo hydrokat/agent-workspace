@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use super::migrate::SCHEMA_VERSION_ID;
 use super::models::*;
-use super::{FoundryDb, FoundryDbError, SumFilter, Table};
+use super::{FoundryDb, FoundryDbError, SumFilter, Table, Write};
 use crate::factory::redact::RedactContext;
 
 pub const KB_CACHE_TTL_SECS: u64 = 3600;
@@ -138,6 +138,18 @@ impl<D: FoundryDb> Repo<D> {
         record.scrub(&self.redaction);
         let doc = serde_json::to_value(&record)?;
         self.db.upsert(R::TABLE, record.id(), doc).await
+    }
+
+    /// The write `put` would make, for a batch that `FoundryDb::apply` makes all
+    /// or nothing.
+    pub(crate) fn upsert_write<R: Record>(&self, mut record: R) -> Result<Write, FoundryDbError> {
+        record.validate()?;
+        record.scrub(&self.redaction);
+        Ok(Write::Upsert {
+            table: R::TABLE,
+            id: record.id().to_string(),
+            doc: serde_json::to_value(&record)?,
+        })
     }
 
     fn decode<R: Record>(id: String, doc: Value) -> Result<R, FoundryDbError> {

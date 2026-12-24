@@ -11,6 +11,7 @@ use tandem::foundry::orchestrator::preempt::{
     ORCHESTRATOR_SLOT, PreemptConfig, Preemptor, WorkerControl,
 };
 use tandem::foundry::orchestrator::state_machine::{MAX_PREEMPT_DEPTH, OrchestratorError};
+use tandem::foundry::orchestrator::supervisor::{claim_coder_slot, release_slot};
 use tandem::foundry::store::models::*;
 use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::MarkdownSync;
@@ -451,6 +452,7 @@ async fn preempt_stack_depth_capped() {
             paused_at: 1.0,
             phase: Some(FactoryStatus::ExecutingSprint),
             hotfix_id: None,
+            checkpoints: Vec::new(),
         });
     }
     fx.repo.put(state).await.unwrap();
@@ -669,4 +671,79 @@ async fn hotfix_preempt_audited() {
     let resumed = audits(&fx.repo, "orchestrator.hotfix_resumed").await;
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0].details["sprint"], "s-001-demo");
+}
+
+#[tokio::test]
+async fn a_slot_taken_by_a_hotfix_takes_the_hotfix_s_work() {
+    let fx = fixture(true);
+    executing(&fx).await;
+    let task = "hf-test/t-001";
+    assert_eq!(claim_coder_slot(&fx.repo, task).await.unwrap(), Some(3));
+    release_slot(&fx.repo, 3, task).await.unwrap();
+
+    fx.preemptor
+        .trigger_hotfix(user(), "Fix it", "trunk")
+        .await
+        .unwrap();
+
+    for expected in [1, 2, 3] {
+        let claimed = claim_coder_slot(&fx.repo, &format!("t-{expected}"))
+            .await
+            .unwrap();
+        assert_eq!(claimed, Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn the_interrupted_sprint_is_paused_until_the_hotfix_is_done() {
+    let fx = fixture(true);
+    executing(&fx).await;
+    let sprint = SprintRecord {
+        id: "s-001-demo".into(),
+        file_path: String::new(),
+        content_hash: String::new(),
+        status: "open".into(),
+        progress_pct: 0.0,
+        is_hotfix: false,
+        staging_url: None,
+        synced_at: 0.0,
+    };
+    fx.repo.put(sprint).await.unwrap();
+
+    let started = fx
+        .preemptor
+        .trigger_hotfix(user(), "Fix the login crash", "trunk")
+        .await
+        .unwrap();
+
+    let sprint = async || {
+        fx.repo
+            .get::<SprintRecord>("s-001-demo")
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    };
+    assert_eq!(sprint().await, "paused");
+    let task: TaskRecord = fx
+        .repo
+        .get(&format!("{}/t-001", started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.title, "Fix the login crash");
+    assert_eq!(task.sprint.as_deref(), Some(started.id.as_str()));
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.branch_name.as_deref(), Some(&*started.worktree.branch));
+
+    fx.preemptor
+        .resume_from_preempt_stack(system())
+        .await
+        .unwrap();
+
+    assert_eq!(sprint().await, "open");
+    assert_eq!(
+        fx.repo.factory_state().await.unwrap().rebase_due,
+        started.paused_tasks
+    );
 }

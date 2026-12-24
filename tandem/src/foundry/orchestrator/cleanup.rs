@@ -223,6 +223,40 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         Ok(left)
     }
 
+    /// The worktrees of work other than `id`, such as the sprint a hotfix
+    /// interrupted, which its cleanup leaves alone.
+    async fn others(&self, id: &str) -> Result<BTreeSet<String>, OrchestratorError> {
+        let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
+        let theirs: Vec<&TaskRecord> = tasks
+            .iter()
+            .filter(|t| t.sprint.as_deref() != Some(id))
+            .collect();
+        let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        let reviews = pulls
+            .iter()
+            .filter(|pr| {
+                theirs
+                    .iter()
+                    .any(|t| pr.task.as_deref() == Some(t.id.as_str()))
+            })
+            .map(|pr| {
+                self.worktrees_root()
+                    .join("review")
+                    .join(format!("pr-{}", pr.pr_number))
+            });
+        Ok(theirs
+            .iter()
+            .filter_map(|t| t.worktree_path.as_ref().map(PathBuf::from))
+            .chain(reviews)
+            .map(|path| {
+                std::fs::canonicalize(&path)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            })
+            .collect())
+    }
+
     async fn plan(&self, target: &CleanupTarget) -> Result<Plan, OrchestratorError> {
         let id = target.id();
         let tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
@@ -250,7 +284,10 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
             }
             if let Some(branch) = &task.branch_name {
                 if !is_foundry_branch(branch)
-                    || !(branch.starts_with(&own) || branch.starts_with(&own_dir))
+                    || !(branch.starts_with(&own)
+                        || branch.starts_with(&own_dir)
+                        || matches!(target, CleanupTarget::Hotfix(_))
+                            && *branch == format!("foundry/hotfix-{id}"))
                 {
                     return Err(OrchestratorError::Unsafe(format!(
                         "task {} names the branch {branch:?}, which is not one of this sprint's",
@@ -334,8 +371,25 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
     /// or after the user answered it to leave the cleanup to them.
     pub async fn clean_if_due(&self) -> Result<Option<CleanupReport>, OrchestratorError> {
         let state = self.repo.factory_state().await.map_err(storage)?;
-        let (FactoryStatus::Cleanup, Some(sprint)) = (state.status, state.current_sprint.clone())
-        else {
+        let Some(sprint) = state.current_sprint.clone() else {
+            return Ok(None);
+        };
+        // A hotfix is cleaned up from its own phase, once it is merged and staged.
+        let hotfix = state.status == FactoryStatus::HotfixPreempt
+            && state
+                .preempt_stack
+                .last()
+                .is_some_and(|frame| frame.hotfix_id.as_ref() == Some(&sprint));
+        let target = if hotfix {
+            let target = CleanupTarget::Hotfix(sprint.clone());
+            let gate = self.delivery_gate(&target).await?;
+            if !(gate.prs_merged && gate.staging_ok) {
+                return Ok(None);
+            }
+            target
+        } else if state.status == FactoryStatus::Cleanup {
+            CleanupTarget::Sprint(sprint.clone())
+        } else {
             return Ok(None);
         };
         let asked = self
@@ -351,7 +405,7 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
         }
         let (report, _) = self
             .cleanup(CleanupRequest {
-                target: CleanupTarget::Sprint(sprint),
+                target,
                 actor: Actor {
                     kind: ActorKind::System,
                     id: "cleanup".to_string(),
@@ -438,7 +492,11 @@ impl<D: FoundryDb, G: GitRunner + 'static> Cleaner<D, G> {
             .git(AllowedGitSubcommand::Status, vec!["--porcelain".into()])
             .await
             .map_err(git_error)?;
-        let leftovers = self.leftovers()?;
+        let mut leftovers = self.leftovers()?;
+        if matches!(target, CleanupTarget::Hotfix(_)) {
+            let others = self.others(&id).await?;
+            leftovers.retain(|path| !others.contains(path));
+        }
         if !porcelain.trim().is_empty() || !leftovers.is_empty() {
             let lines: Vec<String> = porcelain
                 .lines()

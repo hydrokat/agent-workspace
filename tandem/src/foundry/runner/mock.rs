@@ -19,6 +19,9 @@ struct Script {
     events: Vec<RunnerEvent>,
     /// Holds the run open after its events until it is stopped.
     hold: bool,
+    /// A held run that ends on the first note it gets, as a worker told to save
+    /// and stop does.
+    until_told: bool,
     end: RunEnd,
     /// Runs when the run starts, as the agent's own work would.
     effect: Option<Box<dyn FnOnce() + Send>>,
@@ -75,6 +78,7 @@ impl MockAgentRunner {
         self.state().scripts.push_back(Script {
             events,
             hold: false,
+            until_told: false,
             end,
             effect: None,
         });
@@ -85,6 +89,7 @@ impl MockAgentRunner {
         self.state().scripts.push_back(Script {
             events,
             hold: false,
+            until_told: false,
             end: RunEnd::success(None),
             effect: Some(Box::new(effect)),
         });
@@ -95,6 +100,18 @@ impl MockAgentRunner {
         self.state().scripts.push_back(Script {
             events,
             hold: true,
+            until_told: false,
+            end: RunEnd::success(None),
+            effect: None,
+        });
+    }
+
+    /// Queues a run that succeeds as soon as it is sent a note.
+    pub fn push_until_told(&self) {
+        self.state().scripts.push_back(Script {
+            events: Vec::new(),
+            hold: true,
+            until_told: true,
             end: RunEnd::success(None),
             effect: None,
         });
@@ -172,15 +189,24 @@ impl AgentRunner for MockAgentRunner {
                 }
             }
             let end = if script.hold {
+                let mut told = false;
                 loop {
                     match control.next_command().await {
                         HostCommand::Stop => break,
                         HostCommand::Message(text) => {
                             lock(&state).messages.push((req.run_id.clone(), text));
+                            if script.until_told {
+                                told = true;
+                                break;
+                            }
                         }
                     }
                 }
-                RunEnd::preempted(None)
+                if told {
+                    script.end
+                } else {
+                    RunEnd::preempted(None)
+                }
             } else {
                 script.end
             };

@@ -260,6 +260,16 @@ pub struct PreemptFrame {
     pub phase: Option<FactoryStatus>,
     #[serde(default)]
     pub hotfix_id: Option<String>,
+    /// The commits that hold each paused task's unfinished work.
+    #[serde(default)]
+    pub checkpoints: Vec<PreemptCheckpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreemptCheckpoint {
+    pub task: String,
+    pub branch: String,
+    pub sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -277,6 +287,9 @@ pub struct FactoryState {
     /// Factory Mode's data has been imported.
     #[serde(default)]
     pub legacy_imported: bool,
+    /// Tasks a finished hotfix paused, to be rebased before their coder runs again.
+    #[serde(default)]
+    pub rebase_due: Vec<String>,
 }
 
 impl Default for FactoryState {
@@ -290,6 +303,7 @@ impl Default for FactoryState {
             preempt_stack: Vec::new(),
             paused: false,
             legacy_imported: false,
+            rebase_due: Vec::new(),
         }
     }
 }

@@ -12,6 +12,7 @@ use crate::factory::commands::lookup_tmux_pane_role;
 use crate::foundry::config::{FactoryConfig, Seed};
 use crate::foundry::forge::gh::GhCli;
 use crate::foundry::forge::glab::GlabCli;
+use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
@@ -39,7 +40,6 @@ use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_LISTED: usize = 10;
-const NO_AGENT: &str = "No agent is started from this screen yet.";
 const DELIVERY: &str = "The Foundry opens a pull request for each task and fixes what its review \
      and CI find; each merge waits for your /merge.";
 
@@ -181,6 +181,10 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerControl for SharedRunner<D, R
 
     fn interrupt(&self, slot: &AgentSlot) -> Result<(), OrchestratorError> {
         self.0.interrupt(slot)
+    }
+
+    fn is_running(&self, slot: &AgentSlot) -> bool {
+        self.0.is_running(slot)
     }
 }
 
@@ -835,6 +839,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         self.log("hotfix", json!({ "description": description }))
             .await?;
         let worktrees = Arc::new(WorktreeManager::new(
+            code.clone(),
+            factory_root(&self.workspace),
+            SystemGit,
+        ));
+        let checkpoints = Arc::new(GitManager::new(
             code,
             factory_root(&self.workspace),
             SystemGit,
@@ -846,11 +855,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             SharedRunner(self.runner.clone()),
             PreemptConfig::default(),
         )
+        .with_checkpoints(checkpoints)
         .trigger_hotfix(user(), description, head.trim())
         .await
         .map_err(text)?;
         Ok(Reply::Said(format!(
-            "Hotfix {} opened on {} in {}. {NO_AGENT}",
+            "Hotfix {} opened on {} in {}. It takes every worker; the interrupted \
+             sprint resumes after you merge it.",
             started.id,
             started.worktree.branch,
             started.worktree.path.display()

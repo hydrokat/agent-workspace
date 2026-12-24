@@ -142,8 +142,9 @@ deliver it again.
 The Foundry works on the target repository only through git worktrees under
 `.factory/worktrees/`:
 
-- `coding/<sprint>-<task>` on the branch `foundry/sprint-<sprint>/<task>`, and
-  `coding/hotfix-<id>-<task>` on `foundry/hotfix-<id>/<task>`, one per task;
+- `coding/<sprint>-<task>` on the branch `foundry/sprint-<sprint>/<task>`, one
+  per task;
+- `wt-hotfix-<id>` on `foundry/hotfix-<id>`, for a [hotfix](#hotfixes);
 - `review/pr-<n>`, detached at the pull request's head, for a reviewer that
   writes nothing.
 
@@ -275,6 +276,26 @@ When the dashboard starts, it first recovers from whatever the last one left:
 4. Worktrees under `.factory/worktrees/` that belong to no task are removed when
    they hold nothing. One that holds work gets a checkpoint commit, is kept, and
    becomes a question for you. Review checkouts are always removed.
+
+## Hotfixes
+
+`/hotfix <what>` interrupts the work for one fix. Only you can start one, and at
+most three can be stacked.
+
+1. Each running worker is asked to save its work, and stopped if it does not
+   answer in time. What it left is committed as `wip: preempt checkpoint`.
+2. The sprint is paused, and the hotfix becomes a sprint of one task, `t-001`,
+   coded in `.factory/worktrees/wt-hotfix-<id>` on `foundry/hotfix-<id>`.
+3. The hotfix goes through the same checks, review and CI as any task, waits for
+   your `/merge`, then staging and cleanup. A failed staging check asks you at
+   once, since a hotfix has no plan to add a fix task to.
+4. After the cleanup the interrupted sprint resumes. A paused task that was not
+   pushed yet is rebased onto your local base branch, and a conflict goes to its
+   coder. A pushed branch is left as it is, because the Foundry never
+   force-pushes.
+
+The Foundry does not fetch: pull the base branch after `/merge` if the resumed
+tasks should start from the merged hotfix.
 
 ## Pull and merge requests
 
