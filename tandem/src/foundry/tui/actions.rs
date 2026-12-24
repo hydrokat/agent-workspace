@@ -469,10 +469,18 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             if agents.iter().any(|a| a.task == done.task) {
                 continue;
             }
-            let logs = done.log_path.iter().map(PathBuf::from).collect();
-            if let Some(run) = newest_run(folder.clone(), logs).await?
-                && run.quiet < RECENT_RUN
-            {
+            // Old logs are not opened: only their age is looked at.
+            let logs = done
+                .log_path
+                .iter()
+                .map(PathBuf::from)
+                .filter(|path| {
+                    std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|at| at.elapsed().unwrap_or_default() < RECENT_RUN)
+                })
+                .collect();
+            if let Some(run) = newest_run(folder.clone(), logs).await? {
                 agents.push(AgentActivity {
                     slot: 0,
                     role: String::new(),

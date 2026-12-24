@@ -306,7 +306,7 @@ enum Panel {
 }
 
 /// How many animation ticks pass between two looks at what the agents do.
-const ACTIVITY_TICKS: u32 = 10;
+const ACTIVITY_TICKS: u32 = 25;
 const CARD: &str = "[READY TO MERGE]";
 const BUTTON: &str = "[ Merge ]";
 

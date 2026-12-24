@@ -981,6 +981,18 @@ async fn activity_reads_running_and_just_ended_runs_and_only_host_writes() {
         }
     }
 
+    std::fs::write(logs.join("old.ndjson"), line("cargo build")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(logs.join("old.ndjson"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600))
+        .unwrap();
+    desk.repo
+        .put(run("r3", "p-001-demo/t-003", "SUCCESS", "old.ndjson"))
+        .await
+        .unwrap();
+
     let replies = desk.executor.execute(Action::Activity).await;
 
     let [Reply::Activity { agents, host }] = replies.as_slice() else {
