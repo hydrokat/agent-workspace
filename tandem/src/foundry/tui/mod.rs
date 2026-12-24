@@ -12,6 +12,7 @@ pub mod inspect_overlay;
 pub mod layout;
 pub mod merge_dialog;
 pub mod personas;
+pub mod settings;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};

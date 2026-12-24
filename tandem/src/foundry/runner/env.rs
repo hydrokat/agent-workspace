@@ -10,7 +10,8 @@ use std::path::Path;
 
 /// How the agent signs in to Claude. It picks the variables the agent gets and the
 /// `apiKeySource` the SDK must report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SignIn {
     #[default]
     ApiKey,
@@ -70,6 +71,15 @@ impl SignIn {
             Self::ApiKey => &["ANTHROPIC_API_KEY"],
             Self::Subscription => &["/login managed key", "oauth", "none"],
             Self::Bedrock | Self::Vertex => &["none"],
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ApiKey => "api_key",
+            Self::Bedrock => "bedrock",
+            Self::Vertex => "vertex",
+            Self::Subscription => "subscription",
         }
     }
 

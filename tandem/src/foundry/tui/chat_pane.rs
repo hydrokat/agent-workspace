@@ -21,7 +21,7 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 15] = [
+const HELP: [&str; 16] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
     "/plan [spec]   review a plan",
@@ -35,6 +35,7 @@ const HELP: [&str; 15] = [
     "/logs <slot|@A1>   read a worker's log",
     "/inspect <slot>   the same as /logs",
     "/abort   drop the plan or pause the sprint",
+    "/settings   sign-in, models, budget and caps",
     "/wake <dwarf>   call a dwarf back",
     "/dismiss <dwarf>   send one to Quarters",
 ];
@@ -60,6 +61,7 @@ pub enum SlashCommand {
     InspectRole(SlotRole, usize),
     Status,
     Abort,
+    Settings,
     Wake(String),
     Dismiss(String),
 }
@@ -129,6 +131,7 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
             .ok_or_else(|| format!("Usage: {name} <slot number or @A1>")),
         "/status" => Ok(SlashCommand::Status),
         "/abort" => Ok(SlashCommand::Abort),
+        "/settings" => Ok(SlashCommand::Settings),
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
         _ => Err(format!(

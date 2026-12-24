@@ -527,8 +527,16 @@ Foundry starts, readable only by you. An older workspace keeps its values: the
 stored worker limit and a `.factory/budget.toml` `token_limit` are copied in once.
 After that the file is what counts.
 
+`/settings` edits the sign-in, the models, `max_workers`, `token_budget` and the
+two caps from the dashboard. Arrows move and change, digits and Enter set a
+number, Esc closes. Every change is checked, audited and refused from an agent's
+terminal. Sign-in and models apply to the next agent run; limits apply when the
+Foundry is next opened.
+
 | Key | Default | Allowed |
 |---|---|---|
+| `sign_in` | `"api_key"` | `"api_key"` (`ANTHROPIC_API_KEY`), `"bedrock"`, `"vertex"`, `"subscription"` (Claude login) |
+| `[models]` | each role's own | `planner`, `coder`, `reviewer`, `integrator`, `hotfixer`: a model the Foundry knows |
 | `max_workers` | 5 | 1 to 16 agents at once, the integrator included |
 | `token_budget` | 500000 | 1 to 1 000 000 000 tokens a sprint |
 | `review_cycle_cap` | 3 | 1 to 10 review rounds before a pull request waits for you |
@@ -539,7 +547,12 @@ After that the file is what counts.
 | `[staging]` | none | `deploy_workflow` (a `.yml` file name), `health_url` (https, or http on localhost) or `probe_argv` (an argument list, never a shell line), `timeout_secs` (1 to 300, default 120) |
 
 An unknown key, a value out of range, a symlink or a file over 64 KiB stops the
-dashboard with an error naming the key. The file never holds a token or password.
+dashboard with an error naming the key. The file never holds a token or password,
+and `/settings` refuses a value that looks like a key.
+
+Claude's terms do not allow claude.ai login for agents built on the Agent SDK, so
+no agent starts with `sign_in = "subscription"` until you type `CONFIRM` in
+`/settings`.
 
 ## Your dwarves
 

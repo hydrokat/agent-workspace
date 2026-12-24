@@ -5,6 +5,11 @@
 # a symlink or a file over 64 KiB stops the Foundry with an error naming the key.
 # Never put a token, key or password here.
 
+# How agents sign in to Claude: "api_key" (ANTHROPIC_API_KEY), "bedrock",
+# "vertex" or "subscription" (Claude login, which you confirm in /settings
+# first). Credentials stay in your environment.
+sign_in = "api_key"
+
 # How many agents may work at once, the integrator included (1 to 16).
 max_workers = {max_workers}
 

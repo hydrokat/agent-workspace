@@ -22,6 +22,7 @@ use super::fortress::render::slot_label;
 use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
 use super::merge_dialog::{DialogOutcome, MergeDialog};
+use super::settings::{SettingsOutcome, SettingsOverlay};
 use crate::foundry::orchestrator::merge::{NextStep, Readiness, request_label};
 use crate::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
 use crate::foundry::orchestrator::supervisor::slot_role;
@@ -289,6 +290,7 @@ pub struct FoundryApp {
     /// Tokens already used when the screen opened.
     baseline: u64,
     inspect: Option<InspectOverlay>,
+    settings: Option<SettingsOverlay>,
     /// `/abort` was typed: the next line confirms it or cancels it.
     aborting: bool,
 }
@@ -315,6 +317,7 @@ impl FoundryApp {
             budget: BudgetConfig::default(),
             baseline: 0,
             inspect: None,
+            settings: None,
             aborting: false,
         }
     }
@@ -449,8 +452,20 @@ impl FoundryApp {
 
     pub fn reply(&mut self, reply: Reply) {
         match reply {
+            Reply::Settings { config, confirmed } => {
+                match &mut self.settings {
+                    Some(overlay) => overlay.update(*config, confirmed),
+                    None => self.settings = Some(SettingsOverlay::new(*config, confirmed)),
+                }
+                self.touch(&[Region::Chat]);
+            }
             Reply::Said(text) => self.say(LineKind::System, &text),
-            Reply::Failed(text) => self.say(LineKind::Alert, &text),
+            Reply::Failed(text) => {
+                if let Some(overlay) = &mut self.settings {
+                    overlay.fail(&text);
+                }
+                self.say(LineKind::Alert, &text);
+            }
             Reply::ConfirmForceMerge { pr_id, evidence } => {
                 self.modal = Some(ForceMergeModal::new(pr_id, evidence));
                 self.touch(&[Region::Chat]);
@@ -645,6 +660,15 @@ impl FoundryApp {
         }
         if self.merge_dialog.is_some() {
             self.merge_dialog_key(key);
+            return;
+        }
+        if let Some(overlay) = &mut self.settings {
+            match overlay.handle_key(key) {
+                SettingsOutcome::Pending => {}
+                SettingsOutcome::Close => self.settings = None,
+                SettingsOutcome::Act(action) => self.actions.push(action),
+            }
+            self.touch(&[Region::Chat]);
             return;
         }
         if let Some(overlay) = &mut self.inspect {
@@ -859,6 +883,7 @@ impl FoundryApp {
             SlashCommand::Retry(idea) => Action::Retry(idea),
             SlashCommand::Revise(note) => Action::Revise(note),
             SlashCommand::Reject => Action::Reject,
+            SlashCommand::Settings => Action::OpenSettings,
             SlashCommand::Plan(spec) => Action::Plan(spec),
             SlashCommand::Build(sprint) => Action::Build(sprint),
             SlashCommand::Hotfix(description) => Action::Hotfix(description),
@@ -942,7 +967,7 @@ impl FoundryApp {
     }
 
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) {
-        if self.modal.is_some() || self.merge_dialog.is_some() {
+        if self.modal.is_some() || self.merge_dialog.is_some() || self.settings.is_some() {
             return;
         }
         if let Some(overlay) = &mut self.inspect {
@@ -1095,6 +1120,9 @@ impl FoundryApp {
             }
         }
         if let Some(overlay) = &mut self.inspect {
+            overlay.render(area, buf);
+        }
+        if let Some(overlay) = &mut self.settings {
             overlay.render(area, buf);
         }
         if let Some(dialog) = &mut self.merge_dialog {

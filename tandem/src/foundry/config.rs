@@ -11,7 +11,8 @@ use serde::Serialize;
 use toml::{Table, Value};
 
 use super::orchestrator::staging::{MAX_TIMEOUT_SECS, StagingConfig, valid_url};
-use super::store::models::FactoryState;
+use super::runner::env::SignIn;
+use super::store::models::{FactoryState, SlotRole};
 use super::store::{guard_symlink, private_dir, private_file};
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
 
@@ -27,7 +28,29 @@ const STAGING_TIMEOUT: (i64, i64) = (1, MAX_TIMEOUT_SECS as i64);
 const DEFAULT_STAGING_TIMEOUT: u64 = 120;
 const MAX_TEXT_LEN: usize = 200;
 
-const KEYS: [&str; 8] = [
+/// The models a role can be set to.
+pub const MODELS: [&str; 7] = [
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-opus-4-7",
+    "claude-sonnet-5-6",
+    "claude-sonnet-4-6",
+    "claude-haiku-5-5",
+];
+/// What a role is set to when it uses the Foundry's own default.
+pub const DEFAULT_MODEL_CHOICE: &str = "default";
+pub const MODEL_ROLES: [&str; 5] = ["planner", "coder", "reviewer", "integrator", "hotfixer"];
+const NUMBERS: [&str; 4] = [
+    "max_workers",
+    "token_budget",
+    "review_cycle_cap",
+    "ci_fix_cap",
+];
+
+const KEYS: [&str; 10] = [
+    "sign_in",
+    "models",
     "max_workers",
     "token_budget",
     "review_cycle_cap",
@@ -60,8 +83,33 @@ pub struct StagingSettings {
     pub timeout_secs: u64,
 }
 
+/// The model each role runs on; `None` is the Foundry's default for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RoleModels {
+    pub planner: Option<String>,
+    pub coder: Option<String>,
+    pub reviewer: Option<String>,
+    pub integrator: Option<String>,
+    pub hotfixer: Option<String>,
+}
+
+impl RoleModels {
+    pub fn for_role(&self, role: SlotRole) -> Option<&str> {
+        match role {
+            SlotRole::Planner => &self.planner,
+            SlotRole::Coder => &self.coder,
+            SlotRole::Reviewer => &self.reviewer,
+            SlotRole::Integrator => &self.integrator,
+            SlotRole::Hotfixer => &self.hotfixer,
+        }
+        .as_deref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FactoryConfig {
+    pub sign_in: SignIn,
+    pub models: RoleModels,
     pub max_workers: u32,
     pub token_budget: u64,
     pub review_cycle_cap: u32,
@@ -75,6 +123,8 @@ pub struct FactoryConfig {
 impl Default for FactoryConfig {
     fn default() -> Self {
         Self {
+            sign_in: SignIn::ApiKey,
+            models: RoleModels::default(),
             max_workers: 5,
             token_budget: 500_000,
             review_cycle_cap: 3,
@@ -107,6 +157,10 @@ impl Seed {
 pub enum ConfigError {
     #[error("unknown key `{0}` in .factory/config.toml")]
     UnknownKey(String),
+    #[error("`{0}` cannot be changed here; edit .factory/config.toml")]
+    Fixed(String),
+    #[error("that looks like a key; keys stay in your environment, such as ANTHROPIC_API_KEY")]
+    KeyShaped,
     #[error("`{key}` must be {min} to {max} (got {value})")]
     OutOfRange {
         key: &'static str,
@@ -267,6 +321,96 @@ fn staging(table: &Table) -> Result<StagingSettings, ConfigError> {
     })
 }
 
+fn sign_in(table: &Table) -> Result<SignIn, ConfigError> {
+    let wrong = || {
+        invalid(
+            "sign_in",
+            "must be \"api_key\", \"bedrock\", \"vertex\" or \"subscription\"",
+        )
+    };
+    match table.get("sign_in") {
+        None => Ok(SignIn::ApiKey),
+        Some(Value::String(name)) => SignIn::from_name(name).ok_or_else(wrong),
+        Some(_) => Err(wrong()),
+    }
+}
+
+fn models(table: &Table) -> Result<RoleModels, ConfigError> {
+    let inner = match table.get("models") {
+        None => return Ok(RoleModels::default()),
+        Some(Value::Table(inner)) => inner,
+        Some(_) => return Err(invalid("models", "must be a table")),
+    };
+    refuse_unknown(inner, &MODEL_ROLES, "models.")?;
+    let model = |key| -> Result<Option<String>, ConfigError> {
+        let value = text(inner, key)?;
+        if value.as_deref().is_some_and(|m| !MODELS.contains(&m)) {
+            return Err(invalid(key, "is not a model the Foundry knows"));
+        }
+        Ok(value)
+    };
+    Ok(RoleModels {
+        planner: model("models.planner")?,
+        coder: model("models.coder")?,
+        reviewer: model("models.reviewer")?,
+        integrator: model("models.integrator")?,
+        hotfixer: model("models.hotfixer")?,
+    })
+}
+
+/// `source` with `name` in `table` (the top level when `None`) set to `value`,
+/// or removed, leaving every other line as it was.
+fn edited(source: &str, table: Option<&str>, name: &str, value: Option<&str>) -> String {
+    let mut lines: Vec<String> = source.lines().map(String::from).collect();
+    let header = |line: &str| line.trim_start().starts_with('[');
+    let start = match table {
+        None => Some(0),
+        Some(table) => lines
+            .iter()
+            .position(|l| l.trim() == format!("[{table}]"))
+            .map(|i| i + 1),
+    };
+    let line = value.map(|value| format!("{name} = {value}"));
+    let Some(start) = start else {
+        if let (Some(table), Some(line)) = (table, line) {
+            lines.extend([String::new(), format!("[{table}]"), line]);
+        }
+        return lines.join("\n") + "\n";
+    };
+    let end = lines[start..]
+        .iter()
+        .position(|l| header(l))
+        .map_or(lines.len(), |i| start + i);
+    let found = lines[start..end].iter().position(|l| {
+        l.trim_start()
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    });
+    match (found, line) {
+        (Some(i), Some(line)) => lines[start + i] = line,
+        (Some(i), None) => {
+            lines.remove(start + i);
+        }
+        (None, Some(line)) => {
+            // After the last setting, so uncommenting an example below it
+            // cannot take the new key into its table.
+            let after = lines[start..end]
+                .iter()
+                .rposition(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .map_or(start, |i| start + i + 1);
+            lines.insert(after, line);
+        }
+        (None, None) => {}
+    }
+    lines.join("\n") + "\n"
+}
+
+fn key_shaped(value: &str) -> bool {
+    ["sk-", "AKIA", "ghp_", "AIza"]
+        .iter()
+        .any(|prefix| value.contains(prefix))
+}
+
 fn forge(table: &Table) -> Result<Forge, ConfigError> {
     let wrong = || invalid("forge", "must be \"auto\", \"github\" or \"gitlab\"");
     match table.get("forge") {
@@ -318,6 +462,8 @@ impl FactoryConfig {
             Ok(number(&table, key, range)?.map_or(default, |v| v as u32))
         };
         Ok(Self {
+            sign_in: sign_in(&table)?,
+            models: models(&table)?,
             max_workers: small("max_workers", defaults.max_workers, MAX_WORKERS)?,
             token_budget: number(&table, "token_budget", TOKEN_BUDGET)?
                 .map_or(defaults.token_budget, |v| v as u64),
@@ -366,6 +512,50 @@ impl FactoryConfig {
         Self::parse(&read_capped(&path, &metadata)?)
     }
 
+    /// Changes one setting in `<factory_dir>/config.toml`. The whole file is
+    /// checked before it replaces the old one.
+    pub fn set(factory_dir: &Path, key: &str, value: &str) -> Result<Self, ConfigError> {
+        if key_shaped(value) {
+            return Err(ConfigError::KeyShaped);
+        }
+        let quoted = || Value::String(value.to_string()).to_string();
+        let (table, name, rendered) = if let Some(role) = key.strip_prefix("models.") {
+            if !MODEL_ROLES.contains(&role) {
+                return Err(ConfigError::UnknownKey(key.to_string()));
+            }
+            let rendered = (value != DEFAULT_MODEL_CHOICE).then(quoted);
+            (Some("models"), role, rendered)
+        } else if key == "sign_in" {
+            (None, key, Some(quoted()))
+        } else if let Some(number) = NUMBERS.iter().find(|n| **n == key) {
+            let parsed: i64 = value
+                .parse()
+                .map_err(|_| invalid(number, "must be a whole number"))?;
+            (None, key, Some(parsed.to_string()))
+        } else {
+            return Err(ConfigError::Fixed(key.to_string()));
+        };
+        // Actions run concurrently, and each change rewrites the whole file.
+        static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _changing = CHANGING.lock().unwrap_or_else(|held| held.into_inner());
+        Self::load(factory_dir, &Seed::default())?;
+        let io = |e: std::io::Error| ConfigError::Io(e.to_string());
+        let path = factory_dir.join(CONFIG_FILE);
+        let source = std::fs::read_to_string(&path).map_err(io)?;
+        let text = edited(&source, table, name, rendered.as_deref());
+        if text.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(ConfigError::TooLarge);
+        }
+        let config = Self::parse(&text)?;
+        let staged = staged(factory_dir)?;
+        let written = create_private(&staged, &text)
+            .and_then(|()| std::fs::rename(&staged, &path).map_err(io));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&staged);
+        }
+        written.map(|()| config)
+    }
+
     /// The smoke test the staging verifier runs, when a probe command is set.
     pub fn staging_config(&self) -> Option<StagingConfig> {
         let staging = self.staging.as_ref()?;
@@ -404,14 +594,16 @@ fn read_capped(path: &Path, checked: &std::fs::Metadata) -> Result<String, Confi
     String::from_utf8(bytes).map_err(|_| ConfigError::Parse("the file is not UTF-8".into()))
 }
 
-/// Writes the default file beside the target and links it into place, so a file
-/// that appears meanwhile is never overwritten and a reader never sees half a file.
-fn write_default(factory_dir: &Path, seed: &Seed) -> Result<(), ConfigError> {
-    let io = |e: std::io::Error| ConfigError::Io(e.to_string());
-    private_dir(factory_dir).map_err(|e| ConfigError::Io(e.to_string()))?;
+/// A clear path beside the config file to write its replacement at.
+fn staged(factory_dir: &Path) -> Result<std::path::PathBuf, ConfigError> {
     let staged = factory_dir.join(format!(".{CONFIG_FILE}.{}.tmp", std::process::id()));
     guard_symlink(&staged).map_err(|_| ConfigError::Symlink)?;
     let _ = std::fs::remove_file(&staged);
+    Ok(staged)
+}
+
+/// Writes a new owner-only file and syncs it.
+fn create_private(path: &Path, text: &str) -> Result<(), ConfigError> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -419,14 +611,25 @@ fn write_default(factory_dir: &Path, seed: &Seed) -> Result<(), ConfigError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = options.open(&staged).and_then(|mut file| {
-        file.write_all(FactoryConfig::default_file(seed).as_bytes())?;
-        file.sync_all()
-    });
-    let linked = written
-        .map_err(io)
-        .and_then(|()| private_file(&staged).map_err(|e| ConfigError::Io(e.to_string())))
-        .and_then(
+    options
+        .open(path)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|e| ConfigError::Io(e.to_string()))?;
+    private_file(path).map_err(|e| ConfigError::Io(e.to_string()))
+}
+
+/// Writes the default file beside the target and links it into place, so a file
+/// that appears meanwhile is never overwritten and a reader never sees half a file.
+fn write_default(factory_dir: &Path, seed: &Seed) -> Result<(), ConfigError> {
+    let io = |e: std::io::Error| ConfigError::Io(e.to_string());
+    private_dir(factory_dir).map_err(|e| ConfigError::Io(e.to_string()))?;
+    let staged = staged(factory_dir)?;
+    let written = create_private(&staged, &FactoryConfig::default_file(seed));
+    let linked =
+        written.and_then(
             |()| match std::fs::hard_link(&staged, factory_dir.join(CONFIG_FILE)) {
                 Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(io(e)),
                 _ => Ok(()),

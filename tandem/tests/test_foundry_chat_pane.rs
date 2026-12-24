@@ -650,6 +650,7 @@ fn said(replies: &[Reply]) -> String {
             Reply::MergeChecked { pr_id, .. } => format!("checked {pr_id}"),
             Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),
+            Reply::Settings { .. } => "settings".to_string(),
         })
         .collect::<Vec<_>>()
         .join("\n")

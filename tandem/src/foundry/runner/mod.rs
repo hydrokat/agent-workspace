@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod mock;
 pub mod policy;
 pub mod session;
+pub mod settings;
 pub mod sidecar;
 
 use std::future::Future;
@@ -68,6 +69,8 @@ pub struct AgentRunRequest {
     pub max_turns: u32,
     /// A session to resume.
     pub resume: Option<String>,
+    /// The sign-in for this run; the runner's own when `None`.
+    pub sign_in: Option<env::SignIn>,
     /// `TANDEM_RUN_*` variables for the agent; other names are dropped.
     pub run_env: Vec<(String, String)>,
 }
@@ -99,6 +102,7 @@ impl AgentRunRequest {
             budget_tokens: None,
             max_turns: DEFAULT_MAX_TURNS,
             resume: None,
+            sign_in: None,
             run_env: Vec::new(),
         }
     }
@@ -168,6 +172,8 @@ pub enum RunnerError {
     InvalidRequest(String),
     #[error("{0}")]
     NotInstalled(String),
+    #[error("{0}")]
+    Refused(String),
     #[error("could not start the agent: {0}")]
     Spawn(#[from] std::io::Error),
     #[error("the mock runner has no script for run {0}")]

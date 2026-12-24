@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::commands::lookup_tmux_pane_role;
-use crate::foundry::config::FactoryConfig;
+use crate::foundry::config::{FactoryConfig, Seed};
 use crate::foundry::forge::gh::GhCli;
 use crate::foundry::forge::glab::GlabCli;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
@@ -26,6 +26,7 @@ use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
 use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::env::SignIn;
 use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
+use crate::foundry::runner::settings::{confirmation_id, confirmed, needs_confirmation};
 use crate::foundry::runner::sidecar::InstalledRunner;
 use crate::foundry::store::bootstrap::factory_root;
 use crate::foundry::store::models::*;
@@ -94,10 +95,23 @@ pub enum Action {
     Inspect {
         slot: u32,
     },
+    /// `/settings`: show the current settings.
+    OpenSettings,
+    SetSetting {
+        key: String,
+        value: String,
+    },
+    /// The user typed CONFIRM for a sign-in the provider's terms make risky.
+    ConfirmSignIn,
 }
 
 #[derive(Debug)]
 pub enum Reply {
+    Settings {
+        config: Box<FactoryConfig>,
+        /// Whether the chosen sign-in may start agents.
+        confirmed: bool,
+    },
     Said(String),
     Failed(String),
     ConfirmForceMerge {
@@ -368,12 +382,68 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             return vec![Reply::Log { slot, lines }];
         }
         if let Some(refusal) = self.agent_refusal() {
+            self.record_refused_setting(&action).await;
             return vec![Reply::Failed(refusal)];
         }
         match self.run(action).await {
             Ok(reply) => vec![reply],
             Err(error) => vec![Reply::Failed(error)],
         }
+    }
+
+    async fn record_refused_setting(&self, action: &Action) {
+        let subject = match action {
+            Action::SetSetting { key, .. } => key.chars().take(64).collect(),
+            Action::ConfirmSignIn => "sign_in".to_string(),
+            _ => return,
+        };
+        let agent = Actor {
+            kind: ActorKind::Agent,
+            id: "agent".to_string(),
+        };
+        let _ = self
+            .repo
+            .audit(agent, "settings.refused", &subject, json!({}))
+            .await;
+    }
+
+    async fn settings_reply(&self) -> Result<Reply, String> {
+        let config =
+            FactoryConfig::load(&factory_root(&self.workspace), &Seed::default()).map_err(text)?;
+        let confirmed = !needs_confirmation(config.sign_in)
+            || confirmed(&self.repo, config.sign_in).await.map_err(text)?;
+        Ok(Reply::Settings {
+            config: Box::new(config),
+            confirmed,
+        })
+    }
+
+    async fn set_setting(&self, key: &str, value: &str) -> Result<Reply, String> {
+        FactoryConfig::set(&factory_root(&self.workspace), key, value).map_err(text)?;
+        self.repo
+            .audit(user(), "settings.changed", key, json!({ "value": value }))
+            .await
+            .map_err(text)?;
+        self.settings_reply().await
+    }
+
+    async fn confirm_sign_in(&self) -> Result<Reply, String> {
+        let config =
+            FactoryConfig::load(&factory_root(&self.workspace), &Seed::default()).map_err(text)?;
+        if needs_confirmation(config.sign_in) {
+            self.repo
+                .put(AuditRecord {
+                    id: confirmation_id(config.sign_in),
+                    at: self.repo.now(),
+                    actor: user(),
+                    action: "settings.confirm_sign_in".to_string(),
+                    subject: config.sign_in.name().to_string(),
+                    details: json!({}),
+                })
+                .await
+                .map_err(text)?;
+        }
+        self.settings_reply().await
     }
 
     async fn log(&self, command: &str, details: Value) -> Result<(), String> {
@@ -406,6 +476,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Wake(dwarf) => self.wake_or_dismiss(&dwarf, true).await,
             Action::Dismiss(dwarf) => self.wake_or_dismiss(&dwarf, false).await,
             Action::Abort => self.abort().await,
+            Action::OpenSettings => self.settings_reply().await,
+            Action::SetSetting { key, value } => self.set_setting(&key, &value).await,
+            Action::ConfirmSignIn => self.confirm_sign_in().await,
             Action::Inspect { slot } => self
                 .tail(slot)
                 .await

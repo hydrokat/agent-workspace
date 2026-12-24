@@ -32,6 +32,7 @@ use super::env::{RUN_PREFIX, SignIn, sidecar_env};
 use super::events::{CompletionOutput, ReviewOutput, completion_schema, review_schema};
 use super::ledger::{ModelTokens, usage_event, write_ledger, write_run};
 use super::policy::{Decision, READ_ONLY_TOOLS, RolePolicy};
+use super::settings::apply_settings;
 use super::{
     AgentHandle, AgentRunRequest, AgentRunner, HostCommand, OutputKind, RunControl, RunEnd,
     RunnerError, RunnerEvent, valid_run_id,
@@ -324,7 +325,12 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
             .cloned()
             .collect();
         run_env.push(("TANDEM_RUN_ID".into(), req.run_id.clone()));
-        let env = sidecar_env(&self.config.host_env, self.config.sign_in, &forge, &run_env);
+        let env = sidecar_env(
+            &self.config.host_env,
+            req.sign_in.unwrap_or(self.config.sign_in),
+            &forge,
+            &run_env,
+        );
         let request = self.request_line(&req);
 
         write_run(&self.repo, &req, None, &[], Some(log_path.clone())).await?;
@@ -408,25 +414,33 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
 
 /// The sidecar runner when the agent is installed, or why it is not. Each run
 /// reports the reason, so a missing install never stops the Foundry from opening.
-pub struct InstalledRunner<D: FoundryDb>(Result<SidecarRunner<D>, String>);
+pub struct InstalledRunner<D: FoundryDb> {
+    repo: Repo<D>,
+    factory_dir: PathBuf,
+    sidecar: Result<SidecarRunner<D>, String>,
+}
 
 impl<D: FoundryDb> InstalledRunner<D> {
     pub fn discover(repo: Repo<D>, factory_dir: PathBuf, sign_in: SignIn) -> Self {
-        Self(
-            SidecarConfig::discover(factory_dir, sign_in)
-                .map(|config| SidecarRunner::new(repo, config))
-                .map_err(|error| error.to_string()),
-        )
+        let sidecar = SidecarConfig::discover(factory_dir.clone(), sign_in)
+            .map(|config| SidecarRunner::new(repo.clone(), config))
+            .map_err(|error| error.to_string());
+        Self {
+            repo,
+            factory_dir,
+            sidecar,
+        }
     }
 }
 
 impl<D: FoundryDb> AgentRunner for InstalledRunner<D> {
     async fn spawn(
         &self,
-        req: AgentRunRequest,
+        mut req: AgentRunRequest,
         tx: mpsc::Sender<RunnerEvent>,
     ) -> Result<AgentHandle, RunnerError> {
-        match &self.0 {
+        apply_settings(&self.repo, &self.factory_dir, &mut req).await?;
+        match &self.sidecar {
             Ok(runner) => runner.spawn(req, tx).await,
             Err(why) => Err(RunnerError::NotInstalled(why.clone())),
         }
@@ -862,7 +876,8 @@ impl<D: FoundryDb> Driver<D> {
             .get("apiKeySource")
             .and_then(Value::as_str)
             .unwrap_or("missing");
-        if !self.config.sign_in.api_key_sources().contains(&source) {
+        let sign_in = self.req.sign_in.unwrap_or(self.config.sign_in);
+        if !sign_in.api_key_sources().contains(&source) {
             let why = format!(
                 "the agent signed in with {source:?}, not the configured {:?}",
                 self.config.sign_in
