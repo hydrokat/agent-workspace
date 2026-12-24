@@ -11,9 +11,11 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -35,11 +37,39 @@ VALID_MOSCOW = ("Must Have", "Should Have", "Could Have", "Won't Have")
 VALID_IMPACT = (3.0, 2.0, 1.0, 0.5, 0.25)
 VALID_CONFIDENCE = (1.0, 0.8, 0.5)
 
+DEFAULT_CAPACITY_DAYS = 10.0
+SPRINT_WINDOW_DAYS = 14
+PHASE_SPLIT_DAYS = 5.0
+PHASE_SPLIT_TASKS = 12
+
 HTML_DOCS = (
     "business-requirements-document.html",
     "functional-requirements-document.html",
     "functional-specification-document.html",
 )
+
+CLOSING_DOCS = {
+    "sprint-retrospective.html": "Sprint Retrospective",
+    "minutes-of-the-meeting.html": "Minutes of the Meeting",
+}
+TEMPLATE_PLACEHOLDER_RE = re.compile(r"\[[^\]\n]+\]")
+SECTION_ID_RE = re.compile(r'<section id="([a-z-]+)">')
+
+CLEANUP_LOG = "cleanup-log.md"
+CLEANUP_LOG_HEADER = """# Cleanup Log
+
+Written by `sprints.py cleanup`. Sprint and phase numbering reads this file, so keep every row.
+Restore an entry with `git checkout <commit> -- sprints/<name>` or `git checkout <commit> -- specs/<name>`.
+
+| Deleted | Kind | Name | Title | Closed | Commit |
+|---|---|---|---|---|---|
+"""
+CLEANUP_ROW_RE = re.compile(r"^\| \d{4}-\d{2}-\d{2} \| (?:sprint|phase) \| ([sp]-(\d{3})[a-z0-9-]*) \|", re.MULTILINE)
+CLOSED_AT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{2}:\d{2}:\d{2}))?: Closed sprint")
+RANGE_RE = re.compile(r"([1-9]\d{0,3})([dwmy])")
+RANGE_DAYS = {"d": 1, "w": 7, "m": 30, "y": 365}
+MAX_RANGE_DAYS = 3650
+FILE_MANAGER_METADATA = (".DS_Store", "Thumbs.db", "desktop.ini")
 
 HOT_FILES = (
     "CHANGELOG.md", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock",
@@ -181,7 +211,7 @@ def parse_sprint_md(sprint_dir: Path) -> SprintModel:
     status = "open"
     start_date = ""
     end_date = ""
-    capacity_days = 5.0
+    capacity_days = DEFAULT_CAPACITY_DAYS
     committed_effort = 0.0
     declared_effort: float | None = None
 
@@ -277,7 +307,7 @@ def parse_sprint_md(sprint_dir: Path) -> SprintModel:
             try:
                 capacity_days = float(val)
             except ValueError:
-                capacity_days = 5.0
+                capacity_days = DEFAULT_CAPACITY_DAYS
         elif stripped.startswith("- **Committed Capacity**:"):
             val = stripped.partition(":")[2].strip().partition(" ")[0].rstrip("d")
             try:
@@ -293,7 +323,7 @@ def parse_sprint_md(sprint_dir: Path) -> SprintModel:
     elif declared_effort is not None:
         committed_effort = declared_effort
 
-    deliverables = [f for f in HTML_DOCS if (sprint_dir / f).is_file()]
+    deliverables = [f for f in (*HTML_DOCS, *CLOSING_DOCS) if (sprint_dir / f).is_file()]
 
     return SprintModel(
         sprint_id=sprint_dir.name,
@@ -427,6 +457,24 @@ def format_days(value: float) -> str:
     return formatted
 
 
+def parse_day(value: str) -> datetime.date | None:
+    try:
+        return datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def window_label(start_date: str, end_date: str) -> str:
+    start, end = parse_day(start_date), parse_day(end_date)
+    days = (end - start).days if start and end else SPRINT_WINDOW_DAYS
+    if days <= 0:
+        days = SPRINT_WINDOW_DAYS
+    if days % 7:
+        return f"{days} Days"
+    weeks = days // 7
+    return f"{weeks} Week{'' if weeks == 1 else 's'} ({days} Days)"
+
+
 def count_phase_tasks(phase: PhaseScope, root: Path | None) -> int:
     if phase.moscow == "Won't Have":
         return 0
@@ -511,6 +559,14 @@ def render_sprint_markdown(
             else:
                 custom_post_scope += f"\n## {heading}\n{body}\n"
 
+    closing_links = ""
+    if root is not None:
+        closing_links = "".join(
+            f"- [{label}](./{name})\n"
+            for name, label in CLOSING_DOCS.items()
+            if (root / "sprints" / sprint_id / name).is_file()
+        )
+
     num_str = sprint_id.partition("-")[0] if not sprint_id.startswith("s-") else f"s-{sprint_id[2:].partition('-')[0]}"
     return f"""# Sprint {num_str}: {title}
 
@@ -519,7 +575,7 @@ def render_sprint_markdown(
 - **Status**: {status}
 - **Start Date**: {start_date}
 - **End Date**: {end_date}
-- **Target Window**: 1 Week (7 Days)
+- **Target Window**: {window_label(start_date, end_date)}
 - **AI-Assisted Capacity Limit**: {format_days(capacity_days)} Days
 - **Committed Capacity**: {format_days(committed)} Days
 - **Total Phases**: {len(phases)}
@@ -530,7 +586,7 @@ def render_sprint_markdown(
 - [Business Requirements Document (BRD)](./business-requirements-document.html)
 - [Functional Requirements Document (FRD)](./functional-requirements-document.html)
 - [Functional Specification Document (FSD)](./functional-specification-document.html)
-
+{closing_links}
 ## Prioritized Scope (MoSCoW & RICE)
 
 {scope_table}
@@ -546,16 +602,23 @@ def render_sprint_markdown(
 """
 
 
+def logged_deletions(sprints: Path) -> set[str]:
+    log = sprints / CLEANUP_LOG
+    if log.is_symlink() or not log.is_file():
+        return set()
+    return {m.group(1) for m in CLEANUP_ROW_RE.finditer(log.read_text(encoding="utf-8"))}
+
+
+def next_sprint_number(sprints: Path) -> int:
+    names = [entry.name for entry in sprints.iterdir() if entry.is_dir()]
+    matches = (SPRINT_DIR_RE.match(name) for name in (*names, *logged_deletions(sprints)))
+    return max((int(m.group(1)) for m in matches if m), default=0) + 1
+
+
 def cmd_next_sprint(args: argparse.Namespace) -> None:
     root = find_workspace_root(args.root)
     sprints = find_sprints_dir(root)
-    nums: list[int] = []
-    for entry in sprints.iterdir():
-        if entry.is_dir():
-            m = SPRINT_DIR_RE.match(entry.name)
-            if m:
-                nums.append(int(m.group(1)))
-    next_num = max(nums, default=0) + 1
+    next_num = next_sprint_number(sprints)
     emit({"next": f"{next_num:03d}"})
 
 
@@ -602,22 +665,20 @@ def cmd_create(args: argparse.Namespace) -> None:
                         1,
                     )
 
-    nums: list[int] = []
-    for entry in sprints.iterdir():
-        if entry.is_dir():
-            m = SPRINT_DIR_RE.match(entry.name)
-            if m:
-                nums.append(int(m.group(1)))
-    next_num = max(nums, default=0) + 1
+    next_num = next_sprint_number(sprints)
     sprint_id = f"s-{next_num:03d}-{slug}"
     sprint_dir = sprints / sprint_id
     if sprint_dir.exists():
         fail(f"sprint directory already exists: {sprint_id}", 1)
 
-    today = datetime.date.today()
-    start_date = args.start or today.isoformat()
-    end_date = args.end or (today + datetime.timedelta(days=7)).isoformat()
-    capacity_days = float(args.capacity_days) if args.capacity_days is not None else 5.0
+    start_date = args.start or datetime.date.today().isoformat()
+    start_day = parse_day(start_date)
+    if start_day is None:
+        fail(f"invalid --start: {start_date!r} is not a YYYY-MM-DD date", 2)
+    end_date = args.end or (start_day + datetime.timedelta(days=SPRINT_WINDOW_DAYS)).isoformat()
+    if parse_day(end_date) is None:
+        fail(f"invalid --end: {end_date!r} is not a YYYY-MM-DD date", 2)
+    capacity_days = float(args.capacity_days) if args.capacity_days is not None else DEFAULT_CAPACITY_DAYS
 
     phases: list[PhaseScope] = []
     if args.phase:
@@ -674,6 +735,7 @@ def cmd_create(args: argparse.Namespace) -> None:
         text = text.replace("{{status}}", status)
         text = text.replace("{{start_date}}", start_date)
         text = text.replace("{{end_date}}", end_date)
+        text = text.replace("{{window}}", window_label(start_date, end_date))
         text = text.replace("{{capacity_days}}", format_days(capacity_days))
         text = text.replace("[Committed Days]", "0.0")
         text = text.replace("[Total Phases Count]", "0")
@@ -698,6 +760,7 @@ def cmd_create(args: argparse.Namespace) -> None:
             d_content = d_content.replace("{{sprint_id}}", html.escape(sprint_id, quote=True))
             d_content = d_content.replace("{{title}}", html.escape(title, quote=True))
             d_content = d_content.replace("{{status}}", html.escape(status, quote=True))
+            d_content = d_content.replace("{{window}}", window_label(start_date, end_date))
             write_atomic(sprint_dir / doc_name, d_content)
         else:
             d_content = generate_minimal_html(doc_label, title, sprint_id, status, phases)
@@ -955,71 +1018,218 @@ def cmd_unlock(args: argparse.Namespace) -> None:
     emit({"sprint": model.sprint_id, "status": "open", "reason": args.reason.strip()})
 
 
+@dataclass
+class Completion:
+    done: list[dict[str, str]] = field(default_factory=list)
+    incomplete: list[dict[str, str]] = field(default_factory=list)
+    incomplete_phases: list[str] = field(default_factory=list)
+    unreadable_phases: list[str] = field(default_factory=list)
+
+
+def sprint_completion(model: SprintModel, root: Path) -> Completion:
+    result = Completion()
+    specs_script = get_specs_script(root)
+    if specs_script is None:
+        result.unreadable_phases = [p.phase for p in model.phases]
+        return result
+    for p in model.phases:
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(specs_script), "--root", str(root), "show", p.phase],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode != 0:
+                result.unreadable_phases.append(p.phase)
+                continue
+            phase_data = json.loads(proc.stdout)
+            rows = [
+                {
+                    "phase": p.phase,
+                    "task": t.get("id", ""),
+                    "title": t.get("title", ""),
+                    "status": t.get("status", ""),
+                }
+                for t in scoped_tasks(p, phase_data.get("tasks", []))
+            ]
+        except Exception:
+            result.unreadable_phases.append(p.phase)
+            continue
+        open_rows = [r for r in rows if r["status"] != "Done" and phase_data.get("archived") is not True]
+        result.done.extend(r for r in rows if r not in open_rows)
+        result.incomplete.extend(open_rows)
+        if open_rows:
+            result.incomplete_phases.append(p.phase)
+    return result
+
+
+def html_problems(name: str, text: str) -> list[dict[str, str]]:
+    checks = (
+        (SCRIPT_TAG_RE, "security-script-tag", "script tag forbidden"),
+        (JAVASCRIPT_URL_RE, "security-javascript-url", "javascript: URI forbidden"),
+        (EVENT_HANDLER_RE, "security-event-handler", "inline event handler forbidden"),
+        (EXTERNAL_RESOURCE_RE, "security-external-resource", "external stylesheet or script forbidden"),
+    )
+    problems = [
+        {"file": name, "code": code, "message": message}
+        for pattern, code, message in checks
+        if pattern.search(text)
+    ]
+    problems.extend(
+        {"file": name, "code": "unrendered-field", "message": f"unrendered token: {m.group(0)}"}
+        for m in FIELD_RE.finditer(text)
+    )
+    return problems
+
+
+def closing_doc_template(name: str) -> str:
+    path = Path(__file__).resolve().parents[1] / "assets" / name
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        fail(f"closing document template missing: {name}", 1)
+
+
+def closing_doc_problems(sprint_dir: Path, name: str) -> list[dict[str, str]]:
+    def problem(code: str, message: str) -> dict[str, str]:
+        return {"file": name, "code": code, "message": message}
+
+    path = sprint_dir / name
+    if path.is_symlink():
+        return [problem("symlinked-doc", f"{name} must be a regular file, not a link")]
+    if not path.is_file():
+        return [problem("missing-closing-doc", f"{name} missing; run closing-docs")]
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return [problem("unreadable-doc", f"{name} cannot be read as UTF-8 text")]
+
+    template = closing_doc_template(name)
+    problems = html_problems(name, text)
+    left = [p for p in dict.fromkeys(TEMPLATE_PLACEHOLDER_RE.findall(template)) if p in text]
+    if left:
+        problems.append(problem("unfilled-placeholder", f"still to be written: {'; '.join(left)}"))
+    absent = [s for s in SECTION_ID_RE.findall(template) if f'<section id="{s}">' not in text]
+    if absent:
+        problems.append(problem("missing-section", f"missing section: {', '.join(absent)}"))
+    return problems
+
+
+def plain_text(value: str) -> str:
+    """Escapes a value for HTML so it also cannot match a template field, a placeholder or a safety check."""
+    escaped = html.escape(value, quote=True)
+    return re.sub(r"[{}\[\]=:]", lambda m: f"&#{ord(m.group(0))};", escaped)
+
+
+def closing_doc_fields(model: SprintModel, completion: Completion) -> dict[str, str]:
+    def table_rows(rows: list[list[str]], columns: int) -> str:
+        if not rows:
+            return f'            <tr><td colspan="{columns}">None</td></tr>'
+        return "\n".join(
+            "            <tr>" + "".join(f"<td>{plain_text(cell)}</td>" for cell in row) + "</tr>" for row in rows
+        )
+
+    tasks = [*completion.done, *completion.incomplete]
+    task_rows = [[t["phase"], t["task"], t["title"], t["status"]] for t in tasks]
+    task_rows.extend([phase, "-", "Phase could not be read", "Unknown"] for phase in completion.unreadable_phases)
+    values = {
+        "sprint_id": model.sprint_id,
+        "title": model.title,
+        "start_date": model.start_date,
+        "end_date": model.end_date,
+        "window": window_label(model.start_date, model.end_date),
+        "today": datetime.date.today().isoformat(),
+        "committed_days": format_days(model.committed_effort),
+        "capacity_days": format_days(model.capacity_days),
+        "done_count": str(len(completion.done)),
+        "open_count": str(len(completion.incomplete)),
+    }
+    return {
+        **{key: plain_text(value) for key, value in values.items()},
+        "task_rows": table_rows(task_rows, 4),
+        "audit_rows": table_rows([[entry] for entry in model.audit_log], 1),
+    }
+
+
+def cmd_closing_docs(args: argparse.Namespace) -> None:
+    root = find_workspace_root(args.root)
+    sprints = find_sprints_dir(root)
+    sprint_dir, _ = resolve_sprint_dir(sprints, args.sprint)
+    if sprint_dir.is_symlink() or not safe_relative_path(sprint_dir, sprints):
+        fail(f"sprint directory must be a real directory inside sprints/: {sprint_dir.name}", 1)
+    model = parse_sprint_md(sprint_dir)
+    if model.status not in ("open", "locked"):
+        fail(f"sprint {model.sprint_id} is {model.status}; closing documents are for an open or locked sprint", 1)
+
+    completion = sprint_completion(model, root)
+    fields = closing_doc_fields(model, completion)
+    created: list[str] = []
+    kept: list[str] = []
+    for name in CLOSING_DOCS:
+        path = sprint_dir / name
+        if path.exists() or path.is_symlink():
+            kept.append(name)
+            continue
+        write_atomic(path, FIELD_RE.sub(lambda m: fields[m.group(1)], closing_doc_template(name)))
+        created.append(name)
+
+    emit({
+        "sprint": model.sprint_id,
+        "created": created,
+        "kept": kept,
+        "facts": {
+            "title": model.title,
+            "planned": {"start": model.start_date, "end": model.end_date},
+            "capacity_days": model.capacity_days,
+            "committed_days": model.committed_effort,
+            "phases": [p.phase for p in model.phases],
+            "tasks_done": completion.done,
+            "tasks_not_done": completion.incomplete,
+            "unreadable_phases": completion.unreadable_phases,
+            "audit_log": model.audit_log,
+        },
+    })
+
+
 def cmd_close(args: argparse.Namespace) -> None:
     root = find_workspace_root(args.root)
     sprints = find_sprints_dir(root)
     sprint_dir, _ = resolve_sprint_dir(sprints, args.sprint)
     model = parse_sprint_md(sprint_dir)
 
-    specs_script = get_specs_script(root)
-    incomplete_tasks: list[dict[str, str]] = []
-    incomplete_phases: list[str] = []
-    unreadable_phases: list[str] = []
+    completion = sprint_completion(model, root)
+    unfinished = bool(completion.incomplete or completion.unreadable_phases) and not args.carry_over
+    doc_problems = [p for name in CLOSING_DOCS for p in closing_doc_problems(sprint_dir, name)]
 
-    if specs_script:
-        for p in model.phases:
-            try:
-                proc = subprocess.run(
-                    [sys.executable, str(specs_script), "--root", str(root), "show", p.phase],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if proc.returncode != 0:
-                    unreadable_phases.append(p.phase)
-                    continue
-                phase_data = json.loads(proc.stdout)
-                if phase_data.get("archived") is True:
-                    continue
-                tasks = scoped_tasks(p, phase_data.get("tasks", []))
-                p_incomplete = [t for t in tasks if t.get("status") != "Done"]
-                if p_incomplete:
-                    incomplete_phases.append(p.phase)
-                    for t in p_incomplete:
-                        incomplete_tasks.append({
-                            "phase": p.phase,
-                            "task": t.get("id", ""),
-                            "title": t.get("title", ""),
-                            "status": t.get("status", ""),
-                        })
-            except Exception:
-                unreadable_phases.append(p.phase)
-    else:
-        for p in model.phases:
-            unreadable_phases.append(p.phase)
-
-    if (incomplete_tasks or unreadable_phases) and not args.carry_over:
+    if unfinished or doc_problems:
         err_kwargs: dict[str, Any] = {
             "sprint": model.sprint_id,
             "can_close": False,
-            "incomplete_phases": incomplete_phases,
-            "incomplete_tasks": incomplete_tasks,
+            "incomplete_phases": completion.incomplete_phases,
+            "incomplete_tasks": completion.incomplete,
+            "closing_documents": doc_problems,
         }
-        if unreadable_phases:
-            err_kwargs["unreadable_phases"] = unreadable_phases
-        err_kwargs["recommendation"] = "carry-over" if len(incomplete_tasks) > 3 or unreadable_phases else "implement"
-        fail(
-            "unreadable phases in sprint" if unreadable_phases else "incomplete tasks remain in sprint",
-            1,
-            **err_kwargs,
-        )
+        if completion.unreadable_phases:
+            err_kwargs["unreadable_phases"] = completion.unreadable_phases
+        if unfinished:
+            many_left = len(completion.incomplete) > 3 or completion.unreadable_phases
+            err_kwargs["recommendation"] = "carry-over" if many_left else "implement"
+            message = (
+                "unreadable phases in sprint" if completion.unreadable_phases else "incomplete tasks remain in sprint"
+            )
+        else:
+            err_kwargs["recommendation"] = "closing-docs"
+            message = "sprint retrospective and minutes of the meeting must be finished before closing"
+        fail(message, 1, **err_kwargs)
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    audit_entry = (
-        f"{now_str}: Closed sprint with {len(incomplete_tasks)} tasks carried over"
-        if incomplete_tasks
-        else f"{now_str}: Closed sprint - all deliverables complete"
+    outcome = (
+        f"Closed sprint with {len(completion.incomplete)} tasks carried over"
+        if completion.incomplete
+        else "Closed sprint - all deliverables complete"
     )
+    audit_entry = f"{now_str}: {outcome} (retrospective and minutes recorded)"
 
     new_content = render_sprint_markdown(
         model.sprint_id,
@@ -1038,7 +1248,354 @@ def cmd_close(args: argparse.Namespace) -> None:
     emit({
         "sprint": model.sprint_id,
         "status": "closed",
-        "carried_over": incomplete_tasks if args.carry_over else [],
+        "carried_over": completion.incomplete if args.carry_over else [],
+    })
+
+
+def parse_range(value: str) -> int:
+    match = RANGE_RE.fullmatch(value)
+    days = int(match.group(1)) * RANGE_DAYS[match.group(2)] if match else 0
+    if not 1 <= days <= MAX_RANGE_DAYS:
+        fail(f"invalid --older-than: {value[:20]!r}; use a number and d, w, m or y, such as 1w, 1m, 3m or 1y", 2)
+    return days
+
+
+def closed_at(model: SprintModel) -> datetime.datetime | None:
+    for entry in reversed(model.audit_log):
+        match = CLOSED_AT_RE.match(entry)
+        if match:
+            try:
+                return datetime.datetime.fromisoformat(f"{match.group(1)} {match.group(2) or '00:00:00'}")
+            except ValueError:
+                return None
+    return None
+
+
+def git_output(root: Path, *args: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, errors="surrogateescape", timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        fail("git did not answer; nothing was deleted", 1)
+    if proc.returncode != 0:
+        fail("cleanup needs a git repository with at least one commit, because git is the only way to restore", 1)
+    return proc.stdout
+
+
+class GitState:
+    """What git could restore under sprints/ and specs/, with paths relative to the workspace root."""
+
+    def __init__(self, root: Path) -> None:
+        self.commit = git_output(root, "rev-parse", "--verify", "HEAD").strip()
+        prefix = git_output(root, "rev-parse", "--show-prefix").strip()
+        folders = [name for name in ("sprints", "specs") if (root / name).is_dir()]
+        staged = [line.partition("\t") for line in git_output(root, "ls-files", "-sz", "--", *folders).split("\0") if line]
+        self.tracked = {path for _, _, path in staged}
+        self.nested = {path for mode, _, path in staged if mode.startswith("160000")}
+        self.changed: list[str] = []
+        entries = iter(
+            git_output(
+                root, "status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all", "--", *folders
+            ).split("\0")
+        )
+        for entry in entries:
+            if not entry:
+                continue
+            paths = [entry[3:]]
+            if entry[0] in "RC":
+                paths.append(next(entries, ""))
+            for path in paths:
+                if path.rsplit("/", 1)[-1] in FILE_MANAGER_METADATA:
+                    continue
+                self.changed.append(path[len(prefix):] if path.startswith(prefix) else "")
+
+    def obstacle(self, folder: str) -> str | None:
+        """Why git could not restore the folder after it is deleted, or None when it could."""
+        inside = f"{folder}/"
+        if any(path.startswith(inside) for path in self.nested):
+            return "contains a nested repository"
+        changed = "" in self.changed or any(
+            path.startswith(inside) or (path.endswith("/") and inside.startswith(path)) for path in self.changed
+        )
+        if changed or not any(path.startswith(inside) for path in self.tracked):
+            return "has files that are not committed to git"
+        return None
+
+
+def claimed_phases(root: Path) -> set[str]:
+    script = get_coord_script(root)
+    if script is None:
+        return set()
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "claims"], cwd=root, capture_output=True, text=True, timeout=10, check=True,
+        )
+        return {str(claim["phase"]) for claim in json.loads(proc.stdout)["claims"]}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        fail("task claims could not be read, so running work cannot be ruled out; nothing was deleted", 1)
+
+
+def listed_phases(root: Path) -> dict[str, dict[str, Any]]:
+    script = get_specs_script(root)
+    if script is None:
+        fail("specs.py not found, so finished work cannot be recognised; nothing was deleted", 1)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--root", str(root), "list", "--json"],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        return {p["dir"]: p for p in json.loads(proc.stdout)["phases"]}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        fail("specs could not be read; nothing was deleted", 1)
+
+
+def needed_by(root: Path, unfinished: list[str]) -> dict[str, set[str]]:
+    """Maps a phase number to the unfinished phases whose Depends On sections name it."""
+    needs: dict[str, set[str]] = {}
+    for name in unfinished:
+        for path in sorted((root / "specs" / name).glob("*.md")):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                fail(f"specs/{name}/{path.name} cannot be read; nothing was deleted", 1)
+            for section in re.findall(r"^## Depends On[^\n]*\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL):
+                for number in re.findall(r"\bp-(\d{3})\b", section):
+                    needs.setdefault(number, set()).add(name)
+    return needs
+
+
+@dataclass
+class CleanupPlan:
+    commit: str
+    sprints: list[SprintModel]
+    phases: dict[str, str]
+    phases_of: dict[str, list[str]]
+    keep: list[dict[str, Any]]
+    not_in_range: list[str]
+    not_closed: list[str]
+    unassigned: list[str]
+
+    @property
+    def token(self) -> str:
+        names = [self.commit, *(s.sprint_id for s in self.sprints), *self.phases]
+        return f"{zlib.crc32(chr(10).join(names).encode()):08x}"
+
+
+def plan_cleanup(root: Path, sprints: Path, days: int) -> CleanupPlan:
+    now = datetime.datetime.now()
+    git = GitState(root)
+    if (sprints / CLEANUP_LOG).is_symlink():
+        fail(f"sprints/{CLEANUP_LOG} is a link; nothing was deleted", 1)
+
+    models: list[SprintModel] = []
+    for entry in sorted(sprints.iterdir()):
+        if entry.is_dir() and SPRINT_DIR_RE.match(entry.name) and (entry / "sprint.md").is_file():
+            try:
+                models.append(parse_sprint_md(entry))
+            except (OSError, UnicodeDecodeError):
+                fail(f"sprints/{entry.name}/sprint.md cannot be read; nothing was deleted", 1)
+    users: dict[str, list[str]] = {}
+    for model in models:
+        for p in model.phases:
+            users.setdefault(p.phase, []).append(model.sprint_id)
+
+    listed = listed_phases(root)
+    logged = logged_deletions(sprints)
+    on_disk = [name for name, p in listed.items() if not p.get("archived")]
+    unfinished = [n for n in on_disk if not listed[n]["total"] or listed[n]["counts"].get("Done", 0) != listed[n]["total"]]
+    needs = needed_by(root, unfinished)
+    claimed = claimed_phases(root)
+    progress_file = root / "specs" / "in-progress.md"
+    progress = progress_file.read_text(encoding="utf-8") if progress_file.is_file() else ""
+
+    def phase_reasons(name: str) -> list[str]:
+        if not PHASE_RE.match(name):
+            return [f"{name[:60]!r} is not a valid spec name"]
+        folder = root / "specs" / name
+        if folder.is_symlink():
+            return [f"{name} is a link"]
+        if name not in on_disk:
+            gone = not folder.exists() and (name in listed or name in logged)
+            return [] if gone else [f"{name} cannot be found"]
+        reasons = []
+        if name in unfinished:
+            reasons.append(f"{name} is not complete")
+        if name in claimed:
+            reasons.append(f"{name} is claimed by an agent session")
+        if re.search(rf"\b{name[:5]}\b", progress):
+            reasons.append(f"{name} is listed in specs/in-progress.md")
+        waiting = sorted(needs.get(name[2:5], set()) - {name})
+        if waiting:
+            reasons.append(f"{name} is needed by {', '.join(waiting)}")
+        obstacle = git.obstacle(f"specs/{name}")
+        if obstacle:
+            reasons.append(f"{name} {obstacle}")
+        return reasons
+
+    keep: dict[str, list[str]] = {}
+    chosen: dict[str, SprintModel] = {}
+    not_in_range: list[str] = []
+    not_closed: list[str] = []
+    for model in models:
+        name = model.sprint_id
+        if model.status != "closed":
+            not_closed.append(name)
+            continue
+        when = closed_at(model)
+        if when is not None and when <= now and now - when < datetime.timedelta(days=days):
+            not_in_range.append(name)
+            continue
+        reasons = []
+        if when is None:
+            reasons.append("no recorded close time")
+        elif when > now:
+            reasons.append("its close time is in the future")
+        if model.path.is_symlink():
+            reasons.append("the sprint directory is a link")
+        elif obstacle := git.obstacle(f"sprints/{name}"):
+            reasons.append(f"the sprint {obstacle}")
+        for p in model.phases:
+            reasons.extend(r for r in phase_reasons(p.phase) if r not in reasons)
+        if reasons:
+            keep[name] = reasons
+        else:
+            chosen[name] = model
+
+    while True:
+        blocked = {
+            name: [
+                f"{p.phase} is also used by {other}, which stays"
+                for p in model.phases for other in users[p.phase] if other not in chosen
+            ]
+            for name, model in chosen.items()
+        }
+        blocked = {name: reasons for name, reasons in blocked.items() if reasons}
+        if not blocked:
+            break
+        for name, reasons in blocked.items():
+            keep[name] = list(dict.fromkeys(reasons))
+            del chosen[name]
+
+    phases_of: dict[str, list[str]] = {}
+    phases: dict[str, str] = {}
+    for name, model in chosen.items():
+        fresh = [p.phase for p in model.phases if p.phase in on_disk and p.phase not in phases]
+        phases_of[name] = list(dict.fromkeys(fresh))
+        phases.update({phase: str(listed[phase]["title"] or "") for phase in phases_of[name]})
+
+    return CleanupPlan(
+        commit=git.commit,
+        sprints=list(chosen.values()),
+        phases=phases,
+        phases_of=phases_of,
+        keep=[{"sprint": name, "reasons": keep[name]} for name in sorted(keep)],
+        not_in_range=not_in_range,
+        not_closed=not_closed,
+        unassigned=sorted(name for name in on_disk if name not in users),
+    )
+
+
+def log_deletions(sprints: Path, plan: CleanupPlan, model: SprintModel) -> None:
+    log = sprints / CLEANUP_LOG
+    text = log.read_text(encoding="utf-8") if log.is_file() else CLEANUP_LOG_HEADER
+    if not text.endswith("\n"):
+        text += "\n"
+    when = closed_at(model)
+    closed = when.date().isoformat() if when else "-"
+    entries = [("phase", name, plan.phases[name]) for name in plan.phases_of[model.sprint_id]]
+    entries.append(("sprint", model.sprint_id, model.title))
+    for kind, name, title in entries:
+        if re.search(rf"^\| [\d-]+ \| {kind} \| {re.escape(name)} \|.*\| {plan.commit} \|$", text, re.MULTILINE):
+            continue
+        cell = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029|]", " ", title).split())[:120] or "-"
+        text += f"| {datetime.date.today().isoformat()} | {kind} | {name} | {cell} | {closed} | {plan.commit} |\n"
+    write_atomic(log, text)
+
+
+def delete_directory(target: Path, parent: Path) -> None:
+    """Moves the directory aside before deleting it, so a failure never leaves half a spec or sprint in place."""
+    if target.is_symlink() or target.resolve().parent != parent.resolve():
+        raise OSError(f"{parent.name}/{target.name} is not a directory inside {parent.name}/")
+    aside = Path(tempfile.mkdtemp(dir=parent, prefix=".cleanup-"))
+    try:
+        os.rename(target, aside / target.name)
+    except OSError:
+        aside.rmdir()
+        raise
+    shutil.rmtree(aside)
+
+
+def cmd_cleanup(args: argparse.Namespace) -> None:
+    days = parse_range(args.older_than)
+    if args.apply and not args.plan:
+        fail("--apply needs --plan with the id from the dry run that the user confirmed", 2)
+    root = find_workspace_root(args.root)
+    sprints = find_sprints_dir(root)
+    plan = plan_cleanup(root, sprints, days)
+    context = {
+        "older_than_days": days,
+        "commit": plan.commit,
+        "keep": plan.keep,
+        "not_in_range": plan.not_in_range,
+        "not_closed": plan.not_closed,
+        "unassigned": plan.unassigned,
+    }
+
+    if not args.apply:
+        emit({
+            "mode": "dry-run",
+            "plan": plan.token,
+            "delete": {
+                "sprints": [
+                    {
+                        "sprint": s.sprint_id,
+                        "title": s.title,
+                        "closed": str(closed_at(s)),
+                        "phases": [p.phase for p in s.phases],
+                    }
+                    for s in plan.sprints
+                ],
+                "phases": [{"phase": name, "title": title} for name, title in plan.phases.items()],
+            },
+            **context,
+        })
+        return
+
+    if args.plan != plan.token:
+        fail("the list has changed since the dry run; run it again and confirm the new list", 1, plan=plan.token)
+
+    deleted: dict[str, list[str]] = {"sprints": [], "phases": []}
+    try:
+        for model in plan.sprints:
+            log_deletions(sprints, plan, model)
+            for name in plan.phases_of[model.sprint_id]:
+                delete_directory(root / "specs" / name, root / "specs")
+                deleted["phases"].append(name)
+            delete_directory(model.path, sprints)
+            deleted["sprints"].append(model.sprint_id)
+    except OSError as error:
+        fail(
+            f"cleanup stopped part-way: {error.strerror or 'a directory changed while it was running'}",
+            1,
+            deleted=deleted,
+            remaining={
+                "sprints": [s.sprint_id for s in plan.sprints if s.sprint_id not in deleted["sprints"]],
+                "phases": [name for name in plan.phases if name not in deleted["phases"]],
+            },
+            leftovers=sorted(
+                str(path.relative_to(root)) for folder in ("specs", "sprints") for path in (root / folder).glob(".cleanup-*")
+            ),
+            log=f"sprints/{CLEANUP_LOG}",
+            commit=plan.commit,
+        )
+
+    emit({
+        "mode": "apply",
+        "deleted": deleted,
+        "log": f"sprints/{CLEANUP_LOG}",
+        "restore": f"git checkout {plan.commit} -- <path>",
+        **context,
     })
 
 
@@ -1088,7 +1645,7 @@ def cmd_show(args: argparse.Namespace) -> None:
 
 def cmd_discover(args: argparse.Namespace) -> None:
     root = find_workspace_root(args.root)
-    capacity_days = float(args.capacity_days) if args.capacity_days is not None else 5.0
+    capacity_days = float(args.capacity_days) if args.capacity_days is not None else DEFAULT_CAPACITY_DAYS
 
     specs_script = get_specs_script(root)
     phases_raw: list[dict[str, Any]] = []
@@ -1127,7 +1684,7 @@ def cmd_discover(args: argparse.Namespace) -> None:
             continue
 
         effort_days = round(max(0.5, rem_tasks * 0.5), 1)
-        oversized = effort_days > 5.0 or rem_tasks > 12
+        oversized = effort_days > PHASE_SPLIT_DAYS or rem_tasks > PHASE_SPLIT_TASKS
 
         item = {
             "phase": name,
@@ -1712,17 +2269,12 @@ def cmd_lint(args: argparse.Namespace) -> None:
         if not doc_path.is_file():
             problems.append({"file": doc, "code": "missing-html", "message": f"{doc} missing"})
             continue
-        html_text = doc_path.read_text(encoding="utf-8")
-        if SCRIPT_TAG_RE.search(html_text):
-            problems.append({"file": doc, "code": "security-script-tag", "message": "script tag forbidden"})
-        if JAVASCRIPT_URL_RE.search(html_text):
-            problems.append({"file": doc, "code": "security-javascript-url", "message": "javascript: URI forbidden"})
-        if EVENT_HANDLER_RE.search(html_text):
-            problems.append({"file": doc, "code": "security-event-handler", "message": "inline event handler forbidden"})
-        if EXTERNAL_RESOURCE_RE.search(html_text):
-            problems.append({"file": doc, "code": "security-external-resource", "message": "external stylesheet or script forbidden"})
-        for m in FIELD_RE.finditer(html_text):
-            problems.append({"file": doc, "code": "unrendered-field", "message": f"unrendered token: {m.group(0)}"})
+        problems.extend(html_problems(doc, doc_path.read_text(encoding="utf-8")))
+
+    sprint_text = sprint_file.read_text(encoding="utf-8") if sprint_file.is_file() else ""
+    for doc in CLOSING_DOCS:
+        if f"(./{doc})" in sprint_text or (sprint_dir / doc).exists() or (sprint_dir / doc).is_symlink():
+            problems.extend(closing_doc_problems(sprint_dir, doc))
 
     ok = len(problems) == 0
     if not ok:
@@ -1734,19 +2286,19 @@ def cmd_commands(args: argparse.Namespace) -> None:
     root = find_workspace_root(args.root)
     sprints = find_sprints_dir(root)
 
-    active_status: str | None = None
-    for entry in sprints.iterdir():
-        if entry.is_dir() and SPRINT_DIR_RE.match(entry.name) and (entry / "sprint.md").is_file():
-            model = parse_sprint_md(entry)
-            if model.status in ("open", "locked"):
-                active_status = model.status
-                break
+    statuses = [
+        parse_sprint_md(entry).status
+        for entry in sprints.iterdir()
+        if entry.is_dir() and SPRINT_DIR_RE.match(entry.name) and (entry / "sprint.md").is_file()
+    ]
+    active_status = next((status for status in statuses if status in ("open", "locked")), None)
+    has_closed = "closed" in statuses
 
     catalog = [
         {
             "command": "/pm-new-sprint",
             "title": "Create New Sprint",
-            "description": "Scaffolds new 1-week sprint with RICE and MoSCoW prioritization",
+            "description": "Scaffolds new 2-week sprint with RICE and MoSCoW prioritization",
             "usable": active_status is None,
             "reason": "An active sprint is currently open or locked" if active_status else "Ready to plan new sprint",
         },
@@ -1774,7 +2326,7 @@ def cmd_commands(args: argparse.Namespace) -> None:
         {
             "command": "/pm-sprint-close",
             "title": "Close Sprint",
-            "description": "Closes sprint and checks remaining deliverables",
+            "description": "Holds the closing meeting, writes the retrospective and minutes, and closes the sprint",
             "usable": active_status is not None,
             "reason": "Sprint available to close" if active_status else "No active sprint",
         },
@@ -1798,6 +2350,13 @@ def cmd_commands(args: argparse.Namespace) -> None:
             "description": "Lists all active, planned, and closed sprints",
             "usable": True,
             "reason": "Always available",
+        },
+        {
+            "command": "/pm-sprint-cleanup",
+            "title": "Clean Up Old Sprints",
+            "description": "Deletes completed sprints and their specs that were closed at least a chosen time ago, after confirmation",
+            "usable": has_closed,
+            "reason": "Closed sprints available to clean up" if has_closed else "No closed sprint",
         },
         {
             "command": "/pm-commands",
@@ -1838,7 +2397,7 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--status", default="open")
     create.add_argument("--start")
     create.add_argument("--end")
-    create.add_argument("--capacity-days", type=float, default=5.0)
+    create.add_argument("--capacity-days", type=float, default=DEFAULT_CAPACITY_DAYS)
     create.add_argument("--phase")
     create.add_argument("--moscow")
     create.add_argument("--reach", type=float)
@@ -1868,16 +2427,24 @@ def build_parser() -> argparse.ArgumentParser:
     unlock.add_argument("--confirm", action="store_true")
     unlock.add_argument("--reason")
 
+    closing_docs = sub.add_parser("closing-docs")
+    closing_docs.add_argument("sprint")
+
     close = sub.add_parser("close")
     close.add_argument("sprint")
     close.add_argument("--carry-over", action="store_true")
+
+    cleanup = sub.add_parser("cleanup")
+    cleanup.add_argument("--older-than", required=True)
+    cleanup.add_argument("--apply", action="store_true")
+    cleanup.add_argument("--plan")
 
     sub.add_parser("list")
     show = sub.add_parser("show")
     show.add_argument("sprint")
 
     discover = sub.add_parser("discover")
-    discover.add_argument("--capacity-days", type=float, default=5.0)
+    discover.add_argument("--capacity-days", type=float, default=DEFAULT_CAPACITY_DAYS)
 
     backlog = sub.add_parser("backlog")
     backlog.add_argument("--scope", choices=["specs", "tasks", "all"], default="all")
@@ -1907,7 +2474,9 @@ def main() -> None:
         "add-phase": cmd_add_phase,
         "lock": cmd_lock,
         "unlock": cmd_unlock,
+        "closing-docs": cmd_closing_docs,
         "close": cmd_close,
+        "cleanup": cmd_cleanup,
         "list": cmd_list,
         "show": cmd_show,
         "discover": cmd_discover,

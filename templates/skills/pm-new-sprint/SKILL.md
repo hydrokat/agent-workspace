@@ -1,16 +1,16 @@
 ---
 name: pm-new-sprint
-description: Use when the user asks to plan, create, prioritize, or size a new 1-week sprint, create a BRD/FRD/FSD, or invokes /pm-new-sprint. Enforces a 1-week AI-assisted human capacity budget (5.0 days), prioritizes tasks with RICE and MoSCoW, auto-includes non-skippable items, and scaffolds self-contained HTML stakeholder documents.
+description: Use when the user asks to plan, create, prioritize, or size a new 2-week sprint, create a BRD/FRD/FSD, or invokes /pm-new-sprint. Enforces a 2-week AI-assisted human capacity budget (10.0 days), prioritizes tasks with RICE and MoSCoW, auto-includes non-skippable items, and scaffolds self-contained HTML stakeholder documents.
 ---
 
 # PM New Sprint
 
-This skill plans, prioritizes, and sizes a new 1-week sprint with RICE and MoSCoW scoring, auto-includes non-skippable work, and scaffolds `sprints/s-###-<slug>/` containing `sprint.md` plus three self-contained stakeholder HTML deliverables (`business-requirements-document.html`, `functional-requirements-document.html`, `functional-specification-document.html`).
+This skill plans, prioritizes, and sizes a new 2-week sprint with RICE and MoSCoW scoring, auto-includes non-skippable work, and scaffolds `sprints/s-###-<slug>/` containing `sprint.md` plus three self-contained stakeholder HTML deliverables (`business-requirements-document.html`, `functional-requirements-document.html`, `functional-specification-document.html`).
 
 ## Agent Mandates
 
 - **Strict PM/BA/TL Persona**: Operate with realistic, detail-oriented skepticism. Never accept optimistic deadlines or overloaded sprint scopes.
-- **1-Week AI-Assisted Capacity Budget**: Treat 5.0 effort-days (max 3 phases, max 15 implementation tasks) as a hard constraint. Must-Have items must remain under 70% of capacity (3.5 days). Push back against scope creep.
+- **2-Week AI-Assisted Capacity Budget**: Treat 10.0 effort-days (max 3 phases, max 15 implementation tasks) as a hard constraint. Must-Have items must remain under 70% of capacity (7.0 days). Split any single phase above 5.0 effort-days or 12 implementation tasks, so its pull request stays reviewable. Push back against scope creep.
 - **Project Boundary Isolation**: All sprints, phases, and deliverables must belong strictly to this project's workspace and explicitly linked `codebase-symlinks/`.
 
 ## Workflows
@@ -34,7 +34,7 @@ Inspect the output:
    - `RICE Score = round((Reach * Impact * Confidence) / Effort, 2)`
 2. Assign MoSCoW priority: `Must Have`, `Should Have`, `Could Have`, `Won't Have`.
 3. Ask the user which skippable tasks to defer to the backlog (`Won't Have`).
-4. If total effort exceeds 5.0 days, actively warn the user and recommend deferring items.
+4. If total effort exceeds 10.0 days, actively warn the user and recommend deferring items.
 
 ### 3. Create Sprint
 Run `sprints.py create`:

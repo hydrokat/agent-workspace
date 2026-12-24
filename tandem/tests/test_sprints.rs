@@ -133,6 +133,16 @@ fn committed_effort_is_not_double_counted() {
 }
 
 #[test]
+fn a_sprint_without_a_capacity_line_gets_the_default_limit() {
+    let text = sprint_md("open", None, &[], "2026-11-20")
+        .replace("- **AI-Assisted Capacity Limit**: 5.0 Days\n", "");
+    assert_eq!(
+        parse_sprint_md(&text, "s-001-demo").unwrap().capacity_days,
+        10.0
+    );
+}
+
+#[test]
 fn the_last_open_or_locked_sprint_is_the_active_one() {
     let tmp = TempDir::new();
     let ws = tmp.path();

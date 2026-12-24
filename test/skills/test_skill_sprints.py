@@ -55,6 +55,16 @@ def workspace(tmp_path: Path) -> Path:
     return tmp_path
 
 
+CLOSING_DOCS = ("sprint-retrospective.html", "minutes-of-the-meeting.html")
+
+
+def write_up_closing_docs(workspace: Path, sprint: str) -> None:
+    out(run(workspace, "closing-docs", sprint))
+    for name in CLOSING_DOCS:
+        doc = workspace / "sprints" / sprint / name
+        doc.write_text(re.sub(r"\[[^\]\n]+\]", "Written up", doc.read_text(encoding="utf-8")), encoding="utf-8")
+
+
 def test_next_sprint_empty(workspace: Path) -> None:
     res = out(run(workspace, "next-sprint"))
     assert res["next"] == "001"
@@ -241,6 +251,7 @@ def test_close_sprint_with_and_without_carryover(workspace: Path) -> None:
     assert err_res["recommendation"] in ("implement", "carry-over")
 
     # Close with carry-over flag -> exit 0
+    write_up_closing_docs(workspace, "s-001-close-test")
     close_res = out(run(workspace, "close", "s-001-close-test", "--carry-over"))
     assert close_res["status"] == "closed"
 
@@ -635,6 +646,7 @@ def test_subset_aware_commands(workspace: Path) -> None:
     err(run(workspace, "close", "s-001-subset-cmds"), code=1)
 
     # close with --carry-over should carry over ONLY t-003, not t-002
+    write_up_closing_docs(workspace, "s-001-subset-cmds")
     close_carry = out(run(workspace, "close", "s-001-subset-cmds", "--carry-over"))
     assert close_carry["status"] == "closed"
     assert len(close_carry["carried_over"]) == 1
@@ -688,6 +700,7 @@ def test_archived_phase_close_status_and_spec_link(workspace: Path) -> None:
     assert next_res.get("warnings") == []
 
     # close: closes cleanly without --carry-over
+    write_up_closing_docs(workspace, "s-001-archived-sprint")
     close_res = out(run(workspace, "close", "s-001-archived-sprint"))
     assert close_res["status"] == "closed"
 
@@ -877,8 +890,207 @@ def test_committed_capacity_two_decimal_round_trip(workspace: Path) -> None:
     assert model.committed_effort == 4.25
 
 
+def metadata_value(workspace: Path, sprint: str, field: str) -> str:
+    text = (workspace / "sprints" / sprint / "sprint.md").read_text(encoding="utf-8")
+    match = re.search(rf"^- \*\*{re.escape(field)}\*\*: (.+)$", text, re.MULTILINE)
+    assert match, f"{field} missing"
+    return match.group(1)
 
 
+@pytest.mark.parametrize("extra", [(), ("--phase", "p-002-sample")])
+def test_create_defaults_to_ten_days_over_two_weeks(workspace: Path, extra: tuple[str, ...]) -> None:
+    out(run(workspace, "create", "--title", "Default", "--slug", "default", "--start", "2026-03-02", *extra))
+    assert metadata_value(workspace, "s-001-default", "AI-Assisted Capacity Limit") == "10.0 Days"
+    assert metadata_value(workspace, "s-001-default", "Start Date") == "2026-03-02"
+    assert metadata_value(workspace, "s-001-default", "End Date") == "2026-03-16"
+    assert metadata_value(workspace, "s-001-default", "Target Window") == "2 Weeks (14 Days)"
+    for doc in (workspace / "sprints/s-001-default").glob("*.html"):
+        assert "1 Week" not in doc.read_text(encoding="utf-8"), doc.name
 
 
+def test_create_keeps_explicit_capacity_and_dates(workspace: Path) -> None:
+    out(run(
+        workspace, "create", "--title", "Explicit", "--slug", "explicit", "--phase", "p-002-sample",
+        "--capacity-days", "4.5", "--start", "2026-03-02", "--end", "2026-03-09",
+    ))
+    assert metadata_value(workspace, "s-001-explicit", "AI-Assisted Capacity Limit") == "4.5 Days"
+    assert metadata_value(workspace, "s-001-explicit", "End Date") == "2026-03-09"
+    assert metadata_value(workspace, "s-001-explicit", "Target Window") == "1 Week (7 Days)"
 
+
+def test_create_rejects_an_unreadable_start_date(workspace: Path) -> None:
+    err(run(workspace, "create", "--title", "Bad", "--slug", "bad", "--start", "next monday"), code=2)
+    assert list((workspace / "sprints").iterdir()) == []
+
+
+@pytest.mark.parametrize("effort,overloaded", [("10.0", "No"), ("10.5", "Yes")])
+def test_overload_starts_above_ten_days(workspace: Path, effort: str, overloaded: str) -> None:
+    out(run(
+        workspace, "create", "--title", "Load", "--slug", "load", "--phase", "p-002-sample", "--effort", effort,
+    ))
+    assert metadata_value(workspace, "s-001-load", "Overloaded") == overloaded
+
+
+def test_a_sprint_recorded_with_the_old_limit_keeps_it(workspace: Path) -> None:
+    out(run(
+        workspace, "create", "--title", "Old", "--slug", "old", "--phase", "p-002-sample", "--effort", "6",
+        "--capacity-days", "5", "--start", "2026-03-02", "--end", "2026-03-09",
+    ))
+    out(run(workspace, "lock", "s-001-old"))
+    assert metadata_value(workspace, "s-001-old", "AI-Assisted Capacity Limit") == "5.0 Days"
+    assert metadata_value(workspace, "s-001-old", "Target Window") == "1 Week (7 Days)"
+    assert metadata_value(workspace, "s-001-old", "Overloaded") == "Yes"
+
+
+def test_discover_uses_the_new_limit_but_still_splits_phases_above_five_days(workspace: Path) -> None:
+    phase = workspace / "specs/p-050-big"
+    phase.mkdir()
+    (phase / "impl.md").write_text("# Implementation Plan: Big\n", encoding="utf-8")
+    for number in range(1, 12):
+        (phase / f"t-{number:03d}.md").write_text(
+            f"# t-{number:03d}: Task\n\n## Status\n- [ ] Pending\n", encoding="utf-8"
+        )
+    res = out(run(workspace, "discover"))
+    assert res["capacity_days"] == 10.0
+    items = {i["phase"]: i for group in ("mandatory", "recommended", "optional") for i in res[group]}
+    assert items["p-050-big"]["estimated_effort_days"] == 5.5
+    assert items["p-050-big"]["oversized"] is True
+
+
+@pytest.fixture
+def finished(workspace: Path) -> Path:
+    done = (workspace / "specs/p-002-sample/t-001.md").read_text(encoding="utf-8")
+    for task in ("t-002", "t-003"):
+        (workspace / f"specs/p-002-sample/{task}.md").write_text(done.replace("t-001", task), encoding="utf-8")
+    out(run(workspace, "create", "--title", "Finished", "--slug", "finished", "--phase", "p-002-sample"))
+    return workspace
+
+
+def problem_codes(res: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(p["file"], p["code"]) for p in res["closing_documents"]}
+
+
+@pytest.mark.parametrize("flags", [(), ("--carry-over",)])
+def test_close_refuses_without_the_closing_documents(finished: Path, flags: tuple[str, ...]) -> None:
+    before = (finished / "sprints/s-001-finished/sprint.md").read_bytes()
+    res = err(run(finished, "close", "s-001", *flags), code=1)
+    assert res["can_close"] is False
+    assert problem_codes(res) == {(name, "missing-closing-doc") for name in CLOSING_DOCS}
+    assert (finished / "sprints/s-001-finished/sprint.md").read_bytes() == before
+
+
+@pytest.mark.parametrize("flags", [(), ("--carry-over",)])
+def test_close_refuses_unfinished_closing_documents(finished: Path, flags: tuple[str, ...]) -> None:
+    res = out(run(finished, "closing-docs", "s-001"))
+    assert res["created"] == list(CLOSING_DOCS)
+    refused = err(run(finished, "close", "s-001", *flags), code=1)
+    assert problem_codes(refused) == {(name, "unfilled-placeholder") for name in CLOSING_DOCS}
+
+
+def test_close_accepts_finished_documents_and_lists_them(finished: Path) -> None:
+    write_up_closing_docs(finished, "s-001-finished")
+    assert out(run(finished, "close", "s-001"))["status"] == "closed"
+    text = (finished / "sprints/s-001-finished/sprint.md").read_text(encoding="utf-8")
+    for name in CLOSING_DOCS:
+        assert f"(./{name})" in text
+    assert "Closed sprint - all deliverables complete (retrospective and minutes recorded)" in text
+    assert out(run(finished, "lint", "s-001"))["ok"] is True
+    assert set(CLOSING_DOCS) <= set(out(run(finished, "show", "s-001"))["deliverables"])
+
+
+def test_close_reports_open_tasks_and_missing_documents_together(workspace: Path) -> None:
+    out(run(workspace, "create", "--title", "Both", "--slug", "both", "--phase", "p-002-sample"))
+    res = err(run(workspace, "close", "s-001"), code=1)
+    assert res["incomplete_tasks"]
+    assert len(res["closing_documents"]) == 2
+
+
+@pytest.mark.parametrize("payload,code", [
+    ("<script>alert(1)</script>", "security-script-tag"),
+    ("<img src=x onerror=alert(1)>", "security-event-handler"),
+    ('<a href="javascript:alert(1)">x</a>', "security-javascript-url"),
+])
+def test_close_refuses_unsafe_closing_documents(finished: Path, payload: str, code: str) -> None:
+    write_up_closing_docs(finished, "s-001-finished")
+    doc = finished / "sprints/s-001-finished" / CLOSING_DOCS[0]
+    doc.write_text(doc.read_text(encoding="utf-8").replace("</main>", payload + "</main>"), encoding="utf-8")
+    assert (CLOSING_DOCS[0], code) in problem_codes(err(run(finished, "close", "s-001"), code=1))
+
+
+def test_close_refuses_a_document_with_a_section_removed(finished: Path) -> None:
+    write_up_closing_docs(finished, "s-001-finished")
+    doc = finished / "sprints/s-001-finished" / CLOSING_DOCS[1]
+    text = doc.read_text(encoding="utf-8")
+    doc.write_text(re.sub(r'<section id="decisions">.*?</section>', "", text, flags=re.DOTALL), encoding="utf-8")
+    assert problem_codes(err(run(finished, "close", "s-001"), code=1)) == {(CLOSING_DOCS[1], "missing-section")}
+
+
+def test_close_refuses_a_symlinked_document(finished: Path, tmp_path: Path) -> None:
+    write_up_closing_docs(finished, "s-001-finished")
+    doc = finished / "sprints/s-001-finished" / CLOSING_DOCS[0]
+    elsewhere = finished / "elsewhere.html"
+    doc.rename(elsewhere)
+    doc.symlink_to(elsewhere)
+    assert problem_codes(err(run(finished, "close", "s-001"), code=1)) == {(CLOSING_DOCS[0], "symlinked-doc")}
+
+
+def test_closing_docs_never_overwrites_and_restores_only_what_is_missing(finished: Path) -> None:
+    write_up_closing_docs(finished, "s-001-finished")
+    folder = finished / "sprints/s-001-finished"
+    (folder / CLOSING_DOCS[1]).unlink()
+    kept = (folder / CLOSING_DOCS[0]).read_bytes()
+    res = out(run(finished, "closing-docs", "s-001"))
+    assert (res["created"], res["kept"]) == ([CLOSING_DOCS[1]], [CLOSING_DOCS[0]])
+    assert (folder / CLOSING_DOCS[0]).read_bytes() == kept
+
+
+def test_closing_docs_reports_the_facts(workspace: Path) -> None:
+    out(run(
+        workspace, "create", "--title", "Facts", "--slug", "facts", "--phase", "p-002-sample",
+        "--start", "2026-03-02",
+    ))
+    facts = out(run(workspace, "closing-docs", "s-001"))["facts"]
+    assert facts["planned"] == {"start": "2026-03-02", "end": "2026-03-16"}
+    assert facts["capacity_days"] == 10.0
+    assert facts["tasks_done"] and facts["tasks_not_done"]
+    assert {t["phase"] for t in facts["tasks_done"] + facts["tasks_not_done"]} == {"p-002-sample"}
+    assert facts["unreadable_phases"] == []
+    assert len(facts["audit_log"]) == 1
+
+
+def test_titles_in_closing_docs_stay_plain_text(finished: Path) -> None:
+    task = finished / "specs/p-002-sample/t-001.md"
+    hostile = "[KB Hit] <script>x</script> <img onerror=alert(1)> javascript:alert(1) {{status}}"
+    task.write_text(re.sub(r"\A# t-001:.*", f"# t-001: {hostile}", task.read_text(encoding="utf-8")), encoding="utf-8")
+    sprint = finished / "sprints/s-001-finished/sprint.md"
+    sprint.write_text(sprint.read_text(encoding="utf-8").replace(": Finished", f": {hostile}", 1), encoding="utf-8")
+    out(run(finished, "closing-docs", "s-001"))
+    for name in CLOSING_DOCS:
+        text = (finished / "sprints/s-001-finished" / name).read_text(encoding="utf-8")
+        assert "<script" not in text and "<img" not in text
+        assert "KB Hit" in text
+    write_up_closing_docs(finished, "s-001-finished")
+    assert out(run(finished, "close", "s-001"))["status"] == "closed"
+
+
+@pytest.mark.parametrize("status", ["closed", "planned"])
+def test_closing_docs_needs_an_active_sprint(workspace: Path, status: str) -> None:
+    out(run(workspace, "create", "--title", "Idle", "--slug", "idle", "--phase", "p-002-sample"))
+    sprint = workspace / "sprints/s-001-idle/sprint.md"
+    sprint.write_text(sprint.read_text(encoding="utf-8").replace("**Status**: open", f"**Status**: {status}"), encoding="utf-8")
+    err(run(workspace, "closing-docs", "s-001"), code=1)
+    assert not any((workspace / "sprints/s-001-idle" / name).exists() for name in CLOSING_DOCS)
+    assert out(run(workspace, "lint", "s-001"))["ok"] is True
+
+
+@pytest.mark.parametrize("sprint", ["../specs", "s-001/../../x", "s-999"])
+def test_closing_docs_rejects_unknown_sprints(finished: Path, sprint: str) -> None:
+    assert run(finished, "closing-docs", sprint).returncode in (1, 2)
+
+
+def test_lint_asks_for_listed_closing_docs(finished: Path) -> None:
+    write_up_closing_docs(finished, "s-001-finished")
+    out(run(finished, "close", "s-001"))
+    (finished / "sprints/s-001-finished" / CLOSING_DOCS[0]).unlink()
+    problems = err(run(finished, "lint", "s-001"), code=1)["problems"]
+    assert [(p["file"], p["code"]) for p in problems] == [(CLOSING_DOCS[0], "missing-closing-doc")]

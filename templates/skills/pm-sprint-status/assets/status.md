@@ -3,7 +3,7 @@
 - **Sprint**: {{sprint_id}}
 - **Status**: {{status}}
 - **Progress**: {{progress_bar}} ({{completed_count}}/{{total_count}} tasks)
-- **1-Week Window Health**: {{health_label}}
+- **Sprint Window Health**: {{health_label}}
 
 ## 1. In Development
 {{in_development_summary}}
