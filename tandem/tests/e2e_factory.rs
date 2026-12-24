@@ -1040,14 +1040,18 @@ async fn e2e_non_blocking_user_decision() {
 
 const OTHER: &str = "p-001-demo/t-002";
 
-/// Writes each paused task's finished file, whichever run comes first, so the
-/// order the resumed coders and reviewers spawn in does not matter.
-fn finish_paused(worktrees: PathBuf) -> impl FnOnce() + Send + 'static {
-    move || {
-        for (task, file) in [("p-001-t-001", "a"), ("p-001-t-002", "b")] {
-            let dir = worktrees.join(format!("coding/{SPRINT}-{task}"));
+/// Writes the finished file of the paused task whose checkout the run is in, so
+/// the order the resumed coders and reviewers spawn in does not matter. A run
+/// writes nowhere else: the other task's checkout may still be rebasing.
+fn finish_paused(checkout: &Path) {
+    let name = checkout
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    for (task, file) in [("p-001-t-001", "a"), ("p-001-t-002", "b")] {
+        if name == format!("{SPRINT}-{task}") {
             let text = format!("pub fn {file}_done() {{}}\n");
-            fs::write(dir.join(format!("src/{file}.rs")), text).unwrap();
+            fs::write(checkout.join(format!("src/{file}.rs")), text).unwrap();
         }
     }
 }
@@ -1148,8 +1152,7 @@ impl Rig {
         for _ in 0..4 {
             let mut events = vec![completed()];
             events.extend(approve());
-            self.agents
-                .push_effect(events, finish_paused(self.worktrees()));
+            self.agents.push_effect_in(events, finish_paused);
         }
     }
 

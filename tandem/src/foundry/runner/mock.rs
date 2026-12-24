@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -15,6 +16,9 @@ use super::{
     AgentHandle, AgentRunRequest, AgentRunner, HostCommand, RunEnd, RunnerError, RunnerEvent,
 };
 
+/// What a scripted run does in the directory it runs in.
+type Effect = Box<dyn FnOnce(&Path) + Send>;
+
 struct Script {
     events: Vec<RunnerEvent>,
     /// Holds the run open after its events until it is stopped.
@@ -24,7 +28,7 @@ struct Script {
     until_told: bool,
     end: RunEnd,
     /// Runs when the run starts, as the agent's own work would.
-    effect: Option<Box<dyn FnOnce() + Send>>,
+    effect: Option<Effect>,
 }
 
 type Recorder = Arc<
@@ -86,6 +90,15 @@ impl MockAgentRunner {
 
     /// Queues a successful run that first calls `effect`, such as writing files.
     pub fn push_effect(&self, events: Vec<RunnerEvent>, effect: impl FnOnce() + Send + 'static) {
+        self.push_effect_in(events, |_| effect());
+    }
+
+    /// The same, for an effect that depends on where the run happens.
+    pub fn push_effect_in(
+        &self,
+        events: Vec<RunnerEvent>,
+        effect: impl FnOnce(&Path) + Send + 'static,
+    ) {
         self.state().scripts.push_back(Script {
             events,
             hold: false,
@@ -160,9 +173,10 @@ impl AgentRunner for MockAgentRunner {
         let (handle, mut control) = AgentHandle::channel(req.run_id.clone());
         let recorder = self.recorder.clone();
         let state = self.state.clone();
+        let cwd = req.cwd.clone();
         tokio::spawn(async move {
             if let Some(effect) = script.effect {
-                effect();
+                effect(&cwd);
             }
             let mut rows = Vec::new();
             for event in script.events {
