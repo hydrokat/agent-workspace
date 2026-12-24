@@ -5,7 +5,7 @@
 >
 > Unlocking an active sprint introduces significant delivery risks:
 > 1. **Scope Creep**: Unplanned tasks jeopardize existing sprint commitments.
-> 2. **Capacity Invalidation**: Exceeds the 1-week AI-assisted capacity budget (5.0 days).
+> 2. **Capacity Invalidation**: Exceeds the AI-assisted capacity budget of the sprint (10.0 days by default).
 > 3. **Review Bottlenecks**: Compresses code review, QA validation, and CI turnaround.
 
 ## Current Sprint Load

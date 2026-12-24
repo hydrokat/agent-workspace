@@ -3,7 +3,7 @@
 - **Sprint**: {{sprint_id}}
 - **Title**: {{title}}
 - **Status**: {{status}}
-- **Window**: {{start_date}} → {{end_date}} (1 Week)
+- **Window**: {{start_date}} → {{end_date}}
 - **Capacity**: {{committed_effort}} / {{capacity_days}} Days
 
 ## Objectives & Business Value

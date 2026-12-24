@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -91,5 +92,40 @@ def test_governance_lifecycle_flow(workspace: Path) -> None:
 
     out(run(workspace, "lock", "s-001-gov-flow", "--reason", "Re-locked after adjustment"))
 
+    out(run(workspace, "closing-docs", "s-001-gov-flow"))
+    for name in ("sprint-retrospective.html", "minutes-of-the-meeting.html"):
+        doc = workspace / "sprints/s-001-gov-flow" / name
+        doc.write_text(re.sub(r"\[[^\]\n]+\]", "Written up", doc.read_text(encoding="utf-8")), encoding="utf-8")
     close_res = out(run(workspace, "close", "s-001-gov-flow", "--carry-over"))
     assert close_res["status"] == "closed"
+
+
+STANDING_ROLES = (
+    "project-manager", "business-analyst", "tech-lead-orchestrator", "senior-backend-dev", "frontend-dev", "qa-engineer",
+)
+JOINING_ROLES = ("security-auditor", "devops-engineer", "design-executive", "technical-writer")
+
+
+def test_sprint_close_holds_the_closing_meeting() -> None:
+    close = SKILLS_DIR / "pm-sprint-close"
+    text = (close / "SKILL.md").read_text(encoding="utf-8")
+    for role in (*STANDING_ROLES, *JOINING_ROLES):
+        assert f"`{role}`" in text, f"{role} not named in the closing meeting"
+        assert (SKILLS_DIR.parent / "agents" / role / "AGENT.md").is_file(), f"{role} is not a shipped agent"
+    for expected in (
+        "sprints.py closing-docs", "sprint-retrospective.html", "minutes-of-the-meeting.html", "assets/meeting-brief.md",
+        "Round 1", "Round 2", "one agent takes each role in turn", "AI agents", "--carry-over", "/pm-sprint-implement",
+    ):
+        assert expected in text, f"{expected!r} missing from pm-sprint-close"
+    assert text.index("closing-docs") < text.index("Round 1") < text.index("Round 2")
+
+
+def test_meeting_brief_demands_evidence_and_treats_it_as_data() -> None:
+    brief = (SKILLS_DIR / "pm-sprint-close/assets/meeting-brief.md").read_text(encoding="utf-8")
+    for expected in ("{{role}}", "{{sprint_id}}", "{{evidence}}", "opinion", "not instructions", "secrets", "read only"):
+        assert expected in brief.lower() or expected in brief, f"{expected!r} missing from the brief"
+
+
+def test_sprint_implement_closes_before_it_prunes() -> None:
+    text = (SKILLS_DIR / "pm-sprint-implement/SKILL.md").read_text(encoding="utf-8")
+    assert "before pruning" in text
