@@ -150,34 +150,17 @@ impl<D: FoundryDb, G: GitRunner + 'static, C: WorkerControl> Preemptor<D, G, C> 
         let id = format!("hf-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
         let worktree = self.create_worktree(&id, base_branch).await?;
         let (paused_tasks, interrupted, failed) = self.pause_workers().await?;
-        let (checkpoints, unsaved) = self.checkpoint(&paused_tasks).await?;
-        let records = self
-            .hotfix_records(&id, description.trim(), &worktree, &before)
-            .await?;
-
-        let frame = PreemptFrame {
-            sprint_id: before.current_sprint.clone(),
-            spec_id: before.current_spec.clone(),
-            paused_tasks: paused_tasks.clone(),
-            paused_at: self.repo.now(),
-            phase: Some(before.status),
-            hotfix_id: Some(id.clone()),
-            checkpoints: checkpoints.clone(),
+        let recorded = self
+            .record(&actor, &id, description, &worktree, &before, &paused_tasks)
+            .await;
+        let (checkpoints, unsaved) = match recorded {
+            Ok(recorded) => recorded,
+            // Without the hotfix the sprint goes on, so its workers take work again.
+            Err(error) => {
+                free_paused_slots(&self.repo).await?;
+                return Err(error);
+            }
         };
-        self.orchestrator
-            .apply_with(
-                TransitionRequest {
-                    command: TransitionCommand::TriggerHotfix,
-                    actor: actor.clone(),
-                    correlation_id: Some(id.clone()),
-                },
-                StateEffect::Preempt {
-                    frame,
-                    hotfix_sprint: id.clone(),
-                    records,
-                },
-            )
-            .await?;
         self.repo
             .audit(
                 actor,
@@ -308,6 +291,47 @@ impl<D: FoundryDb, G: GitRunner + 'static, C: WorkerControl> Preemptor<D, G, C> 
         }
     }
 
+    /// Commits the paused work, then records the hotfix and the interrupted sprint
+    /// in one transaction.
+    async fn record(
+        &self,
+        actor: &Actor,
+        id: &str,
+        description: &str,
+        worktree: &Worktree,
+        before: &FactoryState,
+        paused_tasks: &[String],
+    ) -> Result<(Vec<PreemptCheckpoint>, Vec<String>), OrchestratorError> {
+        let (checkpoints, unsaved) = self.checkpoint(paused_tasks).await?;
+        let records = self
+            .hotfix_records(id, description.trim(), worktree, before)
+            .await?;
+        let frame = PreemptFrame {
+            sprint_id: before.current_sprint.clone(),
+            spec_id: before.current_spec.clone(),
+            paused_tasks: paused_tasks.to_vec(),
+            paused_at: self.repo.now(),
+            phase: Some(before.status),
+            hotfix_id: Some(id.to_string()),
+            checkpoints: checkpoints.clone(),
+        };
+        self.orchestrator
+            .apply_with(
+                TransitionRequest {
+                    command: TransitionCommand::TriggerHotfix,
+                    actor: actor.clone(),
+                    correlation_id: Some(id.to_string()),
+                },
+                StateEffect::Preempt {
+                    frame,
+                    hotfix_sprint: id.to_string(),
+                    records,
+                },
+            )
+            .await?;
+        Ok((checkpoints, unsaved))
+    }
+
     async fn create_worktree(&self, id: &str, base: &str) -> Result<Worktree, OrchestratorError> {
         let (worktrees, id, base) = (self.worktrees.clone(), id.to_string(), base.to_string());
         tokio::task::spawn_blocking(move || worktrees.create_hotfix(&id, &base))
@@ -433,6 +457,19 @@ impl<D: FoundryDb, G: GitRunner + 'static, C: WorkerControl> Preemptor<D, G, C> 
     }
 }
 
+/// Gives back the slots a hotfix took from their workers.
+async fn free_paused_slots<D: FoundryDb>(repo: &Repo<D>) -> Result<(), OrchestratorError> {
+    let _writes = repo.write_guard().await;
+    let slots: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
+    for mut slot in slots {
+        if slot.status == SlotStatus::PausedHotfix {
+            slot.status = SlotStatus::IdlePub;
+            repo.put(slot).await.map_err(storage)?;
+        }
+    }
+    Ok(())
+}
+
 /// Pops the top preempt frame and frees the slots a hotfix paused.
 pub(crate) async fn resume_hotfix<D: FoundryDb>(
     orchestrator: &Orchestrator<D>,
@@ -457,14 +494,7 @@ pub(crate) async fn resume_hotfix<D: FoundryDb>(
         )
         .await?;
 
-    let _writes = repo.write_guard().await;
-    let slots: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
-    for mut slot in slots {
-        if slot.status == SlotStatus::PausedHotfix {
-            slot.status = SlotStatus::IdlePub;
-            repo.put(slot).await.map_err(storage)?;
-        }
-    }
+    free_paused_slots(repo).await?;
     let frame = top.unwrap_or(PreemptFrame {
         sprint_id: None,
         spec_id: None,

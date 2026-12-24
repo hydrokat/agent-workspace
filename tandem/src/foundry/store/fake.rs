@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -14,6 +15,7 @@ use super::{
 pub struct FakeFoundryDb {
     records: Mutex<BTreeMap<(Table, String), Value>>,
     watchers: Mutex<Vec<(Vec<Table>, mpsc::Sender<Change>)>>,
+    fail_apply: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -25,6 +27,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl FakeFoundryDb {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes the next `apply` fail without writing anything.
+    pub fn fail_next_apply(&self) {
+        self.fail_apply.store(true, Ordering::SeqCst);
     }
 
     async fn notify(&self, change: Change) {
@@ -93,6 +100,9 @@ impl FoundryDb for FakeFoundryDb {
 
     async fn apply(&self, writes: Vec<Write>) -> Result<(), FoundryDbError> {
         check_batch(&writes)?;
+        if self.fail_apply.swap(false, Ordering::SeqCst) {
+            return Err(FoundryDbError::InvalidInput("injected failure".to_string()));
+        }
         let mut checked = Vec::with_capacity(writes.len());
         for write in writes {
             checked.push(match write {

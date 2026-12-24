@@ -1344,3 +1344,31 @@ async fn a_worker_that_saves_its_work_for_a_hotfix_is_not_delivered() {
         .collect();
     assert!(pushed.is_empty(), "half-done work stays local: {pushed:?}");
 }
+
+#[tokio::test]
+async fn a_hotfix_that_cannot_be_recorded_leaves_the_sprint_working() {
+    let rig = Rig::new(ScriptedChecks::default()).await.two_coding().await;
+    rig.script_resumed();
+    rig.repo.db().fail_next_apply();
+
+    rig.preemptor()
+        .trigger_hotfix(user(), "Fix it", "trunk")
+        .await
+        .unwrap_err();
+
+    let state = rig.repo.factory_state().await.unwrap();
+    assert_eq!(state.status, FactoryStatus::ExecutingSprint);
+    assert!(state.preempt_stack.is_empty());
+    for (id, file) in [(TASK, "a"), (OTHER, "b")] {
+        let task = rig.reaches(id, TaskStatus::MergeReady).await;
+        let branch = task.branch_name.unwrap();
+        let code = rig.root.join("code");
+        let history = git(&code, &["log", "-p", "--format=%s", &branch]);
+        assert!(history.contains("wip: preempt checkpoint"), "{history}");
+        assert!(history.contains("+// half"), "no edit is lost: {history}");
+        assert_eq!(
+            git(&code, &["show", &format!("{branch}:src/{file}.rs")]),
+            format!("pub fn {file}_done() {{}}")
+        );
+    }
+}
