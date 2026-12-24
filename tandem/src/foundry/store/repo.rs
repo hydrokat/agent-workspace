@@ -65,7 +65,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn system_clock() -> f64 {
+pub(crate) fn system_clock() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as f64 / 1000.0)

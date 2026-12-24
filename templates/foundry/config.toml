@@ -23,6 +23,10 @@ review_cycle_cap = 3
 # before it waits for you (1 to 10).
 ci_fix_cap = 3
 
+# How often, in seconds, the dashboard asks the forge about open pull requests
+# (15 to 600).
+ci_poll_secs = 30
+
 # Where pull or merge requests go: "auto" reads the origin remote,
 # or force "github" or "gitlab".
 forge = "auto"

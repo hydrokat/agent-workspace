@@ -93,6 +93,8 @@ reviewer and `@A1`, `@A2`… for the other workers.
 | `/merge <#pr\|!mr>` | checks a request live, then merges it, or says why not and offers what to do |
 | `/force-merge <#pr\|!mr>` | `/merge`, going straight to the risks when the request is not ready |
 | `/status` | prints the factory, sprint, slots and open requests |
+| `/prs` (or `p`) | lists the requests with their merge-ability and Merge buttons |
+| `/activity` (or `a`) | shows what agents, CI and the host are doing |
 | `/logs <slot\|@A1>` | shows the end of a worker's log, redacted |
 | `/inspect <slot>` | the same as `/logs` |
 | `/abort` | after you type `yes`: drops the plan being made or reviewed, or pauses the sprint |
@@ -356,6 +358,27 @@ request is not ready. Every merge is yours alone, from the dashboard's own
 keyboard, and it is recorded in the audit log, with the commit, the verdict and
 any gates you skipped.
 
+### Merge-ability and activity
+
+Each open request in the status strip carries a badge, from the same verdict
+`/merge` uses: ready, CI running (jobs finished out of all), CI failed (the
+job), review, changes requested, conflicts, needs approval, draft or merged.
+`TANDEM_ASCII=1` writes them in plain characters. The strip also counts the
+requests that are ready for you ("1 to merge"). The dashboard asks the forge
+every `ci_poll_secs`; a request the forge fails on is asked less often until it
+answers again, and keeps its last badge, marked "forge unreachable".
+
+`/prs`, `p` or a click on the strip's requests opens the list, with when each
+was last checked. `Enter`, `m` or a click on `[ Merge ]` (`[ Merge… ]` when
+not ready) opens the `/merge` check; nothing merges from the list itself. `l`
+opens the coder's log. Ready cards in the chat carry the same button.
+
+`/activity`, `a` or a click on the CI room opens what is running now: each
+agent's task, time and latest tool calls (from its redacted log; a finished run
+stays for five minutes), the CI jobs of each open request with `[ Fix it ]` and
+`[ Re-run ]` on failed ones, and the host's last 20 pushes, requests, comments
+and merges. In a narrow window `Tab` switches between the three.
+
 ## Ideas
 
 An idea gets the next number, `I#1`, `I#2` and so on, and waits in a queue. The
@@ -562,6 +585,7 @@ Foundry is next opened.
 | `token_budget` | 500000 | 1 to 1 000 000 000 tokens a sprint |
 | `review_cycle_cap` | 3 | 1 to 10 review rounds before a pull request waits for you |
 | `ci_fix_cap` | 3 | 1 to 10 tries at fixing CI before a pull request waits for you |
+| `ci_poll_secs` | 30 | 15 to 600: how often the dashboard asks the forge about open pull requests |
 | `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
 | `base_branch` | the repository's default | a plain branch name |
 | `checks_file` | every check the forge reports | a file in the repository listing required checks |

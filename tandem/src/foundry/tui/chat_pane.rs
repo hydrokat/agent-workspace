@@ -21,7 +21,7 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 16] = [
+const HELP: [&str; 18] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
     "/plan [spec]   review a plan",
@@ -32,6 +32,8 @@ const HELP: [&str; 16] = [
     "/merge <#pr|!mr>   check a request, then merge it",
     "/force-merge <#pr|!mr>   /merge, straight to the risks",
     "/status   factory, sprint, slots and requests",
+    "/prs   requests and their Merge buttons (p)",
+    "/activity   what agents and CI are doing (a)",
     "/logs <slot|@A1>   read a worker's log",
     "/inspect <slot>   the same as /logs",
     "/abort   drop the plan or pause the sprint",
@@ -60,6 +62,8 @@ pub enum SlashCommand {
     /// `/logs @P1` or `@R1`: the nth planner or reviewer.
     InspectRole(SlotRole, usize),
     Status,
+    Prs,
+    Activity,
     Abort,
     Settings,
     Wake(String),
@@ -130,12 +134,14 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
             .or_else(|| role_label(rest))
             .ok_or_else(|| format!("Usage: {name} <slot number or @A1>")),
         "/status" => Ok(SlashCommand::Status),
+        "/prs" => Ok(SlashCommand::Prs),
+        "/activity" => Ok(SlashCommand::Activity),
         "/abort" => Ok(SlashCommand::Abort),
         "/settings" => Ok(SlashCommand::Settings),
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
         _ => Err(format!(
-            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /logs, /inspect, /abort, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /prs, /activity, /logs, /inspect, /abort, /wake or /dismiss (not {name})."
         )),
     }
 }

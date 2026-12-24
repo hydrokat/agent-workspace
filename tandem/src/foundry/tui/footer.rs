@@ -1,6 +1,7 @@
 //! The status strip and the token footer. Both are worked out from what the
 //! screen already holds, so drawing them reads nothing.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use ratatui::style::{Color, Style};
@@ -9,6 +10,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::app::Snapshot;
 use super::fortress::render::plain_line;
+use crate::foundry::orchestrator::merge::Readiness;
+use crate::foundry::orchestrator::pr_status::{PrStatus, badge as status_badge};
 use crate::foundry::store::models::*;
 
 /// Narrower than this, the strip and the footer are abbreviated.
@@ -224,12 +227,33 @@ fn badge(snapshot: &Snapshot, pr: &PullRequestRecord) -> String {
 }
 
 pub fn strip_line(snapshot: &Snapshot, width: u16) -> String {
+    strip_with(snapshot, width, &BTreeMap::new(), false)
+}
+
+/// The strip with each request's merge-ability, once the forge has been asked.
+pub fn strip_with(
+    snapshot: &Snapshot,
+    width: u16,
+    statuses: &BTreeMap<String, PrStatus>,
+    ascii: bool,
+) -> String {
     let (done, tasks, percent) = progress(snapshot);
     let worktrees = open_worktrees(snapshot);
     if width < WIDE {
         return format!("PRs:{} WT:{worktrees} {percent}%", snapshot.prs.len());
     }
-    let tail = format!(" | Worktrees: {worktrees} | {done}/{tasks} · {percent}% Done");
+    let waiting = snapshot
+        .prs
+        .keys()
+        .filter_map(|id| statuses.get(id))
+        .filter(|s| matches!(s.verdict, Some(Readiness::Ready { .. })))
+        .count();
+    let waiting = if waiting == 0 {
+        String::new()
+    } else {
+        format!(" | {waiting} to merge")
+    };
+    let tail = format!("{waiting} | Worktrees: {worktrees} | {done}/{tasks} · {percent}% Done");
     let mut requests: Vec<&PullRequestRecord> = snapshot.prs.values().collect();
     requests.sort_by_key(|pr| {
         (
@@ -241,7 +265,20 @@ pub fn strip_line(snapshot: &Snapshot, width: u16) -> String {
     let mut line = String::from("PRs/MRs:");
     let room = usize::from(width).saturating_sub(tail.width() + " +999".len());
     for (shown, pr) in requests.iter().enumerate() {
-        let badge = plain_line(&badge(snapshot, pr));
+        let text = match statuses.get(&pr.id) {
+            Some(status) => format!(
+                "{}{}[{}]",
+                if pr.provider == VcsProvider::Gitlab {
+                    '!'
+                } else {
+                    '#'
+                },
+                pr.pr_number,
+                status_badge(status, ascii)
+            ),
+            None => badge(snapshot, pr),
+        };
+        let badge = plain_line(&text);
         if line.width() + 1 + badge.width() > room {
             line.push_str(&format!(" +{}", requests.len() - shown));
             break;

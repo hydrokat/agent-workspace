@@ -29,6 +29,7 @@ fn defaults_match_the_plan() {
     assert_eq!(config.token_budget, 500_000);
     assert_eq!(config.review_cycle_cap, 3);
     assert_eq!(config.ci_fix_cap, 3);
+    assert_eq!(config.ci_poll_secs, 30);
     assert_eq!(config.forge, Forge::Auto);
     assert_eq!(config.base_branch, None);
     assert_eq!(config.checks_file, None);
@@ -126,6 +127,7 @@ fn out_of_range_values_name_the_key_and_the_range() {
         ("max_workers = -3", "max_workers", "1 to 16"),
         ("review_cycle_cap = 11", "review_cycle_cap", "1 to 10"),
         ("ci_fix_cap = 0", "ci_fix_cap", "1 to 10"),
+        ("ci_poll_secs = 14", "ci_poll_secs", "15 to 600"),
         ("token_budget = 0", "token_budget", "1 to 1000000000"),
         (
             "[staging]\nprobe_argv = [\"./smoke\"]\ntimeout_secs = 301",
@@ -352,6 +354,7 @@ fn the_template_documents_every_key() {
         "token_budget",
         "review_cycle_cap",
         "ci_fix_cap",
+        "ci_poll_secs",
         "forge",
         "base_branch",
         "checks_file",

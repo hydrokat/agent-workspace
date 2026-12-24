@@ -21,6 +21,7 @@ use tandem::foundry::store::sync::MarkdownSync;
 use tandem::foundry::tui::actions::{Action, Executor, Reply};
 use tandem::foundry::tui::app::{Focus, FoundryApp, Snapshot};
 use tandem::foundry::tui::chat_pane::{SlashCommand, parse_command};
+use tandem::foundry::tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use tandem::prs::gated_merge::{ForceMergeAck, MergeGate, MergeGateEvidence, StagingGate};
 use tandem::prs::{CiStatus, CliRun, CliRunner, VcsProvider as ItemProvider};
 
@@ -651,6 +652,7 @@ fn said(replies: &[Reply]) -> String {
             Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),
             Reply::Settings { .. } => "settings".to_string(),
+            Reply::PrStatuses(_) | Reply::Activity { .. } => String::new(),
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -924,4 +926,74 @@ async fn waking_a_dwarf_that_was_not_dismissed_says_so() {
         said(&replies)
     );
     assert!(actions_of(&desk.repo).await.is_empty());
+}
+
+#[tokio::test]
+async fn activity_reads_running_and_just_ended_runs_and_only_host_writes() {
+    let desk = desk(&[]);
+    let mut slot = assign_persona(1, DEFAULT_ROLES[1], &PersonaOverrides::default()).new_slot(1);
+    slot.current_task = Some("p-001-demo/t-001".into());
+    desk.repo.put(slot).await.unwrap();
+    let logs = tandem::foundry::store::bootstrap::factory_root(&desk.root).join("logs");
+    let run = |id: &str, task: &str, status: &str, file: &str| WorkerRunRecord {
+        id: id.into(),
+        task: task.into(),
+        sprint: None,
+        runner_type: RunnerType::LocalWorktree,
+        external_run_id: None,
+        status: status.into(),
+        tokens_used: 0,
+        cost_usd: 0.0,
+        log_path: Some(logs.join(file).to_string_lossy().into_owned()),
+        failure_kind: None,
+    };
+    let line = |command: &str| {
+        let message = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+        ]}});
+        serde_json::json!({"at": 1.0, "stream": "stdout", "text": message.to_string()}).to_string()
+    };
+    std::fs::write(logs.join("live.ndjson"), line("cargo test")).unwrap();
+    std::fs::write(logs.join("done.ndjson"), line("cargo fmt")).unwrap();
+    desk.repo
+        .put(run("r1", "p-001-demo/t-001", "STARTED", "live.ndjson"))
+        .await
+        .unwrap();
+    desk.repo
+        .put(run("r2", "p-001-demo/t-002", "SUCCESS", "done.ndjson"))
+        .await
+        .unwrap();
+    let actor = Actor {
+        kind: ActorKind::System,
+        id: "test".into(),
+    };
+    for n in 0..25 {
+        for action in ["forge.list_checks", "forge.push_branch"] {
+            desk.repo
+                .audit(
+                    actor.clone(),
+                    action,
+                    &format!("task-{n}"),
+                    serde_json::json!({}),
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    let replies = desk.executor.execute(Action::Activity).await;
+
+    let [Reply::Activity { agents, host }] = replies.as_slice() else {
+        panic!("{replies:?}");
+    };
+    assert_eq!(agents.len(), 2, "{agents:?}");
+    assert_eq!(agents[0].actions, ["Bash cargo test"]);
+    assert!(!agents[0].ended);
+    assert_eq!(agents[1].actions, ["Bash cargo fmt"]);
+    assert!(agents[1].ended);
+    assert_eq!(host.len(), 20);
+    assert!(
+        host.iter().all(|row| row.starts_with("forge.push_branch")),
+        "{host:?}"
+    );
 }

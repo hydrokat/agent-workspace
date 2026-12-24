@@ -14,16 +14,19 @@ use ratatui::widgets::{Block, Widget};
 
 use super::actions::{Action, Reply};
 use super::activities::Library;
+use super::activity_panel::{ActivityPanel, PanelAct};
 use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command};
-use super::footer::{BudgetConfig, FooterLine, footer_lines, strip_line, total_tokens};
+use super::footer::{BudgetConfig, FooterLine, footer_lines, strip_with, total_tokens};
 use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
 use super::fortress::render::slot_label;
 use super::inspect_overlay::InspectOverlay;
 use super::layout::{Regions, Tab, is_wide, regions};
 use super::merge_dialog::{DialogOutcome, MergeDialog};
+use super::prs_panel::{PrsPanel, PrsView};
 use super::settings::{SettingsOutcome, SettingsOverlay};
 use crate::foundry::orchestrator::merge::{NextStep, Readiness, request_label};
+use crate::foundry::orchestrator::pr_status::PrStatus;
 use crate::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
 use crate::foundry::orchestrator::supervisor::slot_role;
 use crate::foundry::store::Table;
@@ -168,6 +171,9 @@ fn status_note(message: &AgentMessageRecord) -> Option<String> {
         return None;
     }
     let text = message.payload.get("text")?.as_str()?;
+    if text.starts_with(CARD) {
+        return None;
+    }
     Some(
         text.chars()
             .filter(|c| !c.is_control())
@@ -177,6 +183,32 @@ fn status_note(message: &AgentMessageRecord) -> Option<String> {
 }
 
 const MAX_NOTE_CHARS: usize = 500;
+
+/// A card saying a request is ready, and the Merge button that goes under it.
+/// The integrator's watch sends such a card as a status note; a finished
+/// delivery sends it as a message of its own.
+fn ready_card(message: &AgentMessageRecord) -> Option<(String, String)> {
+    if message.to_slot != ORCHESTRATOR_SLOT {
+        return None;
+    }
+    let text = message.payload.get("text")?.as_str()?;
+    let number = match message.kind {
+        MessageKind::PrReady => message.payload.get("number")?.as_u64()?,
+        MessageKind::StatusNote if text.starts_with(CARD) => text
+            .split_once(['#', '!'])?
+            .1
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()?,
+        _ => return None,
+    };
+    let card = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NOTE_CHARS);
+    Some((card.collect(), format!("{BUTTON} #{number}")))
+}
 
 /// What `/status` says, from what the screen already holds.
 fn status_text(snapshot: &Snapshot) -> String {
@@ -268,6 +300,16 @@ fn pane(title: String, focused: bool) -> Block<'static> {
     Block::bordered().border_style(style).title(title)
 }
 
+enum Panel {
+    Prs(PrsPanel),
+    Activity(ActivityPanel),
+}
+
+/// How many animation ticks pass between two looks at what the agents do.
+const ACTIVITY_TICKS: u32 = 10;
+const CARD: &str = "[READY TO MERGE]";
+const BUTTON: &str = "[ Merge ]";
+
 pub struct FoundryApp {
     snapshot: Snapshot,
     link: Link,
@@ -290,6 +332,12 @@ pub struct FoundryApp {
     /// Tokens already used when the screen opened.
     baseline: u64,
     inspect: Option<InspectOverlay>,
+    panel: Option<Panel>,
+    statuses: BTreeMap<String, PrStatus>,
+    ascii: bool,
+    /// The Merge buttons on ready cards, where they were last painted.
+    card_buttons: Vec<(Rect, u64)>,
+    ticks: u32,
     settings: Option<SettingsOverlay>,
     /// `/abort` was typed: the next line confirms it or cancels it.
     aborting: bool,
@@ -317,6 +365,11 @@ impl FoundryApp {
             budget: BudgetConfig::default(),
             baseline: 0,
             inspect: None,
+            panel: None,
+            statuses: BTreeMap::new(),
+            ascii: false,
+            card_buttons: Vec::new(),
+            ticks: 0,
             settings: None,
             aborting: false,
         }
@@ -392,10 +445,65 @@ impl FoundryApp {
             let slot = overlay.slot();
             self.actions.push(Action::Inspect { slot });
         }
+        if matches!(self.panel, Some(Panel::Activity(_))) {
+            self.ticks = (self.ticks + 1) % ACTIVITY_TICKS;
+            if self.ticks == 0 {
+                self.actions.push(Action::Activity);
+            }
+        }
+    }
+
+    fn open_prs(&mut self) {
+        self.panel = Some(Panel::Prs(PrsPanel::default()));
+        self.touch(&[Region::Chat]);
+    }
+
+    fn open_activity(&mut self) {
+        self.panel = Some(Panel::Activity(ActivityPanel::default()));
+        self.ticks = 0;
+        self.actions.push(Action::Activity);
+        self.touch(&[Region::Chat]);
+    }
+
+    fn panel_act(&mut self, act: PanelAct) {
+        match act {
+            PanelAct::Close => self.panel = None,
+            PanelAct::Activity => return self.open_activity(),
+            PanelAct::Merge(pr_id) => {
+                if let Some(pr) = self.snapshot.prs.get(&pr_id) {
+                    let (provider, number) = (pr.provider, pr.pr_number);
+                    self.ask_merge(Some(provider), number, false);
+                }
+            }
+            PanelAct::Step(pr_id, step) => {
+                let label = self.label_of(&pr_id);
+                self.say(LineKind::User, &format!("{}: {label}", step.label()));
+                self.actions.push(Action::MergeStep { pr_id, step });
+                // The outcome is said in the chat, which the panel covers.
+                self.panel = None;
+            }
+            PanelAct::Logs(task) => {
+                let slot = self
+                    .snapshot
+                    .slots
+                    .values()
+                    .find(|s| {
+                        s.current_task.as_deref() == Some(task.as_str())
+                            || s.last_task.as_deref() == Some(task.as_str())
+                    })
+                    .map(|s| s.slot_index);
+                if let Some(slot) = slot {
+                    self.panel = None;
+                    self.open_log(slot);
+                }
+            }
+        }
+        self.touch(&[Region::Chat]);
     }
 
     /// Plain characters for the glyphs and sprites, for `TANDEM_ASCII=1`.
     pub fn set_ascii(&mut self, ascii: bool) {
+        self.ascii = ascii;
         self.fortress.set_ascii(ascii);
         self.touch(&[Region::Canvas]);
     }
@@ -492,12 +600,25 @@ impl FoundryApp {
                 self.touch(&[Region::Chat]);
             }
             Reply::MergeCheckFailed { pr_id, error } => {
+                self.panel = None;
                 self.merge_checking.remove(&pr_id);
                 let label = self.label_of(&pr_id);
                 self.say(
                     LineKind::Alert,
                     &format!("Could not check {label}: {error}. Nothing was merged."),
                 );
+            }
+            Reply::PrStatuses(statuses) => {
+                if self.statuses != statuses {
+                    self.statuses = statuses;
+                    self.touch(&[Region::Strip, Region::Chat]);
+                }
+            }
+            Reply::Activity { agents, host } => {
+                if let Some(Panel::Activity(panel)) = &mut self.panel {
+                    panel.update(agents, host);
+                    self.touch(&[Region::Chat]);
+                }
             }
             Reply::Log { slot, lines } => {
                 if let Some(overlay) = &mut self.inspect
@@ -599,8 +720,13 @@ impl FoundryApp {
             FoundryEvent::AgentMessageReceived(message) => {
                 let found = kb_hit(&message);
                 let note = status_note(&message);
+                let ready = ready_card(&message);
                 snapshot.push_message(message);
                 self.touch(&[Canvas]);
+                if let Some((card, button)) = ready {
+                    self.say(LineKind::System, &card);
+                    self.say(LineKind::System, &button);
+                }
                 if let Some(line) = found {
                     self.say(LineKind::Kb, &line);
                 }
@@ -680,6 +806,17 @@ impl FoundryApp {
             self.touch(&[Region::Chat]);
             return;
         }
+        if let Some(panel) = &mut self.panel {
+            let act = match panel {
+                Panel::Prs(panel) => panel.handle_key(key.code, &self.snapshot.prs),
+                Panel::Activity(panel) => panel.handle_key(key.code),
+            };
+            if let Some(act) = act {
+                self.panel_act(act);
+            }
+            self.touch(&[Region::Chat]);
+            return;
+        }
         if key.kind == KeyEventKind::Press && self.quick_reply(key) {
             return;
         }
@@ -709,6 +846,8 @@ impl FoundryApp {
                 }
             }
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('p') => self.open_prs(),
+            KeyCode::Char('a') => self.open_activity(),
             KeyCode::Char('1') if !is_wide(self.width) => self.show(Tab::Chat),
             KeyCode::Char('2') if !is_wide(self.width) => self.show(Tab::Fortress),
             _ => {}
@@ -896,6 +1035,8 @@ impl FoundryApp {
             } => {
                 return self.ask_merge(provider, number, force);
             }
+            SlashCommand::Prs => return self.open_prs(),
+            SlashCommand::Activity => return self.open_activity(),
             SlashCommand::Inspect(slot) => return self.open_log(slot),
             SlashCommand::InspectRole(role, number) => return self.open_role_log(role, number),
             SlashCommand::Status => {
@@ -978,9 +1119,41 @@ impl FoundryApp {
             }
             return self.touch(&[Region::Chat]);
         }
+        if let Some(panel) = &mut self.panel {
+            let act = match (mouse.kind, panel) {
+                (MouseEventKind::Down(_), Panel::Prs(panel)) => {
+                    panel.click(mouse.column, mouse.row)
+                }
+                (MouseEventKind::Down(_), Panel::Activity(panel)) => {
+                    panel.click(mouse.column, mouse.row)
+                }
+                (MouseEventKind::ScrollUp, Panel::Activity(panel)) => {
+                    panel.scroll(-3);
+                    None
+                }
+                (MouseEventKind::ScrollDown, Panel::Activity(panel)) => {
+                    panel.scroll(3);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(act) = act {
+                self.panel_act(act);
+            }
+            self.touch(&[Region::Chat]);
+            return;
+        }
         let MouseEventKind::Down(_) = mouse.kind else {
             return;
         };
+        let card = self
+            .card_buttons
+            .iter()
+            .find(|(rect, _)| rect.contains((mouse.column, mouse.row).into()))
+            .map(|(_, number)| *number);
+        if let Some(number) = card {
+            return self.ask_merge(None, number, false);
+        }
         let hit = self
             .painted
             .iter()
@@ -989,6 +1162,8 @@ impl FoundryApp {
         match hit {
             Some(Hit::Cmd(1)) => self.show(Tab::Chat),
             Some(Hit::Cmd(2)) => self.show(Tab::Fortress),
+            Some(Hit::Cmd(3)) => self.open_prs(),
+            Some(Hit::Cmd(4)) => self.open_activity(),
             Some(Hit::Row(slot)) => {
                 self.fortress.select(slot as u32);
                 self.set_focus(Focus::Fortress);
@@ -1032,6 +1207,7 @@ impl FoundryApp {
             &self.snapshot.ideas,
             typing,
         );
+        self.card_buttons = card_buttons(buffer, inner);
     }
 
     fn paint(&mut self, region: Region, area: Rect) -> Painted {
@@ -1060,15 +1236,29 @@ impl FoundryApp {
                 block.render(area, &mut buffer);
                 self.fortress
                     .render(inner, &mut buffer, &mut hits, &self.snapshot);
+                for dock in ["ANVIL", "STAGING"] {
+                    for y in inner.y..inner.bottom() {
+                        if let Some(column) = column_of(&buffer, inner, y, dock) {
+                            let width = u16::try_from(dock.len()).unwrap_or(1);
+                            hits.push(Rect::new(column, y, width, 1), Hit::Cmd(4));
+                        }
+                    }
+                }
             }
-            Region::Strip => self.paint_strip(area, &mut buffer),
+            Region::Strip => {
+                self.paint_strip(area, &mut buffer);
+                if let Some(column) = column_of(&buffer, area, area.y, "PRs") {
+                    let width = area.right().saturating_sub(column).min(40);
+                    hits.push(Rect::new(column, area.y, width, 1), Hit::Cmd(3));
+                }
+            }
             Region::Footer => self.paint_footer(area, &mut buffer),
         }
         Painted { buffer, hits }
     }
 
     fn paint_strip(&self, area: Rect, buffer: &mut Buffer) {
-        let line = strip_line(&self.snapshot, area.width);
+        let line = strip_with(&self.snapshot, area.width, &self.statuses, self.ascii);
         buffer.set_stringn(area.x, area.y, line, area.width as usize, Style::default());
     }
 
@@ -1119,6 +1309,27 @@ impl FoundryApp {
                 }
             }
         }
+        let now = self
+            .statuses
+            .values()
+            .map(|s| s.checked_at)
+            .fold(crate::foundry::store::repo::system_clock(), f64::max);
+        match &mut self.panel {
+            Some(Panel::Prs(panel)) => {
+                let view = PrsView {
+                    prs: &self.snapshot.prs,
+                    statuses: &self.statuses,
+                    now,
+                    ascii: self.ascii,
+                    merging: &self.merge_checking,
+                };
+                panel.render(area, buf, &view);
+            }
+            Some(Panel::Activity(panel)) => {
+                panel.render(area, buf, &self.snapshot.prs, &self.statuses);
+            }
+            None => {}
+        }
         if let Some(overlay) = &mut self.inspect {
             overlay.render(area, buf);
         }
@@ -1133,4 +1344,34 @@ impl FoundryApp {
         }
         self.dirty = [false; 5];
     }
+}
+
+/// The column where `needle`, which is ASCII, starts on row `y` of `area`.
+fn column_of(buffer: &Buffer, area: Rect, y: u16, needle: &str) -> Option<u16> {
+    let wanted: Vec<String> = needle.chars().map(String::from).collect();
+    let width = u16::try_from(wanted.len()).ok()?;
+    (area.x..area.right().saturating_sub(width - 1)).find(|x| {
+        wanted
+            .iter()
+            .enumerate()
+            .all(|(i, c)| buffer[(x + i as u16, y)].symbol() == c)
+    })
+}
+
+/// Where each ready card's Merge button was painted, with its request.
+fn card_buttons(buffer: &Buffer, area: Rect) -> Vec<(Rect, u64)> {
+    let mut buttons = Vec::new();
+    for y in area.y..area.bottom() {
+        let Some(x) = column_of(buffer, area, y, BUTTON) else {
+            continue;
+        };
+        let after: String = (x + BUTTON.len() as u16..area.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        let number = after.trim().strip_prefix('#').and_then(|n| n.parse().ok());
+        if let Some(number) = number {
+            buttons.push((Rect::new(x, y, BUTTON.len() as u16, 1), number));
+        }
+    }
+    buttons
 }

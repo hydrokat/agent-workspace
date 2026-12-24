@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod activities;
+pub mod activity_panel;
 pub mod app;
 pub mod chat_pane;
 pub mod footer;
@@ -12,6 +13,7 @@ pub mod inspect_overlay;
 pub mod layout;
 pub mod merge_dialog;
 pub mod personas;
+pub mod prs_panel;
 pub mod settings;
 
 use std::io::IsTerminal;
@@ -44,6 +46,7 @@ use crate::foundry::orchestrator::delivery::{
 };
 use crate::foundry::orchestrator::kb_resolver::KbResolver;
 use crate::foundry::orchestrator::merge::{CiWatch, MergeProbe};
+use crate::foundry::orchestrator::pr_status::StatusPoller;
 use crate::foundry::orchestrator::recovery::Recovery;
 use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
@@ -664,6 +667,7 @@ async fn event_loop(
     executor: &Arc<Executor<SurrealKvDb>>,
     running: &mut JoinSet<()>,
     libraries: &mut mpsc::Receiver<Library>,
+    mut statused: mpsc::Receiver<Reply>,
 ) -> Result<(), FoundryTuiError> {
     let _guard = TerminalGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
@@ -700,6 +704,7 @@ async fn event_loop(
             },
             _ = tokio::time::sleep(wait), if app.is_dirty() || resized => {},
             Some(library) = libraries.recv() => app.set_activities(library),
+            Some(badges) = statused.recv() => app.reply(badges),
             _ = ticks.tick() => app.tick(),
         }
         // Commands run beside the loop: a merge or a hotfix can take a while.
@@ -739,6 +744,21 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
         Err(reason) => app.reply(Reply::Failed(format!("No task will be started: {reason}"))),
     }
     let mut running = JoinSet::new();
+    let (statuses, statused) = mpsc::channel(1);
+    let badges = {
+        let executor = executor.clone();
+        let mut poller = StatusPoller::new(runtime.repo().clone());
+        let every = Duration::from_secs(runtime.config.ci_poll_secs);
+        tokio::spawn(async move {
+            loop {
+                let seen = poller.poll(&|pull| executor.probe_for(pull)).await;
+                if statuses.send(Reply::PrStatuses(seen)).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(every).await;
+            }
+        })
+    };
     let mut libraries = runtime.watch_activities(ACTIVITIES_CHECK);
     let outcome = event_loop(
         &runtime,
@@ -747,8 +767,11 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
         &executor,
         &mut running,
         &mut libraries,
+        statused,
     )
     .await;
+    badges.abort();
+    let _ = badges.await;
     // A merge already under way is finished and recorded before the database closes.
     while running.join_next().await.is_some() {}
     drop((executor, events, libraries));

@@ -9,6 +9,7 @@
 
 ### Added
 
+- **Foundry merge-ability badges, pull request list and Activity panel (Version impact: Minor)**: every open request shows a badge from the same verdict `/merge` uses, the strip counts the ones ready to merge, `/prs` (`p`) lists them with a Merge button that only opens the `/merge` check, ready cards carry the same button, and `/activity` (`a`) shows running agents' tool calls, CI jobs and the host's recent forge actions. New `ci_poll_secs` setting (30, 15 to 600). See [docs/foundry.md](docs/foundry.md#merge-ability-and-activity).
 - **Foundry `/hotfix` runs end to end (Version impact: Minor)**: it commits each running task's unfinished work (`wip: preempt checkpoint`), pauses the sprint, and takes every worker for a one-task hotfix on its own branch, through the same checks, review, CI, `/merge`, staging and cleanup. After cleanup the sprint resumes, and paused tasks that were not yet pushed are rebased onto the local base branch; a conflict goes to the coder. See [docs/foundry.md](docs/foundry.md#hotfixes).
 - **Foundry settings in `.factory/config.toml` (Version impact: Minor)**: worker limit, token budget, review and CI-fix caps, forge, base branch, required-checks file and the staging check, written with commented defaults on first start (owner-only) and validated on every start: unknown keys, out-of-range values, symlinks and files over 64 KiB are refused with the key named. See [docs/foundry.md](docs/foundry.md#settings).
 

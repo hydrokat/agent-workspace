@@ -67,8 +67,9 @@ fn shown(raw: &str, redaction: &RedactContext) -> Vec<String> {
         .collect()
 }
 
-/// The last lines of `path`, which must be a regular file directly in `logs`.
-pub fn read_tail(logs: &Path, path: &Path) -> Result<Vec<String>, InspectError> {
+/// The end of `path`, which must be a regular file directly in `logs`, and
+/// whether its start was left out.
+pub fn read_end(logs: &Path, path: &Path) -> Result<(String, bool), InspectError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(InspectError::Outside);
     }
@@ -82,18 +83,22 @@ pub fn read_tail(logs: &Path, path: &Path) -> Result<Vec<String>, InspectError> 
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
     file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), start > 0))
+}
 
+/// The last lines of the log at `path`, redacted, as `/logs` shows them.
+pub fn read_tail(logs: &Path, path: &Path) -> Result<Vec<String>, InspectError> {
+    let (text, cut_off) = read_end(logs, path)?;
     let redaction = RedactContext::from_env();
     // A cut-off first line could be half of a secret, so it is dropped.
     let mut lines: Vec<String> = text
         .lines()
-        .skip(usize::from(start > 0))
+        .skip(usize::from(cut_off))
         .flat_map(|raw| shown(raw, &redaction))
         .collect();
     let cut = lines.len().saturating_sub(MAX_LINES);
     lines.drain(..cut);
-    if cut > 0 || start > 0 {
+    if cut > 0 || cut_off {
         lines.insert(0, "… earlier lines are not shown".to_string());
     }
     Ok(lines)

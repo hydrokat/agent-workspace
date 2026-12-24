@@ -13,6 +13,7 @@ pub mod merge;
 pub mod plan_diff;
 pub mod plan_review;
 pub mod planner;
+pub mod pr_status;
 pub mod preempt;
 pub mod recovery;
 pub mod scheduler;

@@ -24,6 +24,7 @@ const TEMPLATE: &str = include_str!("../../../templates/foundry/config.toml");
 const MAX_WORKERS: (i64, i64) = (1, 16);
 const TOKEN_BUDGET: (i64, i64) = (1, 1_000_000_000);
 const CYCLE_CAP: (i64, i64) = (1, 10);
+const CI_POLL_SECS: (i64, i64) = (15, 600);
 const STAGING_TIMEOUT: (i64, i64) = (1, MAX_TIMEOUT_SECS as i64);
 const DEFAULT_STAGING_TIMEOUT: u64 = 120;
 const MAX_TEXT_LEN: usize = 200;
@@ -48,7 +49,7 @@ const NUMBERS: [&str; 4] = [
     "ci_fix_cap",
 ];
 
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
     "sign_in",
     "models",
     "max_workers",
@@ -58,6 +59,7 @@ const KEYS: [&str; 10] = [
     "forge",
     "base_branch",
     "checks_file",
+    "ci_poll_secs",
     "staging",
 ];
 const STAGING_KEYS: [&str; 4] = [
@@ -117,6 +119,8 @@ pub struct FactoryConfig {
     pub forge: Forge,
     pub base_branch: Option<String>,
     pub checks_file: Option<String>,
+    /// How often the dashboard asks the forge about open requests.
+    pub ci_poll_secs: u64,
     pub staging: Option<StagingSettings>,
 }
 
@@ -132,6 +136,7 @@ impl Default for FactoryConfig {
             forge: Forge::Auto,
             base_branch: None,
             checks_file: None,
+            ci_poll_secs: 30,
             staging: None,
         }
     }
@@ -472,6 +477,8 @@ impl FactoryConfig {
             forge: forge(&table)?,
             base_branch,
             checks_file,
+            ci_poll_secs: number(&table, "ci_poll_secs", CI_POLL_SECS)?
+                .map_or(defaults.ci_poll_secs, |v| v as u64),
             staging,
         })
     }

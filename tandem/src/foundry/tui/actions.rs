@@ -1,11 +1,14 @@
 //! What the user's commands and answers do. Each runs off the render path and
 //! reports back in the chat.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::activity_panel::{AgentActivity, MAX_HOST_ROWS};
 use crate::factory::approval::{AGENT_ENV_VARS, Caller, require_user};
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::commands::lookup_tmux_pane_role;
@@ -19,22 +22,23 @@ use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label
 use crate::foundry::orchestrator::merge::{self, MergeProbe, NextStep, Readiness};
 use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
 use crate::foundry::orchestrator::planner::{Planner, PlannerConfig};
+use crate::foundry::orchestrator::pr_status::{PrStatus, tool_actions};
 use crate::foundry::orchestrator::preempt::{PreemptConfig, Preemptor, WorkerControl};
 use crate::foundry::orchestrator::scheduler::TaskScheduler;
 use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
 use crate::foundry::orchestrator::vcs_poller::repository_of;
 use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
-use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::env::SignIn;
 use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
 use crate::foundry::runner::settings::{confirmation_id, confirmed, needs_confirmation};
 use crate::foundry::runner::sidecar::InstalledRunner;
+use crate::foundry::runner::{AgentRunner, STARTED};
 use crate::foundry::store::bootstrap::factory_root;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
-use crate::foundry::tui::inspect_overlay::read_tail;
+use crate::foundry::tui::inspect_overlay::{read_end, read_tail};
 use crate::prs::gated_merge::{self, ForceMergeAck, MergeError, MergeGateEvidence, MergeTarget};
 use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 
@@ -103,6 +107,8 @@ pub enum Action {
     },
     /// The user typed CONFIRM for a sign-in the provider's terms make risky.
     ConfirmSignIn,
+    /// The Activity panel is open: what are the agents and the host doing?
+    Activity,
 }
 
 #[derive(Debug)]
@@ -132,6 +138,11 @@ pub enum Reply {
         slot: u32,
         lines: Vec<String>,
     },
+    PrStatuses(BTreeMap<String, PrStatus>),
+    Activity {
+        agents: Vec<AgentActivity>,
+        host: Vec<String>,
+    },
 }
 
 pub type Env = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -151,6 +162,54 @@ fn system_probe(path: &Path, provider: ItemProvider) -> Option<Arc<dyn MergeProb
         ItemProvider::GitHub => Arc::new(GhCli::system(path.to_path_buf(), remote)),
         ItemProvider::GitLab => Arc::new(GlabCli::system(path.to_path_buf(), remote)),
     })
+}
+
+/// The pushes, requests, comments and merges the Activity panel lists.
+const HOST_ACTIONS: [&str; 10] = [
+    "forge.push_branch",
+    "forge.create_pr",
+    "forge.post_review",
+    "forge.rerun_failed_ci",
+    "merge.user_executed",
+    "merge.force_executed",
+    "merge.completed",
+    "merge.failed",
+    "merge.sent_back",
+    "merge.rerun_ci",
+];
+/// How long a finished run stays in the Activity panel.
+const RECENT_RUN: Duration = Duration::from_secs(300);
+
+struct RunTail {
+    seconds: u64,
+    /// How long since the log was last written.
+    quiet: Duration,
+    actions: Vec<String>,
+}
+
+/// The latest tool calls in the most recently written of `logs`.
+async fn newest_run(folder: PathBuf, logs: Vec<PathBuf>) -> Result<Option<RunTail>, String> {
+    tokio::task::spawn_blocking(move || {
+        let (written, path) = logs
+            .into_iter()
+            .filter_map(|path| Some((std::fs::metadata(&path).ok()?.modified().ok()?, path)))
+            .max()?;
+        let seconds = std::fs::metadata(&path)
+            .and_then(|m| m.created())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .map_or(0, |d| d.as_secs());
+        let lines: Vec<String> = read_end(&folder, &path)
+            .map(|(end, _)| end.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        Some(RunTail {
+            seconds,
+            quiet: written.elapsed().unwrap_or_default(),
+            actions: tool_actions(&lines),
+        })
+    })
+    .await
+    .map_err(text)
 }
 
 fn user() -> Actor {
@@ -380,7 +439,65 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         .map_err(text)?
     }
 
+    /// The running agents with their latest tool calls, and the host's recent
+    /// forge actions, newest first.
+    async fn activity(&self) -> Result<Reply, String> {
+        let mut slots: Vec<AgentSlot> = self.repo.list().await.map_err(text)?;
+        slots.retain(|s| s.current_task.is_some());
+        slots.sort_by_key(|s| s.slot_index);
+        let runs: Vec<WorkerRunRecord> = self.repo.list().await.map_err(text)?;
+        let folder = factory_root(&self.workspace).join("logs");
+        let mut agents = Vec::new();
+        for slot in slots {
+            let task = slot.current_task.clone().unwrap_or_default();
+            let logs: Vec<PathBuf> = runs
+                .iter()
+                .filter(|run| run.task == task && run.status == STARTED)
+                .filter_map(|run| run.log_path.as_ref().map(PathBuf::from))
+                .collect();
+            let run = newest_run(folder.clone(), logs).await?;
+            agents.push(AgentActivity {
+                slot: slot.slot_index,
+                role: slot.tech_role,
+                task,
+                seconds: run.as_ref().map_or(0, |r| r.seconds),
+                actions: run.map_or_else(Vec::new, |r| r.actions),
+                ended: false,
+            });
+        }
+        for done in runs.iter().filter(|run| run.status != STARTED) {
+            if agents.iter().any(|a| a.task == done.task) {
+                continue;
+            }
+            let logs = done.log_path.iter().map(PathBuf::from).collect();
+            if let Some(run) = newest_run(folder.clone(), logs).await?
+                && run.quiet < RECENT_RUN
+            {
+                agents.push(AgentActivity {
+                    slot: 0,
+                    role: String::new(),
+                    task: done.task.clone(),
+                    seconds: run.seconds.saturating_sub(run.quiet.as_secs()),
+                    actions: run.actions,
+                    ended: true,
+                });
+            }
+        }
+        let mut rows: Vec<AuditRecord> = self.repo.list().await.map_err(text)?;
+        rows.retain(|a| HOST_ACTIONS.contains(&a.action.as_str()));
+        rows.sort_by(|a, b| b.at.total_cmp(&a.at));
+        let host = rows
+            .into_iter()
+            .take(MAX_HOST_ROWS)
+            .map(|row| format!("{}  {}", row.action, row.subject))
+            .collect();
+        Ok(Reply::Activity { agents, host })
+    }
+
     pub async fn execute(&self, action: Action) -> Vec<Reply> {
+        if action == Action::Activity {
+            return vec![self.activity().await.unwrap_or_else(Reply::Failed)];
+        }
         if let Action::Inspect { slot } = action {
             let lines = self.tail(slot).await.unwrap_or_else(|why| vec![why]);
             return vec![Reply::Log { slot, lines }];
@@ -487,6 +604,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
                 .tail(slot)
                 .await
                 .map(|lines| Reply::Log { slot, lines }),
+            Action::Activity => self.activity().await,
         }
     }
 
@@ -866,6 +984,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             started.worktree.branch,
             started.worktree.path.display()
         )))
+    }
+
+    /// The forge of `pull`'s repository, for the badges' poller.
+    pub fn probe_for(&self, pull: &PullRequestRecord) -> Option<Arc<dyn MergeProbe>> {
+        let repository = repository_of(&self.workspace, &pull.id)?;
+        let provider = match pull.provider {
+            VcsProvider::Github => ItemProvider::GitHub,
+            VcsProvider::Gitlab => ItemProvider::GitLab,
+        };
+        (self.probes)(Path::new(&repository.path), provider)
     }
 
     /// The forge of the repository `pr_id` belongs to.
