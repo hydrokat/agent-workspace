@@ -87,15 +87,32 @@ impl<G: GitRunner> GitManager<G> {
             return Err(unsafe_path());
         }
         let real = fs::canonicalize(path).map_err(|_| unsafe_path())?;
-        if self.is_hotfix_checkout(&real) {
+        let mut ours = self.is_hotfix_checkout(&real);
+        for kind in ["coding", "review"] {
+            ours = ours || real.parent() == Some(self.kind_root(kind)?.as_path());
+        }
+        if ours && self.points_at_repo(&real) {
             return Ok(real);
         }
-        for kind in ["coding", "review"] {
-            if real.parent() == Some(self.kind_root(kind)?.as_path()) {
-                return Ok(real);
-            }
-        }
         Err(unsafe_path())
+    }
+
+    /// Whether `worktree/.git` still leads into the repository's own worktree
+    /// records. An agent can write inside its worktree, and the host's git would
+    /// otherwise follow a replaced pointer to config the agent chose.
+    fn points_at_repo(&self, worktree: &Path) -> bool {
+        let records = self
+            .git(
+                AllowedGitSubcommand::RevParse,
+                &["--git-common-dir"],
+                &self.repo,
+            )
+            .ok()
+            .and_then(|common| {
+                fs::canonicalize(self.repo.join(common.trim()).join("worktrees")).ok()
+            });
+        let record = gitdir_of(worktree).and_then(|dir| fs::canonicalize(dir).ok());
+        matches!((record, records), (Some(record), Some(records)) if record.parent() == Some(records.as_path()))
     }
 
     /// The `wt-hotfix-<id>` checkout a hotfix is coded in, directly under the
@@ -273,7 +290,10 @@ impl<G: GitRunner> GitManager<G> {
                 let path = entry.path();
                 match fs::symlink_metadata(&path) {
                     Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-                        dirs.push(self.inside(&path)?)
+                        match self.inside(&path) {
+                            Ok(dir) => dirs.push(dir),
+                            Err(_) => links.push(path),
+                        }
                     }
                     _ => links.push(path),
                 }
@@ -417,6 +437,17 @@ impl<G: GitRunner> GitManager<G> {
         )?;
         Ok(status.trim().is_empty())
     }
+}
+
+/// Where the `gitdir:` file at `dir/.git` points; `None` for anything else.
+fn gitdir_of(dir: &Path) -> Option<PathBuf> {
+    let path = dir.join(".git");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    Some(dir.join(text.strip_prefix("gitdir:")?.trim()))
 }
 
 fn utf8(path: &Path) -> Result<&str, OrchestratorError> {

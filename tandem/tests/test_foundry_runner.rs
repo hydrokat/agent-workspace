@@ -294,6 +294,11 @@ fn writes_go_only_inside_the_write_roots_and_never_to_agent_or_git_config() {
         ("Edit", tree.join(".claude/hooks/pre.sh")),
         ("Write", tree.join(".mcp.json")),
         ("Write", tree.join(".git/hooks/pre-commit")),
+        // macOS and Windows file systems ignore case.
+        ("Write", tree.join(".GIT")),
+        ("Write", tree.join(".Claude/settings.json")),
+        ("Write", tree.join(".Factory/config.toml")),
+        ("Write", tree.join(".MCP.json")),
         ("MultiEdit", tree.join("../outside.rs")),
         ("Write", PathBuf::from("/etc/passwd")),
         ("NotebookEdit", dir.0.join("elsewhere/n.ipynb")),
@@ -888,7 +893,8 @@ async fn a_run_past_its_deadline_is_interrupted_closed_then_terminated() {
         Step::Sleep(30),
     ]);
     let mut req = request(&rig);
-    req.deadline = Duration::from_millis(300);
+    // Long enough for a loaded machine to start the stub before the deadline.
+    req.deadline = Duration::from_secs(2);
     let started = std::time::Instant::now();
     let (_, end, _) = run(&rig, req).await;
     assert_eq!(end.status, RunStatus::Failed);

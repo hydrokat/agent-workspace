@@ -425,3 +425,36 @@ fn a_linked_worktrees_folder_is_refused() {
     assert!(fx.manager().coding("s-030", "t-001", "trunk").is_err());
     assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
 }
+
+#[test]
+fn a_worktree_whose_git_pointer_was_changed_is_refused() {
+    let fx = fixture();
+    let manager = fx.manager();
+    let wt = manager.coding("1", "t-1", "trunk").unwrap();
+    let pointer = wt.path.join(".git");
+    let real = fs::read_to_string(&pointer).unwrap();
+    let elsewhere = fx.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    git(&elsewhere, &["init", "-q"]);
+
+    fs::write(
+        &pointer,
+        format!("gitdir: {}\n", elsewhere.join(".git").display()),
+    )
+    .unwrap();
+    assert!(manager.checkpoint(&wt.path, "work").is_err());
+
+    fs::remove_file(&pointer).unwrap();
+    assert!(manager.checkpoint(&wt.path, "work").is_err());
+
+    git(&wt.path, &["init", "-q"]);
+    assert!(manager.checkpoint(&wt.path, "work").is_err());
+
+    let (dirs, refused) = manager.worktree_dirs().unwrap();
+    assert!(dirs.is_empty());
+    assert_eq!(refused, std::slice::from_ref(&wt.path));
+
+    fs::remove_dir_all(&pointer).unwrap();
+    fs::write(&pointer, real).unwrap();
+    assert!(manager.checkpoint(&wt.path, "work").is_ok());
+}

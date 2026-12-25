@@ -164,7 +164,7 @@ describe("write roots", () => {
   });
 
   test("agent settings, MCP config and git internals are protected even inside a root", () => {
-    for (const file of [".claude/settings.json", ".claude/hooks/x.sh", "src/.claude/a", ".mcp.json", ".git/hooks/pre-commit", ".git/config"]) {
+    for (const file of [".claude/settings.json", ".claude/hooks/x.sh", "src/.claude/a", ".mcp.json", ".git/hooks/pre-commit", ".git/config", ".GIT", ".Claude/settings.json", ".MCP.json"]) {
       expect(writeDenial("Write", { file_path: join(tree, file) }, [tree], tree)).toMatch(/protected/);
     }
     expect(writeDenial("Edit", { file_path: join(tree, "src/claude.rs") }, [tree], tree)).toBeNull();

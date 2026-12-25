@@ -186,7 +186,7 @@ impl<D: FoundryDb, G: GitRunner + 'static> Recovery<D, G> {
             self.audit(
                 "recovery.worktree_refused",
                 &link.display().to_string(),
-                json!({ "reason": "not a real directory" }),
+                json!({ "reason": "not a Foundry worktree" }),
             )
             .await?;
             report.refused.push(link);

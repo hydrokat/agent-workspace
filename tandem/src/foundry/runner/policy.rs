@@ -114,11 +114,12 @@ impl RolePolicy {
             return deny(&format!("{path} is outside the paths this run may write"));
         };
         let rel = target.strip_prefix(root).unwrap_or(&target);
+        // Ignoring case, as macOS and Windows file systems do.
         let protected = rel.components().any(
-            |c| matches!(c, Component::Normal(name) if PROTECTED_DIRS.iter().any(|d| name == *d)),
+            |c| matches!(c, Component::Normal(name) if PROTECTED_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d))),
         ) || rel
             .file_name()
-            .is_some_and(|name| PROTECTED_FILES.iter().any(|f| name == *f));
+            .is_some_and(|name| PROTECTED_FILES.iter().any(|f| name.eq_ignore_ascii_case(f)));
         if protected {
             return deny(&format!("{path} is protected: agents may not change it"));
         }

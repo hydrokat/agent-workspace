@@ -33,7 +33,8 @@ function inside(root: string, target: string): boolean {
  * internals (hooks, config) run code when the host itself commits.
  */
 function isProtected(root: string, target: string): boolean {
-  const parts = relative(root, target).split(sep);
+  // Lower-cased because macOS and Windows file systems ignore case.
+  const parts = relative(root, target).toLowerCase().split(sep);
   return parts.some((part) => part === ".claude" || part === ".git") || parts.at(-1) === ".mcp.json";
 }
 
