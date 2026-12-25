@@ -268,7 +268,7 @@ Each provider gets its own format generated from the same source agents:
 | **Codex** | `.agents/agents/*/AGENT.md` | `AGENTS.md` (native) | `.agents/skills/` (shared) | `model:` injected in place |
 | **opencode** | `.opencode/agents/*.md` | `AGENTS.md` (native, no link created) | `.agents/skills/` (shared) | `tools:` removed; `mode: subagent` and `model: provider/model` set |
 
-The correct model is automatically assigned per agent per provider — for example, `tech-lead-orchestrator` gets `claude-opus-4-7` for Claude, `gemini-2.5-pro` for Antigravity, `gpt-5.5` for Codex, and `anthropic/claude-opus-4-7` for opencode (the opencode defaults mirror the Claude models under the `anthropic/` provider; run `opencode models` to see what is available to you).
+The correct model is automatically assigned per agent per provider — for example, `tech-lead-orchestrator` gets `claude-opus-5-6` for Claude, the `pro` tier for Antigravity, `gpt-6.2-sol` for Codex, and `anthropic/claude-opus-5-6` for opencode (the opencode defaults mirror the Claude models under the `anthropic/` provider; run `opencode models` to see what is available to you).
 
 Antigravity and opencode read skills from `.agents/skills/` directly (the canonical source), so no separate skills directory is created for them.
 

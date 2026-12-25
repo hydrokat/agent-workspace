@@ -64,25 +64,33 @@ describe('models.json opencode column', () => {
   });
 });
 
+describe('models.json antigravity column', () => {
+  it('uses only the model tiers Antigravity subagents accept', () => {
+    for (const agent of agents()) {
+      assert.ok(['pro', 'flash'].includes(resolve(agent, 'antigravity')), agent);
+    }
+  });
+});
+
 describe('existing provider transforms are unchanged', () => {
   const fm = { name: 'qa-engineer', description: 'QA', tools: ['x'] };
 
   it('claude drops tools and sets the claude model', () => {
     const out = PROVIDERS.claude.transformAgent(fm, 'qa-engineer');
     assert.equal('tools' in out, false);
-    assert.equal(out.model, 'claude-sonnet-4-6');
+    assert.equal(out.model, 'claude-sonnet-5-6');
     assert.equal('mode' in out, false);
   });
 
   it('antigravity sets tools to ["*"]', () => {
     const out = PROVIDERS.antigravity.transformAgent(fm, 'qa-engineer');
     assert.deepEqual(out.tools, ['*']);
-    assert.equal(out.model, 'gemini-2.0-flash');
+    assert.equal(out.model, 'flash');
   });
 
   it('codex keeps frontmatter and sets the codex model', () => {
     const out = PROVIDERS.codex.transformAgent(fm, 'qa-engineer');
     assert.deepEqual(out.tools, ['x']);
-    assert.equal(out.model, 'gpt-5.3-codex');
+    assert.equal(out.model, 'gpt-6.2-sol');
   });
 });
