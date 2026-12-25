@@ -173,5 +173,30 @@ pub fn ensure_factory_layout(workspace: &Path) -> Result<PathBuf, FoundryDbError
     };
     write_private(&gitignore, &wanted)?;
     write_private(&schema, SCHEMA)?;
+    let _ = ensure_root_gitignore_has_factory(workspace);
     Ok(root)
+}
+
+pub fn ensure_root_gitignore_has_factory(workspace: &Path) -> Result<bool, FoundryDbError> {
+    let gitignore = workspace.join(".gitignore");
+    guard_symlink(&gitignore)?;
+    let existing = match fs::read_to_string(&gitignore) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let already_ignored = existing
+        .lines()
+        .map(str::trim)
+        .any(|l| matches!(l, ".factory" | ".factory/" | "/.factory" | "/.factory/"));
+    if already_ignored {
+        return Ok(false);
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(".factory/\n");
+    write_private(&gitignore, &updated)?;
+    Ok(true)
 }

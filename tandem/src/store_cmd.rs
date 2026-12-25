@@ -28,6 +28,25 @@ pub enum StoreAction {
     Status,
     #[command(about = "stop the running workspace store service cleanly")]
     Stop,
+    #[command(about = "write a verified backup outside the workspace")]
+    Backup {
+        #[arg(long, help = "override the backup directory")]
+        dir: Option<std::path::PathBuf>,
+    },
+    #[command(about = "restore a backup into a fresh database (human terminals only)")]
+    Restore {
+        path: std::path::PathBuf,
+        #[arg(long, help = "confirm replacing the local store database")]
+        confirm: bool,
+    },
+    #[command(about = "export stored documents byte for byte into a directory")]
+    Export {
+        dir: std::path::PathBuf,
+        #[arg(long, help = "overwrite an earlier tandem export in this directory")]
+        force: bool,
+    },
+    #[command(about = "verify document hashes and metadata in the store")]
+    Verify,
 }
 
 pub fn resolve_root(explicit: Option<&Path>) -> Result<std::path::PathBuf, FoundryDbError> {
@@ -107,6 +126,94 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
                 client.stop().await
             })?;
             println!("{{\"stopping\":true}}");
+        }
+        StoreAction::Backup { ref dir } => {
+            use crate::foundry::store::backup::{create_backup, default_backup_dir};
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::models::{WORKSPACE_META_ID, WorkspaceMetaRecord};
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use std::sync::Arc;
+
+            let info = runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                let target = match dir {
+                    Some(d) => d.clone(),
+                    None => {
+                        let meta = repo.get::<WorkspaceMetaRecord>(WORKSPACE_META_ID).await?;
+                        let ws_id = meta
+                            .map(|m| m.workspace_id)
+                            .unwrap_or_else(|| "unknown".to_string());
+                        default_backup_dir(&ws_id)?
+                    }
+                };
+                create_backup(&repo, &target).await
+            })?;
+            println!("{}", serde_json::to_string(&info)?);
+        }
+        StoreAction::Restore { ref path, confirm } => {
+            use crate::foundry::store::backup::{require_human_caller, restore_factory_db};
+            use crate::foundry::store::bootstrap::factory_root;
+
+            require_human_caller("restore")?;
+            if !confirm {
+                anyhow::bail!("restore replaces the local store database; re-run with --confirm");
+            }
+            let report = runtime.block_on(async {
+                if let Ok(client) = StoreClient::connect(&workspace) {
+                    let _ = client.stop().await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                restore_factory_db(path, &factory_root(&workspace)).await
+            })?;
+            println!("{}", serde_json::to_string(&report)?);
+        }
+        StoreAction::Export { ref dir, force } => {
+            use crate::foundry::store::backup::export_documents;
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use std::sync::Arc;
+
+            let report = runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                export_documents(&repo, dir, force).await
+            })?;
+            println!("{}", serde_json::to_string(&report)?);
+        }
+        StoreAction::Verify => {
+            use crate::foundry::store::backup::verify_store;
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use std::sync::Arc;
+
+            let report = runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                verify_store(&repo).await
+            })?;
+            println!("{}", serde_json::to_string(&report)?);
+            if !report.problems.is_empty() {
+                std::process::exit(1);
+            }
         }
     }
     Ok(())

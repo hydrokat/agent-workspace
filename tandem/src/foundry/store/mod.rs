@@ -1,6 +1,7 @@
 //! Storage for The Foundry: a record-level port over embedded SurrealDB, so only
 //! `surreal.rs` knows which database sits behind it.
 
+pub mod backup;
 pub mod bootstrap;
 #[cfg(unix)]
 pub mod client;
