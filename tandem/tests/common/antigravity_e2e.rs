@@ -413,6 +413,15 @@ async fn a_rejected_key_with_no_way_forward_asks_the_user() {
 }
 
 #[tokio::test]
+async fn a_role_with_no_key_and_no_login_asks_the_user_before_anything_starts() {
+    let (mut rig, fakes) = gemini_rig().await;
+    fakes.flag("signed-out");
+    rig.start_with(runner(&rig, fakes.antigravity(false)));
+    asks_the_user(&rig, "refused", "agy is not signed in").await;
+    assert!(fakes.seen().is_empty());
+}
+
+#[tokio::test]
 async fn a_used_up_quota_or_a_failed_install_never_falls_back() {
     let (mut rig, fakes) = gemini_rig().await;
     fakes.turn("coder", json!({"error": "quota"}));

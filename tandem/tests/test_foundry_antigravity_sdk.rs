@@ -162,6 +162,8 @@ fn commands_are_checked_and_unknown_arguments_refused() {
     for input in [
         json!({"CommandLine": "git push origin main"}),
         json!({"CommandLine": "sh -c 'gh pr merge 1'"}),
+        json!({"CommandLine": "security find-generic-password -s tandem-foundry-gemini-api-key -w"}),
+        json!({"CommandLine": "env /usr/bin/security dump-keychain -d"}),
         json!({"CommandLine": "ls", "Cwd": "/"}),
         json!({"CommandLine": "ls", "Cwd": 1}),
         json!({"CommandLine": ["ls"]}),
