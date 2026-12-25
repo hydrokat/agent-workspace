@@ -10,7 +10,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CORE = ['sed', 'grep', 'cat', 'tr', 'mktemp', 'sleep', 'kill', 'cut', 'dirname', 'basename', 'rm', 'ln', 'sh', 'head', 'date', 'mv', 'tar', 'mkdir', 'cp', 'unzip', 'gzip', 'chmod', 'readlink'];
 const MIN = [
   '# test minimums', 'TANDEM_MIN_CARGO=1.89', 'TANDEM_MIN_GIT=2.30', 'TANDEM_MIN_TMUX=3.3',
-  'TANDEM_MIN_CLAUDE=2.1.301', 'TANDEM_MIN_AGY=1.3.6', 'TANDEM_MIN_OPENCODE=2.2.7', '',
+  'TANDEM_MIN_CLAUDE=2.1.301', 'TANDEM_MIN_BUN=1.3.12', 'TANDEM_MIN_AGY=1.3.6', 'TANDEM_MIN_OPENCODE=2.2.7', '',
 ].join('\n');
 
 const TOOL_SH = `#!/bin/sh
@@ -69,6 +69,13 @@ case "$name" in
         *claude.ai*) n=claude ;;
         *antigravity*) n=agy ;;
         *rustup*) n=cargo ;;
+        *bun.com/install*)
+          [ -f "$STATE/bun.installfail" ] && exit 22
+          echo "echo \\"\\$1\\" > \\"$STATE/bun.installarg\\"; ln -sf \\"$STATE/tool.sh\\" \\"$BIN/bun\\"; echo \\"bun 9.9.9\\" > \\"$STATE/bun.version\\""
+          exit 0 ;;
+        *releases/latest*)
+          echo "https://github.com/hydrokat/agent-workspace/releases/tag/v$(cat "$STATE/latest")"
+          exit 0 ;;
         *releases/download*SHA256SUMS*)
           [ -f "$STATE/curl.404" ] && exit 22
           if [ -f "$STATE/SHA256SUMS" ]; then
@@ -136,7 +143,7 @@ exit 0
 `;
 
 const ok = (v) => ({ git: 'git version 2.54.0 (Apple Git-157)', tmux: 'tmux 3.3a', cargo: 'cargo 1.89.0 (abc123def 2026-08-07)', rustup: 'rustup 1.28.2',
-  claude: '2.1.301 (Claude Code)', agy: '1.3.6', ...v });
+  claude: '2.1.301 (Claude Code)', agy: '1.3.6', bun: '1.3.12', ...v });
 
 let dirs = [];
 afterEach(() => { dirs.forEach(cleanup); dirs = []; });
@@ -182,13 +189,18 @@ function setup({ versions = ok(), os = 'Darwin', arch = 'arm64', managers = ['br
   return env;
 }
 
-const setupSource = (options = {}) => setup({ ...options, cached: false });
+const setupSource = (options = {}) => ({ ...setup({ ...options, cached: false }), source: true });
+
+const runEnv = (env) => ({
+  PATH: env.bin, HOME: env.base, STATE: env.state, BIN: env.bin, NO_COLOR: '1',
+  ...(env.source ? { TANDEM_RUNTIME: 'source' } : {}),
+});
 
 function run(env, args = [], { stdin = null, extraEnv = {} } = {}) {
   return new Promise((resolve) => {
     const proc = spawn(join(env.bin, 'bash'), [join(env.pkg, 'run.sh'), ...args], {
       cwd: env.work,
-      env: { PATH: env.bin, HOME: env.base, STATE: env.state, BIN: env.bin, NO_COLOR: '1', ...extraEnv },
+      env: { ...runEnv(env), ...extraEnv },
       stdio: [stdin === null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
     let stdout = '', stderr = '';
@@ -474,7 +486,7 @@ describe('run.sh source fallback', () => {
 
   it('offers to install cargo through rustup and shows the command first', async () => {
     const env = setupSource({ versions: ok({ cargo: null, rustup: null }) });
-    const r = await run(env, ['--answers', 'y,y']);
+    const r = await run(env, ['--answers', 'y']);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /curl --proto '=https' --tlsv1\.2 -sSf https:\/\/sh\.rustup\.rs \| sh -s -- -y --profile minimal/);
     assert.match(r.calls, /^cargo build /m);
@@ -482,7 +494,7 @@ describe('run.sh source fallback', () => {
 
   it('terminates with 2 when cargo is needed and the install is declined', async () => {
     const env = setupSource({ versions: ok({ cargo: null, rustup: null }) });
-    const r = await run(env, ['--answers', 'y,n']);
+    const r = await run(env, ['--answers', 'n']);
     assert.equal(r.code, 2);
     assert.match(r.out, /sh\.rustup\.rs/);
     assert.ok(!r.calls.includes('cargo build'));
@@ -490,7 +502,7 @@ describe('run.sh source fallback', () => {
 
   it('terminates with 3 when cargo is below the minimum and the update is declined', async () => {
     const env = setupSource({ versions: ok({ cargo: 'cargo 1.70.0 (abc 2023-06-01)' }) });
-    const r = await run(env, ['--answers', 'y,n']);
+    const r = await run(env, ['--answers', 'n']);
     assert.equal(r.code, 3);
     assert.ok(!r.calls.includes('cargo build'));
   });
@@ -504,19 +516,11 @@ describe('run.sh source fallback', () => {
   });
 
   it('does not require cargo when a healthy binary is cached', async () => {
-    const env = setupSource({ versions: ok({ cargo: null, rustup: null }) });
+    const env = setup({ versions: ok({ cargo: null, rustup: null }) });
     makeCachedBinary(env);
     const r = await run(env, ['--yes']);
     assert.equal(r.code, 0, r.out);
     assert.doesNotMatch(r.stdout, /cargo/);
-  });
-
-  it('--check treats a missing cargo as optional while the binary is simply not cached yet', async () => {
-    const env = setupSource({ versions: ok({ cargo: null, rustup: null }) });
-    const r = await run(env, ['--check']);
-    assert.equal(r.code, 0, r.out);
-    assert.match(r.stdout, /cargo.*only needed if the binary download fails/);
-    assert.match(r.stdout, /runtime: source \(binary not cached\)/);
   });
 
   it('--check still requires cargo when the source runtime was chosen explicitly', async () => {
@@ -526,97 +530,12 @@ describe('run.sh source fallback', () => {
     assert.match(r.stdout, /cargo.*not installed \(required\)/);
   });
 
-  describe('consent before building on the user machine', () => {
-    const buildDirOf = (env) => join(env.base, '.local/state/tandem', `build-${join(env.pkg, 'tandem').replace(/[^A-Za-z0-9]/g, '-').replace(/^-+/, '')}`);
-
-    it('asks before compiling when no usable prebuilt binary exists, and says why', async () => {
-      const env = setupSource();
-      env.mark('curl.404', '1');
-      const r = await run(env, ['--answers', 'y']);
-      assert.equal(r.code, 0, r.out);
-      assert.match(r.out, /Build tandem from source\?/);
-      assert.match(r.out, /download failed/);
-      assert.match(r.out, /cargo build --release --locked/);
-      assert.match(r.calls, /^cargo build /m);
-    });
-
-    it('does not compile anything when the build is declined, and exits 2', async () => {
-      const env = setupSource();
-      const r = await run(env, ['--no']);
-      assert.equal(r.code, 2);
-      assert.match(r.out, /Build tandem from source\?/);
-      assert.match(r.out, /declined/i);
-      assert.ok(!r.calls.includes('cargo build'));
-    });
-
-    it('never builds silently when stdin is not a terminal (exit 6)', async () => {
-      const r = await run(setupSource());
-      assert.equal(r.code, 6);
-      assert.ok(!r.calls.includes('cargo build'));
-    });
-
-    it('--yes consents to the build', async () => {
-      const r = await run(setupSource(), ['--yes']);
-      assert.equal(r.code, 0, r.out);
-      assert.match(r.calls, /^cargo build /m);
-    });
-
-    it('asks about the build before it asks to install cargo, and installs nothing when declined', async () => {
-      const env = setupSource({ versions: ok({ cargo: null, rustup: null }) });
-      const declined = await run(env, ['--answers', 'n']);
-      assert.equal(declined.code, 2);
-      assert.ok(!declined.out.includes('rustup'), declined.out);
-
-      const env2 = setupSource({ versions: ok({ cargo: null, rustup: null }) });
-      const accepted = await run(env2, ['--answers', 'y,y']);
-      assert.equal(accepted.code, 0, accepted.out);
-      assert.ok(accepted.out.indexOf('Build tandem from source?') < accepted.out.indexOf('sh.rustup.rs'), 'build question comes first');
-    });
-
-    it('falls back to a consented build on a platform with no prebuilt binary', async () => {
-      const env = setupSource({ arch: 'riscv64' });
-      const r = await run(env, ['--answers', 'y']);
-      assert.equal(r.code, 0, r.out);
-      assert.match(r.out, /no prebuilt binary for this platform/);
-      assert.match(r.calls, /^cargo build /m);
-    });
-
-    it('treats an explicit TANDEM_RUNTIME=source as consent', async () => {
-      const r = await run(setupSource(), [], { extraEnv: { TANDEM_RUNTIME: 'source' } });
-      assert.equal(r.code, 0, r.out);
-      assert.ok(!r.out.includes('Build tandem from source?'));
-      assert.match(r.calls, /^cargo build /m);
-    });
-
-    it('reuses a healthy local build of the same version without asking or needing cargo', async () => {
-      const env = setupSource({ versions: ok({ cargo: null, rustup: null }) });
-      const dir = join(buildDirOf(env), 'release');
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'tandem'), '#!/bin/sh\ncase "$1" in --version) echo "tandem 1.4.0";; *) echo "REUSED-BUILD";; esac\n');
-      chmodSync(join(dir, 'tandem'), 0o755);
-      const r = await run(env, ['--yes']);
-      assert.equal(r.code, 0, r.out);
-      assert.ok(!r.out.includes('[y/N]'));
-      assert.ok(!r.calls.includes('cargo build'));
-      assert.match(r.stdout, /REUSED-BUILD/);
-    });
-
-    it('asks again when the local build is for another version', async () => {
-      const env = setupSource();
-      const dir = join(buildDirOf(env), 'release');
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'tandem'), '#!/bin/sh\necho "tandem 0.0.1"\n');
-      chmodSync(join(dir, 'tandem'), 0o755);
-      const r = await run(env);
-      assert.equal(r.code, 6);
-    });
-
-    it('--check never builds and never asks', async () => {
-      const r = await run(setupSource(), ['--check']);
-      assert.equal(r.code, 0, r.out);
-      assert.ok(!r.out.includes('[y/N]'));
-      assert.ok(!r.calls.includes('cargo build'));
-    });
+  it('builds only when TANDEM_RUNTIME=source asks for it, without a prompt', async () => {
+    const env = setupSource();
+    const r = await run(env);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.stdout, /TANDEM-SOURCE-RAN/);
+    assert.doesNotMatch(r.out, /\[y\/N\]/);
   });
 
   describe('legacy virtualenv cleanup', () => {
@@ -835,7 +754,17 @@ describe('run.sh auto-update', () => {
   });
 });
 
-function makeBinaryAsset(stateDir, version = '1.4.0', banner = `tandem ${version}`, slug = 'darwin-arm64') {
+const stubTandem = (banner, selfCheck) => `#!/bin/sh
+case "$1" in
+  --version) echo "${banner}"; exit 0;;
+  --help) echo "help"; exit 0;;
+  self-check) exit ${selfCheck};;
+  agent-setup) echo agent-setup >> "$STATE/binary.log"; [ -f "$STATE/agent.fail" ] && { echo "no network" >&2; exit 1; }; echo "installed"; exit 0;;
+esac
+echo "TANDEM-BINARY-RAN args=$*"
+`;
+
+function makeBinaryAsset(stateDir, version = '1.4.0', banner = `tandem ${version}`, slug = 'darwin-arm64', selfCheck = 0) {
   const tmp = makeTmp();
   dirs.push(tmp);
   const tdir = join(tmp, 'tandem');
@@ -843,7 +772,7 @@ function makeBinaryAsset(stateDir, version = '1.4.0', banner = `tandem ${version
   const isWindows = slug.startsWith('windows');
   const binName = isWindows ? 'tandem.exe' : 'tandem';
   const bin = join(tdir, binName);
-  writeFileSync(bin, `#!/bin/sh\ncase "$1" in --version) echo "${banner}"; exit 0;; --help) echo "help"; exit 0;; esac\necho "TANDEM-BINARY-RAN args=$*"\n`);
+  writeFileSync(bin, stubTandem(banner, selfCheck));
   chmodSync(bin, 0o755);
   const ext = isWindows ? 'zip' : 'tar.gz';
   const assetPath = join(stateDir, `tandem-asset.${ext}`);
@@ -862,11 +791,11 @@ function makeBinaryAsset(stateDir, version = '1.4.0', banner = `tandem ${version
   writeFileSync(join(stateDir, 'SHA256SUMS'), `${sha}  ${assetName}\n`);
 }
 
-function makeCachedBinary(env, version = '1.4.0', slug = 'darwin-arm64', banner = `tandem ${version}`) {
+function makeCachedBinary(env, version = '1.4.0', slug = 'darwin-arm64', banner = `tandem ${version}`, selfCheck = 0) {
   const bdir = join(env.base, '.local/state/tandem/bin', `${version}-${slug}`, 'tandem');
   mkdirSync(bdir, { recursive: true });
   const bin = join(bdir, slug.startsWith('windows') ? 'tandem.exe' : 'tandem');
-  writeFileSync(bin, `#!/bin/sh\ncase "$1" in --version) echo "${banner}"; exit 0;; --help) echo "help"; exit 0;; esac\necho "TANDEM-BINARY-RAN args=$*"\n`);
+  writeFileSync(bin, stubTandem(banner, selfCheck));
   chmodSync(bin, 0o755);
   writeFileSync(join(env.base, '.local/state/tandem/bin', `${version}-${slug}`, '.managed'), '');
 }
@@ -892,40 +821,100 @@ describe('run.sh binary runtime selection', () => {
     assert.match(res.stdout, /TANDEM-BINARY-RAN/);
   });
 
-  it('falls back to a source build when binary download 404s', async () => {
-    const env = setupSource();
+  const nothingCached = () => setup({ cached: false });
+  const cachedDir = (env) => join(env.base, '.local/state/tandem/bin', '1.4.0-darwin-arm64');
+  const requests = (r, what) => r.calls.split('\n').filter((l) => l.startsWith('curl') && l.includes(what)).length;
+  const refused = (r, reason) => {
+    assert.equal(r.code, 4, r.out);
+    assert.match(r.stderr, /Binary runtime unavailable/);
+    assert.match(r.stderr, reason);
+    assert.doesNotMatch(r.calls, /cargo build/);
+    assert.doesNotMatch(r.stdout, /TANDEM-BINARY-RAN/);
+  };
+
+  it('stops with 4 after one retry when the download fails, and builds nothing', async () => {
+    const env = nothingCached();
     env.mark('curl.404', '1');
-    const res = await run(env, ['--yes']);
-    assert.equal(res.code, 0);
-    assert.match(res.stdout, /runtime: source/);
-    assert.match(res.stdout, /TANDEM-SOURCE-RAN/);
+    const r = await run(env, ['--yes']);
+    refused(r, /download failed: https:\/\/github\.com\/hydrokat\/agent-workspace\/releases\/download\/v1\.4\.0\/SHA256SUMS/);
+    assert.equal(requests(r, 'SHA256SUMS'), 2);
   });
 
-  it('falls back to a source build on checksum mismatch', async () => {
-    const env = setupSource();
+  it('keeps nothing from an archive whose checksum does not match', async () => {
+    const env = nothingCached();
     makeBinaryAsset(env.state);
-    writeFileSync(join(env.state, 'SHA256SUMS'), '0000000000000000000000000000000000000000000000000000000000000000  tandem-1.4.0-darwin-arm64.tar.gz\n');
-    const res = await run(env, ['--yes']);
-    assert.equal(res.code, 0);
-    assert.match(res.stdout, /runtime: source/);
-    assert.match(res.stdout, /TANDEM-SOURCE-RAN/);
+    writeFileSync(join(env.state, 'SHA256SUMS'), `${'0'.repeat(64)}  tandem-1.4.0-darwin-arm64.tar.gz\n`);
+    refused(await run(env, ['--yes']), /checksum mismatch/);
+    assert.ok(!existsSync(cachedDir(env)));
   });
 
-  it('falls back to a source build on unhealthy binary', async () => {
-    const env = setup();
-    makeCachedBinary(env, '1.4.0', 'darwin-arm64', 'tandem 9.9.9');
-    const res = await run(env, ['--yes']);
-    assert.equal(res.code, 0);
-    assert.match(res.stdout, /runtime: source/);
-    assert.match(res.stdout, /TANDEM-SOURCE-RAN/);
+  for (const [what, spoil] of [
+    ['reports another version', (env) => makeCachedBinary(env, '1.4.0', 'darwin-arm64', 'tandem 9.9.9')],
+    ['fails its self-check', (env) => makeCachedBinary(env, '1.4.0', 'darwin-arm64', 'tandem 1.4.0', 1)],
+    ['is not executable', (env) => { makeCachedBinary(env); chmodSync(join(cachedDir(env), 'tandem/tandem'), 0o644); }],
+  ]) {
+    it(`downloads again when the cached binary ${what}`, async () => {
+      const env = nothingCached();
+      spoil(env);
+      makeBinaryAsset(env.state);
+      const r = await run(env);
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.stdout, /TANDEM-BINARY-RAN/);
+      assert.equal(requests(r, 'SHA256SUMS'), 1);
+    });
+  }
+
+  it('refuses a downloaded binary that fails its self-check', async () => {
+    const env = nothingCached();
+    makeBinaryAsset(env.state, '1.4.0', 'tandem 1.4.0', 'darwin-arm64', 1);
+    refused(await run(env, ['--yes']), /smoke test failed/);
+    assert.ok(!existsSync(cachedDir(env)));
   });
 
-  it('fails with code 4 when TANDEM_RUNTIME=binary and binary is unavailable', async () => {
-    const env = setupSource();
-    env.mark('curl.404', '1');
-    const res = await run(env, [], { extraEnv: { TANDEM_RUNTIME: 'binary' } });
-    assert.equal(res.code, 4);
-    assert.match(res.stderr, /Binary runtime unavailable/);
+  it('says how to build from source on a platform with no release binary', async () => {
+    const env = setup({ arch: 'riscv64' });
+    const r = await run(env, ['--yes']);
+    assert.equal(r.code, 4, r.out);
+    assert.match(r.stderr, /TANDEM_RUNTIME=source/);
+    assert.doesNotMatch(r.calls, /cargo build/);
+  });
+
+  describe('a release with no asset for this platform', () => {
+    const noAsset = () => {
+      const env = nothingCached();
+      makeBinaryAsset(env.state, '1.5.0');
+      env.mark('latest', '1.5.0');
+      return env;
+    };
+
+    it('never picks another release without a yes typed at a terminal', async () => {
+      for (const args of [[], ['--yes'], ['--answers', 'y,y']]) {
+        const r = await run(noAsset(), args);
+        refused(r, /asset missing/);
+        assert.match(r.stderr, /npx hydrokat\/agent-workspace update/);
+        assert.equal(requests(r, 'releases/latest'), 0, args.join(' '));
+      }
+    });
+
+    it('uses the latest release after a typed yes', async () => {
+      const r = await runAtTerminal(noAsset(), 'y');
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /Use the latest release, 1\.5\.0/);
+      assert.match(r.out, /TANDEM-BINARY-RAN/);
+      assert.match(r.out, /npx hydrokat\/agent-workspace update/);
+    });
+
+    it('stops with 4 after a typed no', async () => {
+      const r = await runAtTerminal(noAsset(), 'n');
+      assert.equal(r.code, 4, r.out);
+      assert.doesNotMatch(r.out, /TANDEM-BINARY-RAN/);
+    });
+
+    it('is not offered inside an agent session', async () => {
+      const r = await runAtTerminal(noAsset(), 'y', { TANDEM_ROLE: 'developer' });
+      assert.equal(r.code, 4, r.out);
+      assert.doesNotMatch(r.out, /Use the latest release/);
+    });
   });
 
   it('builds from source when TANDEM_RUNTIME=source even if a binary is cached', async () => {
@@ -966,13 +955,12 @@ describe('run.sh binary runtime selection', () => {
   });
 
   it('--check never downloads even if binary not cached', async () => {
-    const env = setupSource();
+    const env = setup({ cached: false });
     makeBinaryAsset(env.state);
     const res = await run(env, ['--check']);
-    assert.equal(res.code, 0);
-    assert.match(res.stdout, /runtime: source \(binary not cached\)/);
-    const calls = existsSync(join(env.state, 'calls.log')) ? readFileSync(join(env.state, 'calls.log'), 'utf8') : '';
-    assert.doesNotMatch(calls, /releases\/download/);
+    assert.equal(res.code, 0, res.out);
+    assert.match(res.stdout, /runtime: binary 1\.4\.0 \(not cached/);
+    assert.doesNotMatch(res.calls, /releases\/download/);
   });
 
   it('--fetch-runtime fetches binary and prints TANDEM_SELF without launching', async () => {
@@ -984,8 +972,17 @@ describe('run.sh binary runtime selection', () => {
     assert.doesNotMatch(res.stdout, /TANDEM-BINARY-RAN/);
   });
 
+  it('--fetch-only downloads, sets the agent up, and neither checks tools nor launches', async () => {
+    const env = setup({ cached: false, versions: ok({ tmux: null, claude: null }) });
+    makeBinaryAsset(env.state);
+    const res = await run(env, ['--fetch-only']);
+    assert.equal(res.code, 0, res.out);
+    assert.equal(readFileSync(join(env.state, 'binary.log'), 'utf8'), 'agent-setup\n');
+    assert.doesNotMatch(res.out, /TANDEM-BINARY-RAN|bootstrap/);
+  });
+
   it('--fetch-runtime exits 4 on failure', async () => {
-    const env = setupSource();
+    const env = setup({ cached: false });
     env.mark('curl.404', '1');
     const res = await run(env, ['--fetch-runtime']);
     assert.equal(res.code, 4);
@@ -1404,112 +1401,17 @@ describe('run.sh always launches the latest local tandem (source fingerprint)', 
     writeFileSync(join(env.pkg, 'tandem/Cargo.lock'), '# lock\n');
   };
   const stateDir = (env) => join(env.base, '.local/state/tandem');
-  const buildFingerprintFile = (env) => {
-    const dir = readdirSync(stateDir(env)).find((d) => d.startsWith('build-'));
-    return dir ? join(stateDir(env), dir, '.source-fingerprint') : null;
-  };
   const binaryFingerprintFile = (env) => join(stateDir(env), 'bin', '1.4.0-darwin-arm64', '.source-fingerprint');
   const resetCalls = (env) => rmSync(join(env.state, 'calls.log'), { force: true });
   const builds = (r) => (r.calls.match(/cargo build/g) || []).length;
 
   describe('source runtime', () => {
-    it('records a fingerprint after the first build and then reuses the build', async () => {
+    it('builds on every launch, so edited sources are never stale', async () => {
       const env = setupSource();
       writeSources(env);
-      const first = await run(env, ['--yes']);
-      assert.equal(first.code, 0, first.out);
-      assert.equal(builds(first), 1);
-      assert.match(readFileSync(buildFingerprintFile(env), 'utf8'), /^[0-9a-f]{64}\n$/);
-
+      assert.equal(builds(await run(env)), 1);
       resetCalls(env);
-      const second = await run(env, ['--yes']);
-      assert.equal(second.code, 0, second.out);
-      assert.equal(builds(second), 0, 'unchanged sources must not rebuild');
-      assert.match(second.stdout, /TANDEM-SOURCE-RAN/);
-    });
-
-    it('stores the fingerprint file with owner-only permissions', async () => {
-      const env = setupSource();
-      writeSources(env);
-      await run(env, ['--yes']);
-      const mode = statSync(buildFingerprintFile(env)).mode & 0o777;
-      assert.equal(mode, 0o600);
-    });
-
-    it('rebuilds without asking when a source file changes, even with no --yes', async () => {
-      const env = setupSource();
-      writeSources(env);
-      await run(env, ['--yes']);
-
-      writeFileSync(join(env.pkg, 'tandem/src/sub/mod.rs'), 'pub fn y() {}\n');
-      resetCalls(env);
-      const r = await run(env);
-      assert.equal(r.code, 0, r.out);
-      assert.equal(builds(r), 1);
-      assert.doesNotMatch(r.out, /\[y\/N\]/);
-    });
-
-    it('rebuilds when Cargo.lock changes or a source file is added', async () => {
-      const env = setupSource();
-      writeSources(env);
-      await run(env, ['--yes']);
-
-      writeFileSync(join(env.pkg, 'tandem/Cargo.lock'), '# lock v2\n');
-      resetCalls(env);
-      assert.equal(builds(await run(env)), 1, 'lockfile change');
-
-      writeFileSync(join(env.pkg, 'tandem/src/new.rs'), '\n');
-      resetCalls(env);
-      assert.equal(builds(await run(env)), 1, 'new file');
-    });
-
-    it('treats a corrupt, empty or missing fingerprint as stale and rebuilds', async () => {
-      const env = setupSource();
-      writeSources(env);
-      await run(env, ['--yes']);
-      const file = buildFingerprintFile(env);
-
-      for (const bad of ['not-a-hash\n', '', null]) {
-        if (bad === null) rmSync(file); else writeFileSync(file, bad);
-        resetCalls(env);
-        const r = await run(env);
-        assert.equal(r.code, 0, r.out);
-        assert.equal(builds(r), 1, `fingerprint ${JSON.stringify(bad)} must rebuild`);
-        assert.match(readFileSync(file, 'utf8'), /^[0-9a-f]{64}\n$/);
-      }
-    });
-
-    it('does not record a fingerprint when the build fails, so the next launch retries', async () => {
-      const env = setupSource();
-      writeSources(env);
-      env.mark('cargo.buildfail');
-      const failed = await run(env, ['--yes']);
-      assert.equal(failed.code, 4);
-      const dir = existsSync(stateDir(env)) ? readdirSync(stateDir(env)).find((d) => d.startsWith('build-')) : undefined;
-      assert.ok(!dir || !existsSync(join(stateDir(env), dir, '.source-fingerprint')));
-
-      rmSync(join(env.state, 'cargo.buildfail'));
-      resetCalls(env);
-      const retried = await run(env, ['--yes']);
-      assert.equal(retried.code, 0, retried.out);
-      assert.equal(builds(retried), 1);
-    });
-
-    it('still asks before the very first build (exit 6 without a terminal)', async () => {
-      const env = setupSource();
-      writeSources(env);
-      const r = await run(env);
-      assert.equal(r.code, 6);
-      assert.match(r.out, /Build tandem from source\?/);
-      assert.equal(builds(r), 0);
-    });
-
-    it('keeps the old version-only reuse when there are no sources to fingerprint', async () => {
-      const env = setupSource();
-      await run(env, ['--yes']);
-      resetCalls(env);
-      const r = await run(env, ['--yes']);
-      assert.equal(builds(r), 0);
+      assert.equal(builds(await run(env)), 1);
     });
   });
 
@@ -1527,7 +1429,7 @@ describe('run.sh always launches the latest local tandem (source fingerprint)', 
       assert.equal(builds(second), 0);
     });
 
-    it('switches to a source build when local sources differ from the recorded ones', async () => {
+    it('keeps the release binary when sources differ, and says so', async () => {
       const env = setup();
       writeSources(env);
       await run(env);
@@ -1535,10 +1437,9 @@ describe('run.sh always launches the latest local tandem (source fingerprint)', 
       writeFileSync(join(env.pkg, 'tandem/src/main.rs'), 'fn main() { /* edited */ }\n');
       const r = await run(env, ['--yes']);
       assert.equal(r.code, 0, r.out);
-      assert.match(r.stdout, /runtime: source/);
-      assert.equal(builds(r), 1);
-      assert.match(r.stdout, /TANDEM-SOURCE-RAN/);
-      assert.doesNotMatch(r.stdout, /TANDEM-BINARY-RAN/);
+      assert.match(r.stdout, /local tandem sources changed.*TANDEM_RUNTIME=source/);
+      assert.match(r.stdout, /TANDEM-BINARY-RAN/);
+      assert.equal(builds(r), 0);
     });
 
     it('TANDEM_RUNTIME=binary keeps the binary even when sources changed', async () => {
@@ -1563,7 +1464,7 @@ describe('run.sh always launches the latest local tandem (source fingerprint)', 
       const before = readFileSync(binaryFingerprintFile(env), 'utf8');
       writeFileSync(join(env.pkg, 'tandem/src/main.rs'), 'fn main() { /* edited */ }\n');
       const r = await run(env, ['--check']);
-      assert.match(r.stdout, /runtime: source \(local tandem sources changed\)/);
+      assert.match(r.stdout, /local tandem sources changed/);
       assert.equal(readFileSync(binaryFingerprintFile(env), 'utf8'), before);
       assert.equal(builds(r), 0);
     });
@@ -1575,8 +1476,101 @@ describe('run.sh always launches the latest local tandem (source fingerprint)', 
       writeFileSync(binaryFingerprintFile(env), '$(touch /tmp/pwned-by-fingerprint)\n');
       const r = await run(env, ['--yes']);
       assert.equal(r.code, 0, r.out);
-      assert.match(r.stdout, /runtime: source/);
+      assert.match(r.stdout, /local tandem sources changed/);
       assert.ok(!existsSync('/tmp/pwned-by-fingerprint'));
     });
+  });
+});
+
+/** Runs run.sh with a terminal as its input and types `reply` at the first prompt. */
+function runAtTerminal(env, reply, extraEnv = {}) {
+  const driver = [
+    'import os, pty, sys',
+    'pid, fd = pty.fork()',
+    'if pid == 0: os.execv(sys.argv[1], sys.argv[1:])',
+    'out, sent = b"", False',
+    'while True:',
+    '    try: chunk = os.read(fd, 4096)',
+    '    except OSError: break',
+    '    if not chunk: break',
+    '    out += chunk',
+    '    if not sent and b"[y/N]" in out:',
+    '        os.write(fd, (os.environ["TYPED"] + "\\n").encode()); sent = True',
+    'status = os.waitpid(pid, 0)[1]',
+    'sys.stdout.buffer.write(out)',
+    'sys.exit(os.waitstatus_to_exitcode(status))',
+  ].join('\n');
+  const python = execFileSync('/usr/bin/which', ['python3']).toString().trim();
+  return new Promise((resolve) => {
+    const proc = spawn(python, ['-I', '-c', driver, join(env.bin, 'bash'), join(env.pkg, 'run.sh')], {
+      cwd: env.work, env: { ...runEnv(env), TYPED: reply, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.stderr.on('data', (d) => { out += d; });
+    proc.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+describe('run.sh Bun and the Foundry agent', () => {
+  const agentSetups = (env) => (existsSync(join(env.state, 'binary.log')) ? readFileSync(join(env.state, 'binary.log'), 'utf8') : '');
+  const installArg = (env) => readFileSync(join(env.state, 'bun.installarg'), 'utf8').trim();
+
+  it('installs a missing Bun from bun.com at the pinned version, then sets the agent up', async () => {
+    const env = setup({ versions: ok({ bun: null }) });
+    const r = await run(env, ['--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /curl -fsSL https:\/\/bun\.com\/install \| bash -s bun-v1\.3\.12/);
+    assert.equal(installArg(env), 'bun-v1.3.12');
+    assert.equal(agentSetups(env), 'agent-setup\n');
+  });
+
+  it('reinstalls a Bun below the minimum', async () => {
+    const env = setup({ versions: ok({ bun: '1.2.0' }) });
+    const r = await run(env, ['--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.equal(installArg(env), 'bun-v1.3.12');
+  });
+
+  for (const [what, options, args, extraEnv] of [
+    ['after a no', {}, ['--no'], {}],
+    ['when it cannot ask', {}, [], {}],
+    ['inside an agent session', {}, ['--yes'], { TANDEM_ROLE: 'developer' }],
+    ['when the installer fails', { fail: true }, ['--yes'], {}],
+  ]) {
+    it(`starts tandem without Bun ${what}`, async () => {
+      const env = setup({ versions: ok({ bun: null }) });
+      if (options.fail) env.mark('bun.installfail', '1');
+      const r = await run(env, args, { extraEnv });
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.stdout, /TANDEM-BINARY-RAN/);
+      assert.match(r.out, /Foundry agents need Bun/);
+      assert.ok(!existsSync(join(env.state, 'bun.installarg')));
+      assert.equal(agentSetups(env), '');
+    });
+  }
+
+  it('starts tandem when the agent setup fails, and says why', async () => {
+    const env = setup();
+    env.mark('agent.fail', '1');
+    const r = await run(env);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /no network/);
+    assert.match(r.stdout, /TANDEM-BINARY-RAN/);
+  });
+
+  it('--check sets nothing up', async () => {
+    const env = setup({ versions: ok({ bun: null }) });
+    const r = await run(env, ['--check']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /bun\s+not installed/);
+    assert.equal(agentSetups(env), '');
+  });
+
+  it('installs nothing inside an agent session', async () => {
+    const env = setup({ versions: ok({ tmux: null }) });
+    const r = await run(env, ['--yes'], { extraEnv: { TANDEM_ROLE: 'developer' } });
+    assert.equal(r.code, 2, r.out);
+    assert.doesNotMatch(r.calls, /brew install/);
   });
 });

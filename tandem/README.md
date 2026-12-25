@@ -90,18 +90,17 @@ tandem is a native Rust binary (ratatui + crossterm) with zero external runtime 
 ### Binary cache and verification
 Binaries are fetched from GitHub Releases, verified against `SHA256SUMS`, and cached under `${XDG_STATE_HOME:-~/.local/state}/tandem/bin/<version>-<platform>/` with the active version pointed to by `tandem/bin/current`. Stale versions are pruned.
 
-### Source fallback
-When the binary is unavailable (not downloadable, checksum mismatch, blocked by Gatekeeper or `noexec`, wrong version, or no prebuilt binary for the platform), `run.sh` first **asks whether to build tandem on this machine** (it says why and where the build goes; declining exits with code 2, non-interactive runs without `--yes` exit with 6). It never compiles without that yes, and a healthy earlier build of the same version is reused without asking. After you consent it needs `cargo` >= `TANDEM_MIN_CARGO` (it offers to install it through rustup, showing the command first) and runs `cargo build --release --locked --manifest-path <crate>/Cargo.toml` with its target directory under `${XDG_STATE_HOME:-~/.local/state}/tandem/build-<workspace>/`. The result must pass the same `--version` check before it is launched. Each workspace builds in its own directory, so parallel workspaces never clobber each other.
+### Download and repair
+`run.sh` only downloads. A cached binary that reports another version, is not executable or fails `tandem self-check --offline` is deleted and downloaded again, with one retry; then `run.sh` stops with exit 4 and the reason. When the release has no asset for this platform, it offers the latest stable release after a yes typed at a terminal.
 
 ### Environment variables and flags
 - `TANDEM_RUNTIME=auto|binary|source`:
-  - `auto` (default): tries the binary first; builds from source if unavailable.
-  - `binary`: requires the binary; fails with exit code 4 if unavailable or checksum fails.
-  - `source`: skips the binary and builds with cargo.
+  - `auto` (default) and `binary`: the release binary; exit 4 if it cannot be had.
+  - `source`: builds with `cargo build --release --locked` (needs `cargo` >= `TANDEM_MIN_CARGO`) into `${XDG_STATE_HOME:-~/.local/state}/tandem/build-<workspace>/` and runs that.
 - `TANDEM_RELEASE_BASE`: Base URL for binary archives and `SHA256SUMS` (default: `https://github.com/hydrokat/agent-workspace/releases/download`).
-- `./run.sh --fetch-runtime`: Downloads and verifies the binary runtime non-interactively without launching tandem (exit 0 on success, exit 4 on failure).
+- `./run.sh --fetch-only`: Downloads, verifies and sets up the binary without launching tandem (exit 0 on success, exit 4 on failure).
 
-`cargo` is only required for the source fallback and for development; the binary runs standalone.
+`cargo` is only needed for `TANDEM_RUNTIME=source` and for development; the binary runs standalone.
 
 ## Save, resume and update
 

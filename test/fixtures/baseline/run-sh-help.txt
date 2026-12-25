@@ -1,7 +1,10 @@
 Usage: ./run.sh [options] [-- tandem-args...]
 
-Checks git, tmux, claude, and agy (plus cargo when tandem has to be built from source),
+Checks git, tmux, bun, claude, and agy (plus cargo with TANDEM_RUNTIME=source),
 asks before installing or updating anything, then launches tandem from the current directory.
+tandem is downloaded from the release for this version, checked against SHA256SUMS,
+and downloaded again when the cached copy is outdated or broken. Bun is needed only
+by Foundry agents: without it tandem still starts.
 opencode is optional: it is checked only when already installed, and run.sh never installs it.
 
 Options:
@@ -15,14 +18,13 @@ Options:
   --factory        Start tandem in Factory Mode (deprecated: the Foundry replaces it, ./run.sh foundry).
   --foundry        Open tandem with the Foundry dashboard in the main window.
   --answers y,n,.. Answer prompts in order from a list (automation); missing answers mean no.
+  --fetch-only     Download, verify and set up the release binary, then exit.
   --no-update      Skip the launch-time workspace self-update check.
   -h, --help       Show this help.
 
 Environment:
   TANDEM_RUNTIME         auto (default), binary, or source (build with cargo).
-                         In auto mode a build on this machine only happens after you say yes.
-                         Edited tandem sources are detected: an existing source build rebuilds itself,
-                         and a release binary is replaced by a source build (asks first if none exists).
+                         Only source builds on this machine; auto and binary never do.
   TANDEM_AUTO_UPDATE=0   Disable launch-time auto-update permanently.
   TANDEM_UPDATE_SPEC     npm package spec to update from (default: hydrokat/agent-workspace).
 

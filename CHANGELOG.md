@@ -7,6 +7,10 @@
 - **Factory Mode (Version impact: Minor)**: Factory Mode is deprecated in favour of the Foundry (`./run.sh foundry`). It keeps working, and it will be removed only after the Foundry takes an idea to a merged pull request, and only in a major version. People at a terminal see a one-line notice on `./run.sh --factory`, `tandem --factory` and `tandem factory …`, and in the TUI Factory tab and the tandem-web Factory section; agents, scripts and `--json` output see no change. `--help`, the shipped `factory-*` skills, the `idea` skill's `--factory` and the workspace template's Factory Mode rule say "deprecated".
 - **Docs**: the Foundry is run with `./run.sh foundry`, since `run.sh` puts no `tandem` command on the `PATH`.
 
+### Changed
+
+- **`run.sh` downloads tandem and never builds it on its own (Version impact: Minor)**: a failed or broken download is retried once and then stops with exit 4; edited sources print a note instead of starting a build, so use `TANDEM_RUNTIME=source` to build them. Bun is checked (`TANDEM_MIN_BUN`) and installed from bun.com after asking, `tandem agent-setup` runs after the checks, `--fetch-only` downloads without launching, and `npx hydrokat/agent-workspace update` uses it. The minimum Claude Code is now 2.1.355. Nothing is installed from inside an agent session.
+
 ### Added
 
 - **One `tandem` executable with the Foundry's agent script (Version impact: Minor)**: release binaries hold the script; `tandem agent-setup` installs the locked packages from npm (Bun from bun.com, Claude Code your own) and `tandem self-check` reports each part. The Agent SDK is not in the release archives. Claude Code older than `TANDEM_MIN_CLAUDE` is refused with a hint. See [docs/foundry.md](docs/foundry.md#the-agents-parts).

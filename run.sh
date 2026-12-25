@@ -9,10 +9,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TANDEM_DIR="$ROOT_DIR/.agent-workspace/tandem"
 [ -d "$TANDEM_DIR" ] || TANDEM_DIR="$ROOT_DIR/tandem"
 MIN_FILE="$TANDEM_DIR/min-versions.env"
-TOOLS="git tmux claude agy"
+TOOLS="git tmux bun claude agy"
 AI_TOOLS="claude agy"
 OPTIONAL_AI_TOOLS="opencode"
 CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
+BUN_INSTALL_URL="https://bun.com/install"
 AGY_INSTALL_URL="https://antigravity.google/cli/install.sh"
 RUSTUP_INSTALL_URL="https://sh.rustup.rs"
 
@@ -28,13 +29,16 @@ add_cargo_bin_to_path() {
 }
 add_cargo_bin_to_path
 
+add_bun_bin_to_path() {
+  case ":$PATH:" in *":$HOME/.bun/bin:"*) return 0 ;; esac
+  [ ! -d "$HOME/.bun/bin" ] || PATH="$HOME/.bun/bin:$PATH"
+}
+add_bun_bin_to_path
+
 FETCH_RUNTIME=0
 RUNTIME=""
 RUNTIME_REASON=""
-SOURCE_EXPLICIT=0
-SOURCE_REUSE=0
-SOURCE_PRIOR_BUILD=0
-SOURCE_FP=""
+SOURCES_CHANGED=0
 EXP_VER=""
 SLUG=""
 MODE=""
@@ -59,8 +63,11 @@ usage() {
   cat <<'USAGE'
 Usage: ./run.sh [options] [-- tandem-args...]
 
-Checks git, tmux, claude, and agy (plus cargo when tandem has to be built from source),
+Checks git, tmux, bun, claude, and agy (plus cargo with TANDEM_RUNTIME=source),
 asks before installing or updating anything, then launches tandem from the current directory.
+tandem is downloaded from the release for this version, checked against SHA256SUMS,
+and downloaded again when the cached copy is outdated or broken. Bun is needed only
+by Foundry agents: without it tandem still starts.
 opencode is optional: it is checked only when already installed, and run.sh never installs it.
 
 Options:
@@ -74,14 +81,13 @@ Options:
   --factory        Start tandem in Factory Mode (deprecated: the Foundry replaces it, ./run.sh foundry).
   --foundry        Open tandem with the Foundry dashboard in the main window.
   --answers y,n,.. Answer prompts in order from a list (automation); missing answers mean no.
+  --fetch-only     Download, verify and set up the release binary, then exit.
   --no-update      Skip the launch-time workspace self-update check.
   -h, --help       Show this help.
 
 Environment:
   TANDEM_RUNTIME         auto (default), binary, or source (build with cargo).
-                         In auto mode a build on this machine only happens after you say yes.
-                         Edited tandem sources are detected: an existing source build rebuilds itself,
-                         and a release binary is replaced by a source build (asks first if none exists).
+                         Only source builds on this machine; auto and binary never do.
   TANDEM_AUTO_UPDATE=0   Disable launch-time auto-update permanently.
   TANDEM_UPDATE_SPEC     npm package spec to update from (default: hydrokat/agent-workspace).
 
@@ -117,7 +123,7 @@ parse_args() {
       --factory) FACTORY=1 ;;
       --foundry) FOUNDRY=1 ;;
       --no-update) NO_UPDATE=1 ;;
-      --fetch-runtime) FETCH_RUNTIME=1 ;;
+      --fetch-runtime | --fetch-only) FETCH_RUNTIME=1 ;;
       --answers)
         [ "$#" -ge 2 ] || die 4 "--answers needs a value"
         ANSWERS="$2"
@@ -265,6 +271,7 @@ detect_tool() {
   local tool="$1" flag="--version"
   [ "$tool" = "tmux" ] && flag="-V"
   add_cargo_bin_to_path
+  add_bun_bin_to_path
   hash -r
   if ! command -v "$tool" >/dev/null 2>&1; then
     set_var "INST_$tool" 0
@@ -289,7 +296,7 @@ below_min() {
 check_latest() {
   local tool="$1" rc=0 state="unknown"
   case "$tool" in
-    claude | agy | opencode) state="unknown" ;;
+    claude | agy | opencode | bun) state="unknown" ;;
     cargo) state="unknown" ;;
     *)
       case "$PM" in
@@ -329,12 +336,17 @@ run_rustup_installer() {
   curl --proto '=https' --tlsv1.2 -sSf "$RUSTUP_INSTALL_URL" | sh -s -- -y --profile minimal
 }
 
+run_bun_installer() {
+  curl -fsSL "$BUN_INSTALL_URL" | bash -s "$1"
+}
+
 # Fills CMD with the install command for $1.
 install_cmd() {
   case "$1" in
     claude) CMD=(run_installer "$CLAUDE_INSTALL_URL") ;;
     agy) CMD=(run_installer "$AGY_INSTALL_URL") ;;
     cargo) CMD=(run_rustup_installer) ;;
+    bun) CMD=(run_bun_installer "bun-v$(min_for bun)") ;;
     *)
       case "$PM" in
         brew) CMD=(brew install "$1") ;;
@@ -358,6 +370,7 @@ update_cmd() {
       esac
       ;;
     cargo) CMD=(rustup update) ;;
+    bun) install_cmd bun ;;
     *)
       case "$PM" in
         brew) CMD=(brew upgrade "$1") ;;
@@ -374,6 +387,8 @@ describe_cmd() {
     printf 'curl -fsSL %s | bash' "${CMD[1]}"
   elif [ "${CMD[0]}" = "run_rustup_installer" ]; then
     printf "curl --proto '=https' --tlsv1.2 -sSf %s | sh -s -- -y --profile minimal" "$RUSTUP_INSTALL_URL"
+  elif [ "${CMD[0]}" = "run_bun_installer" ]; then
+    printf 'curl -fsSL %s | bash -s %s' "$BUN_INSTALL_URL" "${CMD[1]}"
   else
     printf '%q ' "${CMD[@]}" | sed 's/ $//'
   fi
@@ -497,7 +512,7 @@ fetch_binary() {
 
   if ! capture 30 curl -fsSL "${base}/SHA256SUMS" -o "$staging/SHA256SUMS"; then
     rm -rf "$staging"
-    RUNTIME_REASON="download failed"
+    RUNTIME_REASON="download failed: ${base}/SHA256SUMS"
     return 1
   fi
 
@@ -511,7 +526,7 @@ fetch_binary() {
 
   if ! capture 60 curl -fsSL "${base}/${asset_name}" -o "$staging/${asset_name}"; then
     rm -rf "$staging"
-    RUNTIME_REASON="download failed"
+    RUNTIME_REASON="download failed: ${base}/${asset_name}"
     return 1
   fi
 
@@ -555,6 +570,48 @@ fetch_binary() {
   rm -rf "$target_dir"
   mv "$staging" "$target_dir"
   return 0
+}
+
+# A downloaded binary must be the expected version and hold what it needs.
+release_healthy() {
+  binary_healthy "$1" "$2" && capture 10 "$1" self-check --offline
+}
+
+release_binary() {
+  printf '%s/tandem/%s' "$(binary_dir "$1" "$SLUG")" "$(binary_exe_name "$SLUG")"
+}
+
+# Replaces the cached copy of version $1 with a fresh download, retried once.
+download_binary() {
+  local ver="$1" attempt
+  for attempt in 1 2; do
+    rm -rf "$(binary_dir "$ver" "$SLUG")"
+    if fetch_binary "$ver" "$SLUG"; then
+      release_healthy "$(release_binary "$ver")" "$ver" && return 0
+      rm -rf "$(binary_dir "$ver" "$SLUG")"
+      RUNTIME_REASON="smoke test failed"
+    fi
+    case "$RUNTIME_REASON" in "asset missing"*) break ;; esac
+  done
+  return 1
+}
+
+# Only for a release with no asset for this platform, and only after a typed yes.
+offer_latest_release() {
+  case "$RUNTIME_REASON" in "asset missing"*) ;; *) return 1 ;; esac
+  printf 'To move this workspace to the latest version: npx hydrokat/agent-workspace update\n' >&2
+  [ -t 0 ] && [ -z "$MODE" ] && [ "$ANSWERS_SET" -eq 0 ] && may_install || return 1
+
+  local releases="${TANDEM_RELEASE_BASE:-https://github.com/hydrokat/agent-workspace/releases/download}"
+  releases="${releases%/download}"
+  capture 30 curl -fsSL -o /dev/null -w '%{url_effective}' "$releases/latest" || return 1
+  local tag="${CAP_OUT##*/}"
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  local latest="${tag#v}"
+  [ "$latest" != "$EXP_VER" ] || return 1
+  ask "tandem $EXP_VER has no build for $SLUG. Use the latest release, $latest?" || return 1
+  download_binary "$latest" || return 1
+  EXP_VER="$latest"
 }
 
 prune_binaries() {
@@ -679,22 +736,7 @@ binary_sources_changed() {
 
 use_source_runtime() {
   RUNTIME="source"
-  TOOLS="git tmux cargo claude agy"
-  if [ "$SOURCE_EXPLICIT" -eq 0 ] && [ -n "$EXP_VER" ]; then
-    local bin stored
-    bin="$(source_build_dir)/release/$(source_exe_name)"
-    if [ -x "$bin" ] && binary_healthy "$bin" "$EXP_VER"; then
-      SOURCE_PRIOR_BUILD=1
-      SOURCE_FP="$(source_fingerprint)"
-      stored="$(read_fingerprint "$(source_build_dir)/.source-fingerprint")"
-      if [ -z "$SOURCE_FP" ] || [ "$stored" = "$SOURCE_FP" ]; then
-        SOURCE_REUSE=1
-        TOOLS="git tmux claude agy"
-      else
-        RUNTIME_REASON="local tandem sources changed"
-      fi
-    fi
-  fi
+  TOOLS="git tmux bun cargo claude agy"
 }
 
 use_binary_runtime() {
@@ -702,7 +744,6 @@ use_binary_runtime() {
   (cd "$TANDEM_STATE_DIR/bin" && ln -sfn "$EXP_VER-$SLUG" current)
   RUNTIME="binary"
   RUNTIME_REASON=""
-  TOOLS="git tmux claude agy"
 }
 
 select_runtime() {
@@ -713,77 +754,51 @@ select_runtime() {
   esac
 
   if [ "$target_runtime" = "source" ]; then
-    SOURCE_EXPLICIT=1
     EXP_VER="$(expected_version || true)"
     use_source_runtime
     return 0
   fi
 
+  local from_source="To build tandem on this machine instead: TANDEM_RUNTIME=source ./run.sh"
   if ! EXP_VER="$(expected_version)" || [ -z "$EXP_VER" ]; then
-    RUNTIME_REASON="unknown version"
-    if [ "$target_runtime" = "binary" ]; then
-      die 4 "Binary runtime unavailable: $RUNTIME_REASON"
-    fi
-    use_source_runtime
-    return 0
+    die 4 "Binary runtime unavailable: unknown version. $from_source"
   fi
-
   if ! SLUG="$(platform_slug)" || [ -z "$SLUG" ]; then
-    RUNTIME_REASON="no prebuilt binary for this platform"
-    if [ "$target_runtime" = "binary" ]; then
-      die 4 "Binary runtime unavailable: $RUNTIME_REASON"
-    fi
-    use_source_runtime
-    return 0
+    die 4 "Binary runtime unavailable: no release binary for this platform. $from_source"
   fi
 
-  local bdir exe_name bin
+  local bdir bin
   bdir="$(binary_dir "$EXP_VER" "$SLUG")"
-  exe_name="$(binary_exe_name "$SLUG")"
-  bin="$bdir/tandem/$exe_name"
+  bin="$(release_binary "$EXP_VER")"
 
-  if [ -x "$bin" ] && binary_healthy "$bin" "$EXP_VER"; then
-    if [ "$target_runtime" != "binary" ] && binary_sources_changed "$bdir"; then
-      RUNTIME_REASON="local tandem sources changed"
-      use_source_runtime
-      return 0
+  if release_healthy "$bin" "$EXP_VER"; then
+    if [ "$target_runtime" = "auto" ] && binary_sources_changed "$bdir"; then
+      SOURCES_CHANGED=1
     fi
     use_binary_runtime
     return 0
   fi
 
   if [ "$CHECK_ONLY" -eq 1 ]; then
+    RUNTIME="binary"
     RUNTIME_REASON="binary not cached"
-    use_source_runtime
     return 0
   fi
 
-  if fetch_binary "$EXP_VER" "$SLUG"; then
-    if binary_healthy "$bin" "$EXP_VER"; then
-      write_fingerprint "$bdir/.source-fingerprint" "$(source_fingerprint)"
-      use_binary_runtime
-      prune_binaries
-      return 0
-    fi
-    RUNTIME_REASON="smoke test failed"
+  if download_binary "$EXP_VER" || offer_latest_release; then
+    write_fingerprint "$(binary_dir "$EXP_VER" "$SLUG")/.source-fingerprint" "$(source_fingerprint)"
+    use_binary_runtime
+    prune_binaries
+    return 0
   fi
 
-  if [ "$target_runtime" = "binary" ]; then
-    die 4 "Binary runtime unavailable: $RUNTIME_REASON"
-  fi
-
-  use_source_runtime
-  return 0
+  die 4 "Binary runtime unavailable: $RUNTIME_REASON. $from_source"
 }
 
 display_ver() {
   local v
   v="$(get_var "VER_$1")"
   if [ -n "$v" ]; then printf '%s' "$v"; else printf 'unknown version'; fi
-}
-
-cargo_optional_for_now() {
-  [ "$CHECK_ONLY" -eq 1 ] && [ "$RUNTIME_REASON" = "binary not cached" ]
 }
 
 report() {
@@ -798,8 +813,8 @@ report() {
         else
           printf '  ✖ %-7s not installed (at least one AI CLI is required)\n' "$tool"
         fi
-      elif [ "$tool" = "cargo" ] && cargo_optional_for_now; then
-        printf '  ✖ %-7s not installed (only needed if the binary download fails)\n' "$tool"
+      elif [ "$tool" = "bun" ]; then
+        printf '  ✖ %-7s not installed (needed by Foundry agents)\n' "$tool"
       else
         printf '  ✖ %-7s not installed (required)\n' "$tool"
       fi
@@ -819,22 +834,23 @@ report() {
       esac
     fi
   done
-  if [ "$RUNTIME" = "binary" ]; then
-    printf '  runtime: binary %s (%s)\n' "$EXP_VER" "$SLUG"
-  elif [ "$CHECK_ONLY" -eq 1 ] && [ "$RUNTIME_REASON" = "binary not cached" ]; then
-    printf '  runtime: source (binary not cached)\n'
-  elif [ "$RUNTIME_REASON" = "local tandem sources changed" ]; then
-    printf '  runtime: source (local tandem sources changed)\n'
-  else
+  if [ "$RUNTIME" != "binary" ]; then
     printf '  runtime: source\n'
+  elif [ "$RUNTIME_REASON" = "binary not cached" ]; then
+    printf '  runtime: binary %s (not cached; downloaded on next launch)\n' "$EXP_VER"
+  else
+    printf '  runtime: binary %s (%s)\n' "$EXP_VER" "$SLUG"
+  fi
+  if [ "$SOURCES_CHANGED" -eq 1 ]; then
+    printf '  note: local tandem sources changed; this release binary does not include them (TANDEM_RUNTIME=source builds them)\n'
   fi
 }
 
 check_status_code() {
   local tool have_ai=0 code=0
   for tool in $TOOLS; do
+    [ "$tool" != "bun" ] || continue
     if [ "$(get_var "INST_$tool")" -eq 0 ]; then
-      if [ "$tool" = "cargo" ] && cargo_optional_for_now; then continue; fi
       is_ai_tool "$tool" || code=2
     else
       is_ai_tool "$tool" && ! { is_optional_tool "$tool" && below_min "$tool"; } && have_ai=1
@@ -845,8 +861,36 @@ check_status_code() {
   return "$code"
 }
 
+may_install() {
+  [ -z "${TANDEM_ROLE:-}" ]
+}
+
+# Bun is needed by Foundry agents only, so nothing here stops the launch.
+ensure_bun() {
+  local min
+  min="$(min_for bun)"
+  if [ "$(get_var INST_bun)" -eq 1 ] && ! below_min bun; then return 0; fi
+  install_cmd bun
+  if may_install && { [ -n "$MODE" ] || [ "$ANSWERS_SET" -eq 1 ] || [ -t 0 ]; } \
+    && ask "Install bun with \`$(describe_cmd)\`?"; then
+    execute_cmd || printf '  installing bun failed\n'
+    detect_tool bun
+    if [ "$(get_var INST_bun)" -eq 1 ] && ! below_min bun; then return 0; fi
+  fi
+  printf '  Foundry agents need Bun %s or later; to install it: %s\n' "$min" "$(describe_cmd)"
+}
+
+# Installs what the release binary needs to run Foundry agents.
+setup_agent() {
+  local bin="$1"
+  may_install && command -v bun >/dev/null 2>&1 || return 0
+  "$bin" agent-setup >/dev/null \
+    || printf 'The Foundry agent is not set up (see above); tandem starts without it.\n' >&2
+}
+
 install_tool() {
   local tool="$1"
+  may_install || return 1
   install_cmd "$tool"
   if ask "Install $tool with \`$(describe_cmd)\`?"; then
     execute_cmd || die 4 "Installing $tool failed. See the output above."
@@ -864,7 +908,7 @@ update_optional_tool() {
   update_cmd "$tool"
   if [ "${#CMD[@]}" -eq 0 ]; then
     printf '  update it yourself: curl -fsSL https://opencode.ai/v2/install | bash\n'
-  elif ask "Update $tool with \`$(describe_cmd)\`?"; then
+  elif may_install && ask "Update $tool with \`$(describe_cmd)\`?"; then
     execute_cmd || printf '  updating %s failed\n' "$tool"
     detect_tool "$tool"
   fi
@@ -876,6 +920,7 @@ update_optional_tool() {
 
 update_tool() {
   local tool="$1"
+  may_install || return 1
   update_cmd "$tool"
   if ask "Update $tool with \`$(describe_cmd)\`?"; then
     execute_cmd || die 4 "Updating $tool failed. See the output above."
@@ -889,6 +934,7 @@ act() {
   local tool min
   for tool in $TOOLS; do
     min="$(min_for "$tool")"
+    if [ "$tool" = "bun" ]; then ensure_bun; continue; fi
     if [ "$(get_var "INST_$tool")" -eq 0 ]; then
       if install_tool "$tool"; then continue; fi
       if is_ai_tool "$tool"; then
@@ -1020,7 +1066,7 @@ maybe_update() {
 
   printf 'Updating agent-workspace %s → %s …\n' "$local_ver" "$remote_ver"
   rc=0
-  npx --yes "$SPEC" update --yes --no-link --no-update-clis --no-commit || rc=$?
+  TANDEM_NO_FETCH=1 npx --yes "$SPEC" update --yes --no-link --no-update-clis --no-commit || rc=$?
   if [ "$rc" -ne 0 ]; then
     printf '⚠ Update failed (exit %s); continuing with %s. Run ./run.sh again or npx %s update\n' \
       "$rc" "$local_ver" "$SPEC"
@@ -1231,26 +1277,13 @@ source_exe_name() {
   esac
 }
 
-confirm_source_build() {
-  [ "$RUNTIME" = "source" ] || return 0
-  [ "$SOURCE_EXPLICIT" -eq 0 ] || return 0
-  [ "$SOURCE_REUSE" -eq 0 ] || return 0
-  [ "$SOURCE_PRIOR_BUILD" -eq 0 ] || return 0
-  local why="${RUNTIME_REASON:-no usable prebuilt binary}"
-  ask "Build tandem from source? No usable prebuilt binary ($why). This compiles it on this machine with \`cargo build --release --locked\` into $(source_build_dir) and can take a few minutes." \
-    || die 2 "Declined building tandem on this machine. Re-run ./run.sh and answer y (or pass --yes), or install a release binary for your platform."
-}
-
 run_source() {
   [ -f "$TANDEM_DIR/Cargo.toml" ] || die 4 "tandem sources not found at $TANDEM_DIR/Cargo.toml (run \`npx hydrokat/agent-workspace update\`)"
   local target_dir bin
   target_dir="$(source_build_dir)"
-  if [ "$SOURCE_REUSE" -eq 0 ]; then
-    [ -n "$SOURCE_FP" ] || SOURCE_FP="$(source_fingerprint)"
-    printf 'Building tandem from source with cargo (first build takes a few minutes)…\n'
-    cargo build --release --locked --manifest-path "$TANDEM_DIR/Cargo.toml" --target-dir "$target_dir" \
-      || die 4 "cargo build failed. See the output above."
-  fi
+  printf 'Building tandem from source with cargo (first build takes a few minutes)…\n'
+  cargo build --release --locked --manifest-path "$TANDEM_DIR/Cargo.toml" --target-dir "$target_dir" \
+    || die 4 "cargo build failed. See the output above."
   bin="$target_dir/release/$(source_exe_name)"
   [ -x "$bin" ] || die 4 "cargo build produced no binary at $bin"
   capture 10 "$bin" --version || die 4 "The freshly built tandem failed its --version smoke test."
@@ -1258,7 +1291,6 @@ run_source() {
     "tandem ${EXP_VER:-}"*) ;;
     *) die 4 "Unexpected --version output from the built tandem: $CAP_OUT" ;;
   esac
-  [ "$SOURCE_REUSE" -eq 1 ] || write_fingerprint "$target_dir/.source-fingerprint" "$SOURCE_FP"
   export TANDEM_SELF="$bin"
   exec "$bin" ${PASSTHRU[@]+"${PASSTHRU[@]}"}
 }
@@ -1309,17 +1341,15 @@ main() {
     if ! SLUG="$(platform_slug)" || [ -z "$SLUG" ]; then
       die 4 "Cannot determine platform slug"
     fi
-    local bdir exe_name bin
-    bdir="$(binary_dir "$EXP_VER" "$SLUG")"
+    local exe_name bin
     exe_name="$(binary_exe_name "$SLUG")"
-    bin="$bdir/tandem/$exe_name"
-    if ! { [ -x "$bin" ] && binary_healthy "$bin" "$EXP_VER"; }; then
-      fetch_binary "$EXP_VER" "$SLUG" || die 4 "Failed to fetch binary: $RUNTIME_REASON"
-      binary_healthy "$bin" "$EXP_VER" || die 4 "Binary unhealthy"
-    fi
+    bin="$(release_binary "$EXP_VER")"
+    release_healthy "$bin" "$EXP_VER" || download_binary "$EXP_VER" \
+      || die 4 "Failed to fetch binary: $RUNTIME_REASON"
     mkdir -p "$TANDEM_STATE_DIR/bin"
     (cd "$TANDEM_STATE_DIR/bin" && ln -sfn "$EXP_VER-$SLUG" current)
     prune_binaries
+    setup_agent "$bin"
     printf 'TANDEM_SELF=%s/bin/current/tandem/%s\n' "$TANDEM_STATE_DIR" "$exe_name"
     exit 0
   fi
@@ -1342,7 +1372,6 @@ main() {
     check_status_code || code=$?
     exit "$code"
   fi
-  confirm_source_build
   act
   remove_retired_runtime_state
   fresh_reset
@@ -1351,6 +1380,7 @@ main() {
   start_web_if_requested
   if [ "$RUNTIME" = "binary" ]; then
     export TANDEM_SELF="$TANDEM_STATE_DIR/bin/current/tandem/$(binary_exe_name "$SLUG")"
+    setup_agent "$TANDEM_SELF"
     exec "$TANDEM_SELF" ${PASSTHRU[@]+"${PASSTHRU[@]}"}
   fi
   run_source

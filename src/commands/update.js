@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -50,6 +51,7 @@ export async function run({ flags, cwd }) {
   installCanonicalAssets(cwd, manifest, flags.dryRun);
 
   installRuntime(cwd, manifest, flags.dryRun);
+  if (!flags.dryRun) fetchTandem(cwd);
   refreshInstalledWebOnUpdate({ dryRun: flags.dryRun });
 
   syncAllProviders(cwd, providers, manifest, flags.dryRun);
@@ -75,6 +77,16 @@ export async function run({ flags, cwd }) {
     ok ? '✓ doctor passed' : '⚠ doctor reported issues (see above)',
     ...(applied.length ? [`AI CLIs: ${applied.map(describeResult).join(', ')}`] : []),
   ]);
+}
+
+/** `run.sh` downloads, verifies and sets up the release for the sources just installed. */
+function fetchTandem(cwd) {
+  if (process.env.TANDEM_NO_FETCH === '1') return;
+  log.step('Fetching the tandem binary');
+  const result = spawnSync('bash', ['run.sh', '--fetch-only'], { cwd, stdio: ['ignore', 'ignore', 'inherit'] });
+  if (result.status !== 0) {
+    log.warn('tandem was not downloaded (see above); ./run.sh tries again on the next launch.');
+  }
 }
 
 function notifyWorkflowDefaultDiff(cwd) {

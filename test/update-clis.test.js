@@ -61,7 +61,7 @@ describe('update: AI CLIs step', () => {
     mkdirSync(bin); mkdirSync(state);
     copyFileSync(STUB, join(state, 'stub.sh'));
     chmodSync(join(state, 'stub.sh'), 0o755);
-    env = { PATH: `${bin}:/usr/bin:/bin`, STATE: state, HOME: dir };
+    env = { PATH: `${bin}:/usr/bin:/bin`, STATE: state, HOME: dir, TANDEM_NO_FETCH: '1' };
   });
   afterEach(() => cleanup(dir));
 
@@ -210,7 +210,7 @@ describe('update: AI CLIs step', () => {
     install('claude', '2.1.200');
     const { code, stdout } = await update(['--yes']);
     assert.equal(code, 0);
-    assert.match(stdout, /⚠ claude 2\.1\.200 is below tandem's minimum 2\.1\.310/);
+    assert.match(stdout, /⚠ claude 2\.1\.200 is below tandem's minimum 2\.1\.355/);
   });
 
   it('emits the results as a JSON record with --json', async () => {
