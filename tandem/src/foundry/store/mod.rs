@@ -13,6 +13,8 @@ pub mod migrate;
 pub mod models;
 pub mod repo;
 mod schema;
+#[cfg(unix)]
+pub mod service;
 mod surreal;
 pub mod sync;
 

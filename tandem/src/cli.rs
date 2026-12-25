@@ -183,6 +183,9 @@ pub enum Command {
 
     #[command(about = "check what the Foundry needs: tandem, Bun, the agent and Claude Code")]
     SelfCheck(SelfCheckArgs),
+
+    #[command(about = "manage the shared workspace store service")]
+    Store(crate::store_cmd::StoreArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -530,6 +533,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
             if code != 0 {
                 std::process::exit(code);
             }
+        }
+        Some(Command::Store(args)) => {
+            crate::store_cmd::run_store_cmd(args)?;
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;

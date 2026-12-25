@@ -23,7 +23,9 @@ use super::sync::{MarkdownSync, Section, WriteBack};
 use super::{FoundryDb, FoundryDbError, guard_symlink, private_dir, private_file};
 
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
-const MAX_CONNECTIONS: usize = 32;
+pub const MAX_HOST_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_CONNECTIONS: usize = 32;
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Below the smallest `sun_path` of the supported systems (104 bytes on macOS).
 const MAX_SOCKET_PATH: usize = 100;
@@ -270,7 +272,12 @@ impl<D: FoundryDb> Service<D> {
             } else {
                 self.reply_to(&line).await
             };
-            write.write_all(format!("{reply}\n").as_bytes()).await?;
+            let reply_bytes = format!("{reply}\n");
+            let Ok(res) = timeout(WRITE_TIMEOUT, write.write_all(reply_bytes.as_bytes())).await
+            else {
+                return Ok(());
+            };
+            res?;
             if oversized {
                 // Closing with unread input can reset the connection before the
                 // client reads the reply.
@@ -285,7 +292,7 @@ impl<D: FoundryDb> Service<D> {
 }
 
 /// Makes the socket's directory private and removes a socket a dead process left.
-fn prepare_socket(workspace: &Path, path: &Path) -> Result<(), FoundryDbError> {
+pub(crate) fn prepare_socket(workspace: &Path, path: &Path) -> Result<(), FoundryDbError> {
     let owner = fs::metadata(workspace)?.uid();
     let dir = path.parent().unwrap_or(workspace);
     guard_symlink(dir)?;

@@ -23,6 +23,7 @@ pub mod snapshot;
 pub mod sources;
 pub mod state;
 pub mod status;
+pub mod store_cmd;
 pub mod tmux;
 pub mod ui;
 pub mod update_check;
