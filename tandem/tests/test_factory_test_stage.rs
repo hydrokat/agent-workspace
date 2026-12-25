@@ -479,7 +479,7 @@ EOF
 
     let invoked_args = fs::read_to_string(&capture_args).unwrap();
     assert!(
-        invoked_args.contains("claude-haiku-4-5"),
+        invoked_args.contains("claude-haiku-5-5"),
         "verifier must run on economy tier, got args: {invoked_args}"
     );
 

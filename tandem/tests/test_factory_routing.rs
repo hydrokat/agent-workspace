@@ -100,7 +100,7 @@ fn routes_tiers_upgrades_on_retry_prefers_orchestrator_provider_and_records_temp
     .unwrap();
     assert_eq!(r1.provider, "claude");
     assert_eq!(r1.tier, ModelTier::Standard);
-    assert_eq!(r1.model, "claude-sonnet-4-6");
+    assert_eq!(r1.model, "claude-sonnet-5-6");
     assert_eq!(r1.temperature, TemperatureSupport::Unsupported);
 
     let r2 = route(
@@ -114,7 +114,7 @@ fn routes_tiers_upgrades_on_retry_prefers_orchestrator_provider_and_records_temp
     )
     .unwrap();
     assert_eq!(r2.tier, ModelTier::Premium);
-    assert_eq!(r2.model, "claude-opus-4-7");
+    assert_eq!(r2.model, "claude-opus-5-6");
     assert!(r2.upgraded_from.is_some());
 
     // Review starts at economy; read-only tools never map to Edit/Write/Bash
@@ -136,7 +136,7 @@ fn routes_tiers_upgrades_on_retry_prefers_orchestrator_provider_and_records_temp
     )
     .unwrap();
     assert_eq!(rev.tier, ModelTier::Economy);
-    assert_eq!(rev.model, "claude-haiku-4-5");
+    assert_eq!(rev.model, "claude-haiku-5-5");
     assert!(!rev.tool_flags.iter().any(|f| {
         matches!(f, ToolFlag::Allow(name) if name == "Edit" || name == "Write" || name == "Bash")
     }));

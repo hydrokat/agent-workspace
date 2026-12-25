@@ -48,17 +48,17 @@ pub fn default_model_tiers() -> BTreeMap<String, ProviderModelTiers> {
     map.insert(
         "claude".to_string(),
         ProviderModelTiers {
-            economy: "claude-haiku-4-5".to_string(),
-            standard: "claude-sonnet-4-6".to_string(),
-            premium: "claude-opus-4-7".to_string(),
+            economy: "claude-haiku-5-5".to_string(),
+            standard: "claude-sonnet-5-6".to_string(),
+            premium: "claude-opus-5-6".to_string(),
         },
     );
     map.insert(
         "agy".to_string(),
         ProviderModelTiers {
-            economy: "gemini-2.0-flash-lite".to_string(),
-            standard: "gemini-2.0-flash".to_string(),
-            premium: "gemini-2.5-pro".to_string(),
+            economy: "gemini-helium-low".to_string(),
+            standard: "gemini-helium-medium".to_string(),
+            premium: "gemini-4-carbon-high".to_string(),
         },
     );
     map

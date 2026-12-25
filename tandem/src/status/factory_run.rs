@@ -2354,8 +2354,8 @@ fn render_retry_prompt(
 fn default_model_for_cli(cli: &str) -> &'static str {
     match cli {
         "claude" => "sonnet",
-        "agy" => "gemini-2.5-pro",
-        "opencode" => "anthropic/claude-sonnet-4-6",
+        "agy" => "gemini-4-carbon-high",
+        "opencode" => "anthropic/claude-sonnet-5-6",
         _ => "sonnet",
     }
 }

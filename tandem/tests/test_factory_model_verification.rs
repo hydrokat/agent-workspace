@@ -117,10 +117,10 @@ fn verify_configured_models_detects_missing_newer_and_skips_offline_fallback() {
                 model("gemini-4-neon-high"),
             ]),
             "claude" => Ok(vec![
-                model("claude-haiku-4-5"),
-                model("claude-sonnet-4-6"),
-                model("claude-sonnet-5-5"),
-                model("claude-opus-4-7"),
+                model("claude-haiku-5-5"),
+                model("claude-sonnet-5-6"),
+                model("claude-sonnet-6"),
+                model("claude-opus-5-6"),
             ]),
             "opencode" => Err(AdapterError::ModelList("offline".to_string())),
             other => Err(AdapterError::UnknownCli(other.to_string())),
@@ -155,7 +155,7 @@ fn verify_configured_models_detects_missing_newer_and_skips_offline_fallback() {
     assert_eq!(
         claude_standard.status,
         ModelFreshnessStatus::NewerAvailable {
-            recommended: "claude-sonnet-5-5".to_string(),
+            recommended: "claude-sonnet-6".to_string(),
         }
     );
     assert!(claude_standard.needs_attention);
@@ -178,6 +178,56 @@ fn verify_configured_models_detects_missing_newer_and_skips_offline_fallback() {
             .iter()
             .all(|i| i.source == ModelSource::Fallback && !i.needs_attention),
         "offline Fallback catalog must never raise false-positive drift"
+    );
+}
+
+#[test]
+fn newer_models_are_only_reported_within_the_same_family() {
+    let ws = TempWs::new("family");
+    let store = FactoryStore::new(&ws.root);
+    store.ensure().unwrap();
+    let mut settings = FactorySettings::default();
+    let tiers = settings.model_tiers.get_mut("agy").unwrap();
+    tiers.economy = "gemini-helium-low".to_string();
+    tiers.standard = "gemini-helium-medium".to_string();
+    tiers.premium = "gemini-4-carbon-high".to_string();
+
+    let status_of = |extra: &[&str], tier: ModelTier| {
+        let ids: Vec<Model> = [
+            "gemini-helium-low",
+            "gemini-helium-medium",
+            "gemini-helium-high",
+            "gemini-4-carbon-high",
+            "gemini-4-hydrogen-medium",
+            "claude-sonnet-5-5-medium",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-high",
+        ]
+        .iter()
+        .chain(extra)
+        .map(|id| model(id))
+        .collect();
+        let runner = |_: &str| -> Result<Vec<Model>, AdapterError> { Ok(ids.clone()) };
+        verify_configured_models(&["agy"], &settings, &store.root, true, &runner)
+            .items
+            .into_iter()
+            .find(|i| i.tier == tier)
+            .unwrap()
+            .status
+    };
+
+    for tier in [ModelTier::Economy, ModelTier::Standard, ModelTier::Premium] {
+        assert_eq!(
+            status_of(&[], tier),
+            ModelFreshnessStatus::Current,
+            "{tier:?}"
+        );
+    }
+    assert_eq!(
+        status_of(&["gemini-5-carbon-high"], ModelTier::Premium),
+        ModelFreshnessStatus::NewerAvailable {
+            recommended: "gemini-5-carbon-high".to_string(),
+        }
     );
 }
 
@@ -221,7 +271,7 @@ fn with_pinned_keeps_live_models_before_fallback_defaults_at_equal_cost() {
         .unwrap();
     let standard_pos_fallback = merged
         .iter()
-        .position(|m| m.id == "gemini-2.0-flash")
+        .position(|m| m.id == "gemini-helium-medium")
         .unwrap();
     assert!(
         standard_pos_live < standard_pos_fallback,
@@ -269,7 +319,10 @@ fn apply_model_decision_persists_and_suppresses_reprompt_until_catalog_changes()
         &user,
     )
     .unwrap();
-    assert_eq!(res.settings.model_tiers["agy"].standard, "gemini-2.0-flash");
+    assert_eq!(
+        res.settings.model_tiers["agy"].standard,
+        "gemini-helium-medium"
+    );
     assert_eq!(
         res.settings.model_decisions["agy"]["standard"].action,
         ModelDecisionAction::Kept
@@ -409,7 +462,7 @@ fn cli_models_check_and_choose_handle_interactive_tty_json_and_agent_denial() {
             Err(AdapterError::ModelList("offline".to_string()))
         }
     };
-    // Economy (gemini-2.0-flash-lite) -> pick option 1; Premium (gemini-2.5-pro) -> keep (k)
+    // Economy (gemini-helium-low) -> pick option 1; Premium (gemini-4-carbon-high) -> keep (k)
     let mut input = std::io::Cursor::new(b"1\nk\n".as_slice());
     let mut prompt_out = Vec::new();
     let interactive_report = run_models_check_with_runner(
@@ -429,7 +482,10 @@ fn cli_models_check_and_choose_handle_interactive_tty_json_and_agent_denial() {
         final_settings.model_tiers["agy"].economy,
         "gemini-2.5-flash-lite"
     );
-    assert_eq!(final_settings.model_tiers["agy"].premium, "gemini-2.5-pro");
+    assert_eq!(
+        final_settings.model_tiers["agy"].premium,
+        "gemini-4-carbon-high"
+    );
     assert_eq!(
         final_settings.model_decisions["agy"]["premium"].action,
         ModelDecisionAction::Kept

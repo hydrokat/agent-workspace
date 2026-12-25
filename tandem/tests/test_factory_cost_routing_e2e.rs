@@ -88,9 +88,9 @@ fn sample_models() -> SharedModelRunner {
                 model("fable", "fable (latest)"),
             ]),
             "agy" => Ok(vec![
-                model("gemini-2.0-flash-lite", "Gemini 2.0 Flash Lite"),
-                model("gemini-2.0-flash", "Gemini 2.0 Flash"),
-                model("gemini-2.5-pro", "Gemini 2.5 Pro"),
+                model("gemini-helium-low", "Gemini Helium (Low)"),
+                model("gemini-helium-medium", "Gemini Helium (Medium)"),
+                model("gemini-4-carbon-high", "Gemini Carbon (High)"),
             ]),
             "opencode" => Ok(vec![
                 model("opencode/glm-4.6-free", "GLM 4.6 (free)"),
@@ -136,15 +136,15 @@ impl Team {
 
         let mut cfg = fixture.store.settings().unwrap();
         cfg.price_table
-            .insert("gemini-2.0-flash".to_string(), price(0.10, 0.40));
+            .insert("gemini-helium-medium".to_string(), price(0.10, 0.40));
         cfg.price_table
-            .insert("gemini-2.5-pro".to_string(), price(1.25, 10.0));
+            .insert("gemini-4-carbon-high".to_string(), price(1.25, 10.0));
         cfg.price_table
-            .insert("claude-haiku-4-5".to_string(), price(1.0, 5.0));
+            .insert("claude-haiku-5-5".to_string(), price(1.0, 5.0));
         cfg.price_table
-            .insert("claude-sonnet-4-6".to_string(), price(3.0, 15.0));
+            .insert("claude-sonnet-5-6".to_string(), price(3.0, 15.0));
         cfg.price_table
-            .insert("claude-opus-4-7".to_string(), price(15.0, 75.0));
+            .insert("claude-opus-5-6".to_string(), price(15.0, 75.0));
         tandem::factory::settings::save(&fixture.store, &cfg).unwrap();
 
         if let Some(c) = complexity {
@@ -415,7 +415,7 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
 
     assert_eq!(
         pair(&plan),
-        pair_of("claude", "claude-sonnet-4-6"),
+        pair_of("claude", "claude-sonnet-5-6"),
         "agy is disabled in Factory Mode, so sonnet is the cheapest enabled Standard model"
     );
     assert_eq!(
@@ -423,7 +423,7 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
         pair_of("opencode", "opencode/glm-4.6-free"),
         "a *-free model is zero cost"
     );
-    assert_eq!(pair(&develop), pair_of("claude", "claude-sonnet-4-6"));
+    assert_eq!(pair(&develop), pair_of("claude", "claude-sonnet-5-6"));
     assert_eq!(
         pair(&review),
         pair_of("claude", "sonnet"),
@@ -459,7 +459,7 @@ fn defaults_pick_the_cheapest_capable_model_and_record_provenance() {
             "{stage} provenance missing in assignments.json"
         );
     }
-    assert_eq!(saved.stages["develop"].model, "claude-sonnet-4-6");
+    assert_eq!(saved.stages["develop"].model, "claude-sonnet-5-6");
 
     let tmux = team.tmux();
     let job = team.fabricate_job(&settled, "develop", 98, "claude", "sonnet", "failed");
@@ -537,7 +537,7 @@ fn high_complexity_slices_raise_the_required_tier() {
     let develop = team.first("develop");
     assert_eq!(
         pair(&develop),
-        pair_of("claude", "claude-opus-4-7"),
+        pair_of("claude", "claude-opus-5-6"),
         "cheapest Premium model by price_table"
     );
     assert_eq!(develop["selection"]["required_tier"], "premium");
@@ -656,7 +656,7 @@ fn signed_out_clis_are_never_recommended() {
     }
     assert_eq!(
         pair(&team.first("create-tests")),
-        pair_of("claude", "claude-haiku-4-5")
+        pair_of("claude", "claude-haiku-5-5")
     );
     let saved = load_assignments(&team.fixture.store, &run.id).unwrap();
     assert!(saved.stages.values().all(|a| a.cli == "claude"));

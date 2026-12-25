@@ -135,6 +135,7 @@ describe("TeamPanel & AssignmentEditor & IdeaCard badges", () => {
     expect(getByText(/you/i)).toBeTruthy();
     fireEvent.change(getByLabelText(/stage/i), { target: { value: "review" } });
     fireEvent.change(getByLabelText(/cli/i), { target: { value: "opencode" } });
+    expect((getByLabelText(/model/i) as HTMLInputElement).value).toBe("anthropic/claude-sonnet-5-6");
     setInputValue(getByLabelText(/model/i) as HTMLInputElement, "anthropic/claude-opus-4-7");
 
     await act(async () => {

@@ -352,7 +352,7 @@ fn test_routing_prefers_different_provider_or_model_for_reviewer() {
         preferred_provider: Some("claude".into()),
         is_ui_work: false,
         avoid_provider: Some("claude".into()),
-        avoid_model: Some("claude-sonnet-4-6".into()),
+        avoid_model: Some("claude-sonnet-5-6".into()),
         ..RoutingContext::default()
     };
     let stage_grant = tandem::factory::permissions::ToolGrant::from_tools(
@@ -378,7 +378,7 @@ fn test_routing_prefers_different_provider_or_model_for_reviewer() {
         preferred_provider: Some("claude".into()),
         is_ui_work: false,
         avoid_provider: Some("claude".into()),
-        avoid_model: Some("claude-haiku-4-5".into()),
+        avoid_model: Some("claude-haiku-5-5".into()),
         ..RoutingContext::default()
     };
     let routed_single = route_interactive(
@@ -393,7 +393,7 @@ fn test_routing_prefers_different_provider_or_model_for_reviewer() {
     .unwrap();
     assert_eq!(routed_single.provider, "claude");
     assert_eq!(routed_single.tier, ModelTier::Standard);
-    assert_ne!(routed_single.model, "claude-haiku-4-5");
+    assert_ne!(routed_single.model, "claude-haiku-5-5");
 }
 
 struct ScriptedReviewExecutor {

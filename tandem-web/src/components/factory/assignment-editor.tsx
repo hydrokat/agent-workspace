@@ -23,8 +23,8 @@ interface AssignmentEditorProps {
 
 const DEFAULT_MODELS: Record<string, string> = {
   claude: "sonnet",
-  agy: "gemini-2.5-pro",
-  opencode: "anthropic/claude-sonnet-4-6",
+  agy: "gemini-4-carbon-high",
+  opencode: "anthropic/claude-sonnet-5-6",
 };
 
 export function AssignmentEditor({

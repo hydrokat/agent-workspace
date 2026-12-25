@@ -275,6 +275,18 @@ fn extract_version_tuple(id: &str) -> Vec<u64> {
     nums
 }
 
+/// The model's name without its version or effort level: `gemini-carbon` for
+/// `gemini-4-carbon-high`.
+fn model_family(id: &str) -> String {
+    let lower = name_part(id).to_ascii_lowercase();
+    lower
+        .split(['-', '_', '.', ':'])
+        .filter(|part| !part.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|part| !matches!(*part, "low" | "medium" | "high" | "xhigh"))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 fn is_claude_alias_only(catalog: &[CatalogModel]) -> bool {
     !catalog.is_empty()
         && catalog
@@ -392,6 +404,7 @@ pub fn verify_configured_models(
                     let configured_ver = extract_version_tuple(configured);
                     let newer = candidates.iter().find(|c| {
                         c.id != configured
+                            && model_family(&c.id) == model_family(configured)
                             && classify_tier(&c.id, None).0 == tier
                             && extract_version_tuple(&c.id) > configured_ver
                     });
