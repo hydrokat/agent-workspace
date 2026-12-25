@@ -13,8 +13,10 @@ use common::TempDir;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, Seed};
+use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, MODELS, Seed};
+use tandem::foundry::orchestrator::planner::PlannerConfig;
 use tandem::foundry::runner::env::SignIn;
+use tandem::foundry::runner::session::RunnerConfig;
 use tandem::foundry::runner::settings::apply_settings;
 use tandem::foundry::runner::sidecar::InstalledRunner;
 use tandem::foundry::runner::{AgentRunRequest, AgentRunner, RunnerError};
@@ -80,6 +82,17 @@ fn refusal(reply: Reply) -> String {
     match reply {
         Reply::Failed(why) => why,
         other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn default_models_are_ones_the_settings_offer() {
+    let planner = PlannerConfig::default().model;
+    let worker = RunnerConfig::default().model;
+    assert_eq!(planner, "claude-opus-5-6");
+    assert_eq!(worker, "claude-sonnet-5-6");
+    for model in [&planner, &worker] {
+        assert!(MODELS.contains(&model.as_str()), "{model}");
     }
 }
 

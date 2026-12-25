@@ -38,7 +38,7 @@ pub const PLANNER_COMMANDS: &[&str] = &[
 ];
 /// The directories a planner may write, relative to the workspace root.
 pub const PLANNER_ROOTS: &[&str] = &["specs", "sprints"];
-pub const DEFAULT_PLANNER_MODEL: &str = "claude-opus-4-7";
+pub const DEFAULT_PLANNER_MODEL: &str = "claude-opus-5-6";
 const MAX_IDEA_CHARS: usize = 8_000;
 const MAX_NOTE_CHARS: usize = 4_000;
 const MAX_TEXT_CHARS: usize = 400;

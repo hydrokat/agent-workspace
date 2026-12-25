@@ -41,7 +41,7 @@ pub const MAX_OPTIONS: usize = 9;
 pub const MAX_OPTION_CHARS: usize = 200;
 const MAX_QUESTION_CHARS: usize = 4000;
 const EVENT_BUFFER: usize = 64;
-const DEFAULT_MODEL: &str = "claude-sonnet-4-6";
+const DEFAULT_MODEL: &str = "claude-sonnet-5-6";
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
