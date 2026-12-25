@@ -136,7 +136,12 @@ pub fn ensure_factory_layout(workspace: &Path) -> Result<PathBuf, FoundryDbError
     for path in [&gitignore, &schema] {
         guard_symlink(path)?;
     }
-    for name in ["state.db.lock", "foundry.sock", "host.token"] {
+    for name in [
+        "state.db.lock",
+        "dashboard.lock",
+        "foundry.sock",
+        "host.token",
+    ] {
         guard_symlink(&root.join(name))?;
     }
 

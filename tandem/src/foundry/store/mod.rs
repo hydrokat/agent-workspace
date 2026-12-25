@@ -2,6 +2,8 @@
 //! `surreal.rs` knows which database sits behind it.
 
 pub mod bootstrap;
+#[cfg(unix)]
+pub mod client;
 pub mod documents;
 mod fake;
 #[cfg(unix)]
