@@ -7,12 +7,15 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
 use tokio::process::{Child, Command};
 
-use crate::foundry::store::models::{Actor, ActorKind, AuditRecord};
+use crate::antigravity_setup::Installer;
+use crate::foundry::config::RoleModels;
+use crate::foundry::store::models::{Actor, ActorKind, AuditRecord, SlotRole};
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
 
@@ -46,6 +49,20 @@ pub fn provider_of(model: &str) -> Provider {
     } else {
         Provider::Claude
     }
+}
+
+/// Whether any role is set to a Gemini model.
+pub fn uses_antigravity(models: &RoleModels) -> bool {
+    [
+        SlotRole::Planner,
+        SlotRole::Coder,
+        SlotRole::Reviewer,
+        SlotRole::Integrator,
+        SlotRole::Hotfixer,
+    ]
+    .into_iter()
+    .filter_map(|role| models.for_role(role))
+    .any(|model| provider_of(model) == Provider::Antigravity)
 }
 
 /// Whether `agy` can run on the user's own login.
@@ -109,17 +126,31 @@ pub fn route(host_env: &[(String, String)], agy: AgyStatus) -> Route {
     }
 }
 
-/// The first `agy` on `path_var` or in `extra_dirs` that is not part of the workspace,
-/// so a repository cannot supply its own.
-pub fn find_agy(path_var: &str, extra_dirs: &[PathBuf], workspace: &Path) -> Option<PathBuf> {
+/// The first `name` on `path_var` or in `extra_dirs` that is not part of the workspace, so a
+/// repository cannot supply its own.
+pub fn find_tool(
+    name: &str,
+    path_var: &str,
+    extra_dirs: &[PathBuf],
+    workspace: &Path,
+) -> Option<PathBuf> {
     let workspace = workspace.canonicalize().ok()?;
     std::env::split_paths(path_var)
         .chain(extra_dirs.iter().cloned())
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("agy"))
+        .map(|dir| dir.join(name))
         .filter(|found| crate::web_deps::is_executable(found))
-        .filter_map(|found| found.canonicalize().ok())
-        .find(|found| !found.starts_with(&workspace))
+        .find(|found| {
+            found
+                .canonicalize()
+                .is_ok_and(|real| !real.starts_with(&workspace))
+        })
+}
+
+pub fn find_agy(path_var: &str, extra_dirs: &[PathBuf], workspace: &Path) -> Option<PathBuf> {
+    find_tool("agy", path_var, extra_dirs, workspace)?
+        .canonicalize()
+        .ok()
 }
 
 /// Asks `agy` whether the user is signed in, stopping it and its children at `timeout`.
@@ -174,8 +205,10 @@ pub struct Antigravity {
     pub host_env: Vec<(String, String)>,
     pub agy: Option<PathBuf>,
     pub status_timeout: Duration,
-    /// How the SDK sidecar is started, when it is installed.
-    pub sdk: Option<SidecarCommand>,
+    /// How the SDK sidecar is started, or why it cannot be.
+    pub sdk: Result<SidecarCommand, String>,
+    /// Installs `sdk` and `agy` before the first run, in a release build.
+    pub installer: Option<Arc<Installer>>,
     /// Where the SDK keeps saved sessions, one folder per workspace.
     pub state_dir: PathBuf,
     pub timings: StopTimings,
@@ -206,12 +239,24 @@ impl Antigravity {
             .collect();
         Self {
             agy: find_agy(&var("PATH").unwrap_or_default(), &local, workspace),
+            installer: Installer::for_workspace(workspace, &host_env).map(Arc::new),
             host_env,
             status_timeout: STATUS_TIMEOUT,
-            sdk: locate_sdk(),
+            sdk: locate_sdk().ok_or_else(|| "it is not installed".to_string()),
             state_dir: crate::registry::resolve_state_dir().join("foundry-antigravity"),
             timings: StopTimings::default(),
         }
+    }
+
+    /// Waits for what the next run needs to be installed, passing on each step.
+    pub async fn ready(&self, see: impl Fn(&str)) -> Self {
+        let mut ready = self.clone();
+        if let Some(installer) = &self.installer {
+            let installed = installer.ensure(self.key().is_some(), see).await;
+            ready.sdk = installed.sdk;
+            ready.agy = installed.agy.ok().or(ready.agy);
+        }
+        ready
     }
 
     /// The user's Gemini API key.

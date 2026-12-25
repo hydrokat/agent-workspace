@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use crate::factory::redact::{RedactContext, redact};
+use crate::foundry::config::{FactoryConfig, Seed};
 use crate::foundry::store::models::{QuestionSeverity, SlotRole};
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, guard_symlink, private_dir, private_file};
@@ -33,7 +34,7 @@ use super::env::{RUN_PREFIX, SignIn, antigravity_env, sidecar_env};
 use super::events::{CompletionOutput, ReviewOutput, completion_schema, review_schema};
 use super::ledger::{ModelTokens, usage_event, write_ledger, write_run};
 use super::policy::{Decision, READ_ONLY_TOOLS, RolePolicy};
-use super::provider::{Antigravity, Provider, Route, provider_of, record_route};
+use super::provider::{Antigravity, Provider, Route, provider_of, record_route, uses_antigravity};
 use super::settings::apply_settings;
 use super::{
     AgentHandle, AgentRunRequest, AgentRunner, HostCommand, OutputKind, RunControl, RunEnd,
@@ -494,7 +495,16 @@ impl<D: FoundryDb> InstalledRunner<D> {
         req: AgentRunRequest,
         tx: mpsc::Sender<RunnerEvent>,
     ) -> Result<AgentHandle, RunnerError> {
-        let route = self.antigravity.route().await;
+        let antigravity = self
+            .antigravity
+            .ready(|step| {
+                let _ = tx.try_send(RunnerEvent::Heartbeat {
+                    activity: step.to_string(),
+                    file: None,
+                });
+            })
+            .await;
+        let route = antigravity.route().await;
         let reason = route.reason();
         record_route(
             &self.repo,
@@ -505,7 +515,7 @@ impl<D: FoundryDb> InstalledRunner<D> {
         )
         .await?;
         match route {
-            Route::Sdk => self.sdk_runner()?.spawn(req, tx).await,
+            Route::Sdk => self.sdk_runner(&antigravity)?.spawn(req, tx).await,
             Route::Agy { .. } => Err(RunnerError::NotInstalled(
                 "the Foundry's agy runner is not installed".into(),
             )),
@@ -517,12 +527,28 @@ impl<D: FoundryDb> InstalledRunner<D> {
         }
     }
 
-    fn sdk_runner(&self) -> Result<SidecarRunner<D>, RunnerError> {
-        let missing =
-            || RunnerError::NotInstalled("the Antigravity SDK agent is not installed".into());
-        let antigravity = &self.antigravity;
-        let command = antigravity.sdk.clone().ok_or_else(missing)?;
-        let key = antigravity.key().ok_or_else(missing)?;
+    /// Installs what Gemini roles need, when a role is set to a Gemini model, without
+    /// holding up the caller. Runs of those roles wait for it.
+    pub fn install_in_background(&self) {
+        let Some(installer) = self.antigravity.installer.clone() else {
+            return;
+        };
+        let uses_gemini = FactoryConfig::load(&self.factory_dir, &Seed::default())
+            .is_ok_and(|config| uses_antigravity(&config.models));
+        let needs_sdk = self.antigravity.key().is_some();
+        if uses_gemini && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { installer.ensure(needs_sdk, |_| {}).await });
+        }
+    }
+
+    fn sdk_runner(&self, antigravity: &Antigravity) -> Result<SidecarRunner<D>, RunnerError> {
+        let missing = |why: &str| {
+            RunnerError::NotInstalled(format!("the Antigravity SDK agent cannot start: {why}"))
+        };
+        let command = antigravity.sdk.clone().map_err(|why| missing(&why))?;
+        let key = antigravity
+            .key()
+            .ok_or_else(|| missing("there is no API key"))?;
         let launch = SdkLaunch::new(key, &antigravity.state_dir, &self.factory_dir);
         let config = SidecarConfig {
             command,

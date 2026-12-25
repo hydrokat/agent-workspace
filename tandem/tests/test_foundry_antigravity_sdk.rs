@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use common::TempDir;
 use serde_json::{Value, json};
+use tandem::antigravity_setup::{Installed, Installer};
 use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, Seed};
 use tandem::foundry::runner::env::SignIn;
 use tandem::foundry::runner::events::RunnerEvent;
@@ -217,6 +218,49 @@ fn a_tool_the_foundry_does_not_know_is_denied_by_name() {
     ));
 }
 
+#[test]
+fn every_recorded_call_has_arguments_the_policy_knows() {
+    let dir = TempDir::new();
+    let tree = dir.path().join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    let coder = policy(SlotRole::Coder, &tree);
+    let recordings = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/antigravity/sdk");
+    let mut tools = std::collections::BTreeSet::new();
+    for file in fs::read_dir(recordings).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path())
+            .unwrap()
+            .replace("/work/tree", &tree.display().to_string());
+        for line in text.lines() {
+            let line: Value = serde_json::from_str(line).unwrap();
+            if line["type"] != "tandem_permission_request" {
+                continue;
+            }
+            let tool = line["tool"].as_str().unwrap();
+            let decision = coder.decide_antigravity(tool, &line["input"]);
+            let pushes = line["input"]["CommandLine"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("git push"));
+            assert_eq!(
+                matches!(decision, Decision::Deny(_)),
+                pushes,
+                "{line}: {decision:?}"
+            );
+            tools.insert(tool.to_string());
+        }
+    }
+    let seen: Vec<&str> = tools.iter().map(String::as_str).collect();
+    assert_eq!(
+        seen,
+        [
+            "create_file",
+            "edit_file",
+            "list_directory",
+            "run_command",
+            "view_file"
+        ]
+    );
+}
+
 // ── the runner ──────────────────────────────────────────────────────────────
 
 struct Desk {
@@ -280,7 +324,7 @@ impl Desk {
         req
     }
 
-    fn antigravity(&self, sdk: Option<SidecarCommand>) -> Antigravity {
+    fn antigravity(&self, sdk: Result<SidecarCommand, String>) -> Antigravity {
         let host_env = [
             ("PATH", "/usr/bin:/bin"),
             ("GEMINI_API_KEY", KEY),
@@ -294,6 +338,7 @@ impl Desk {
             agy: None,
             status_timeout: Duration::from_secs(5),
             sdk,
+            installer: None,
             state_dir: self.dir.path().join("state"),
             timings: StopTimings {
                 after_interrupt: Duration::from_millis(300),
@@ -305,7 +350,7 @@ impl Desk {
 
     async fn run(&self, req: AgentRunRequest, body: &str) -> (Vec<RunnerEvent>, RunEnd) {
         let runner = InstalledRunner::discover(self.repo.clone(), self.factory(), SignIn::ApiKey)
-            .with_antigravity(self.antigravity(Some(self.stub(body))));
+            .with_antigravity(self.antigravity(Ok(self.stub(body))));
         let (tx, mut rx) = mpsc::channel(64);
         let handle = runner.spawn(req, tx).await.expect("spawned");
         let mut events = Vec::new();
@@ -502,7 +547,7 @@ async fn a_silent_sidecar_is_stopped_at_the_deadline_with_its_helpers() {
 #[tokio::test]
 async fn a_session_folder_inside_the_worktree_is_refused() {
     let desk = Desk::new();
-    let mut antigravity = desk.antigravity(Some(desk.stub("")));
+    let mut antigravity = desk.antigravity(Ok(desk.stub("")));
     antigravity.state_dir = desk.tree.join("state");
     let runner = InstalledRunner::discover(desk.repo.clone(), desk.factory(), SignIn::ApiKey)
         .with_antigravity(antigravity);
@@ -510,4 +555,49 @@ async fn a_session_folder_inside_the_worktree_is_refused() {
     let error = runner.spawn(desk.request(), tx).await.err().unwrap();
     assert!(matches!(error, RunnerError::InvalidRequest(_)), "{error}");
     assert!(desk.read("request.json").is_empty());
+}
+
+#[tokio::test]
+async fn a_run_waits_for_the_install_and_shows_its_steps() {
+    let desk = Desk::new();
+    let command = desk.stub(&(init("GEMINI_API_KEY") + &done()));
+    let mut antigravity = desk.antigravity(Err("not yet".into()));
+    antigravity.installer = Some(Arc::new(Installer::new(move |report| {
+        report("Installing the Antigravity SDK");
+        std::thread::sleep(Duration::from_millis(200));
+        Installed {
+            sdk: Ok(command.clone()),
+            agy: Err("no agy".into()),
+        }
+    })));
+    let runner = InstalledRunner::discover(desk.repo.clone(), desk.factory(), SignIn::ApiKey)
+        .with_antigravity(antigravity);
+    let (tx, mut rx) = mpsc::channel(64);
+    let handle = runner.spawn(desk.request(), tx).await.expect("spawned");
+    let first = rx.recv().await;
+    assert!(
+        matches!(&first, Some(RunnerEvent::Heartbeat { activity, .. }) if activity == "Installing the Antigravity SDK"),
+        "{first:?}"
+    );
+    while rx.recv().await.is_some() {}
+    assert_eq!(handle.wait().await.status, RunStatus::Success);
+}
+
+#[tokio::test]
+async fn a_failed_install_says_why() {
+    let desk = Desk::new();
+    let mut antigravity = desk.antigravity(Err("not yet".into()));
+    antigravity.installer = Some(Arc::new(Installer::new(|_| Installed {
+        sdk: Err("installing uv did not finish in time".into()),
+        agy: Err("no agy".into()),
+    })));
+    let runner = InstalledRunner::discover(desk.repo.clone(), desk.factory(), SignIn::ApiKey)
+        .with_antigravity(antigravity);
+    let (tx, _rx) = mpsc::channel(8);
+    let error = runner.spawn(desk.request(), tx).await.err().unwrap();
+    assert!(matches!(error, RunnerError::NotInstalled(_)), "{error}");
+    assert!(
+        error.to_string().contains("did not finish in time"),
+        "{error}"
+    );
 }

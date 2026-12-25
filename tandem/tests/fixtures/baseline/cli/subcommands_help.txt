@@ -10,10 +10,11 @@ Options:
 === SUBCOMMAND: agent-setup ===
 install the Foundry's agent: its script, and the locked packages from npm
 
-Usage: agent-setup
+Usage: agent-setup [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --antigravity  install what Gemini roles need instead: uv, Python, the Antigravity SDK and agy
+  -h, --help         Print help
 
 
 === SUBCOMMAND: answer-query ===

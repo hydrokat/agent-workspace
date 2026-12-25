@@ -323,7 +323,8 @@ fn antigravity(env: &[(&str, &str)], agy: Option<PathBuf>) -> Antigravity {
         host_env: pairs(env),
         agy,
         status_timeout: Duration::from_secs(10),
-        sdk: None,
+        sdk: Err("it is not installed".into()),
+        installer: None,
         state_dir: "/nonexistent".into(),
         timings: StopTimings::default(),
     }

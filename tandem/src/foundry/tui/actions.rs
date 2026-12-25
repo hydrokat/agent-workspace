@@ -290,6 +290,7 @@ impl<D: FoundryDb> Executor<D> {
     pub fn new(repo: Repo<D>, sync: Arc<MarkdownSync<D>>, workspace: PathBuf) -> Self {
         let factory_dir = factory_root(&workspace);
         let agents = InstalledRunner::discover(repo.clone(), factory_dir, SignIn::ApiKey);
+        agents.install_in_background();
         Self::with_agents(repo, sync, workspace, Arc::new(agents))
     }
 }

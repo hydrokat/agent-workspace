@@ -179,10 +179,19 @@ pub enum Command {
     Foundry(crate::foundry::orchestrator::act::FoundryArgs),
 
     #[command(about = "install the Foundry's agent: its script, and the locked packages from npm")]
-    AgentSetup,
+    AgentSetup(AgentSetupArgs),
 
     #[command(about = "check what the Foundry needs: tandem, Bun, the agent and Claude Code")]
     SelfCheck(SelfCheckArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct AgentSetupArgs {
+    #[arg(
+        long,
+        help = "install what Gemini roles need instead: uv, Python, the Antigravity SDK and agy"
+    )]
+    pub antigravity: bool,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -509,8 +518,12 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
             }
             None => open_foundry(&workspace, args.reduced_motion)?,
         },
-        Some(Command::AgentSetup) => {
-            crate::commands::agent_setup_cmd()?;
+        Some(Command::AgentSetup(args)) => {
+            if args.antigravity {
+                crate::commands::antigravity_setup_cmd(&workspace)?;
+            } else {
+                crate::commands::agent_setup_cmd()?;
+            }
         }
         Some(Command::SelfCheck(args)) => {
             let code = crate::commands::self_check_cmd(&workspace, args.offline);

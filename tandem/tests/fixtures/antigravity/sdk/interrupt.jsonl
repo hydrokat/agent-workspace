@@ -1,0 +1,4 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "interrupt", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "tandem_permission_request", "request_id": "p1", "tool": "run_command", "input": {"CommandLine": "sleep 20", "Cwd": "/work/tree", "NotificationTimeoutSeconds": 30, "WaitMsBeforeAsync": 10000}}
+{"type": "tandem_exit", "run_id": "interrupt", "code": 3, "reason": "stopped"}

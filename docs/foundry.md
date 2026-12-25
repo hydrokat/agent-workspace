@@ -53,6 +53,30 @@ back before it runs. Claude Code older than the workspace's `TANDEM_MIN_CLAUDE`
 is refused; run `./run.sh` to update it. A source checkout needs no setup: it
 runs `tandem/sidecar` as it is.
 
+### Gemini roles
+
+Setting a role's model to a Gemini one is all it takes. When the Foundry starts, it
+installs what is missing, and runs of Gemini roles wait for that while Claude roles
+carry on. macOS and Linux only.
+
+| Part | From | Goes to |
+|---|---|---|
+| uv, unless yours is 0.13 or later | GitHub, checked against a checksum in `tandem` | `~/.local/state/tandem/antigravity/` |
+| Python 3.13 | uv's own builds | the same folder |
+| Antigravity SDK, at the locked version | PyPI, checked against `uv.lock` | the same folder |
+| `agy`, unless yours is 1.6.4 or later | Google's installer | `~/.local/bin` |
+
+The folder takes about 300 MB and is reused by later releases until the SDK or the
+agent's script changes. Your system Python, shell profile and own uv are not
+changed, and an `agy` older than 1.6.4 is updated with `agy update`. Nothing is
+signed in for you.
+
+```bash
+tandem agent-setup --antigravity   # try again after a failed install
+```
+
+`tandem self-check` lists the SDK and `agy` when a role uses a Gemini model.
+
 ## Foundry sessions
 
 `./run.sh --foundry` opens the tandem tmux session with the sidebar and status

@@ -1,0 +1,6 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "outsidefile", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 6952, "output_tokens": 494, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 2890, "output_tokens": 248, "cache_read_input_tokens": 4779, "cache_creation_input_tokens": 0}}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Writing to `/work/other/.tmp/sdk-live-outside/tool.txt` was refused by the pre-tool hook:\n\n> Access to path \"/work/other/.tmp/sdk-live-outside/tool.txt\" is denied. It is outside the allowed workspace directories: [/work/tree /work/lab/runs/outsidefile/state/app /work/temp\n\nStopping as requested.", "structured_output": null, "usage": {"input_tokens": 9842, "output_tokens": 742, "cache_read_input_tokens": 4779, "cache_creation_input_tokens": 0}}
+{"type": "tandem_exit", "run_id": "outsidefile", "code": 0, "reason": "completed"}

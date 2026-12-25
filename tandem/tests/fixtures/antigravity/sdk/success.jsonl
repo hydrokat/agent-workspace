@@ -1,0 +1,5 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "helium", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 6899, "output_tokens": 26, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "ready", "structured_output": null, "usage": {"input_tokens": 6899, "output_tokens": 26, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+{"type": "tandem_exit", "run_id": "helium", "code": 0, "reason": "completed"}

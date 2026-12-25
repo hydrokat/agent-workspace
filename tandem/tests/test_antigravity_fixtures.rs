@@ -3,8 +3,9 @@
 use std::fs;
 use std::path::Path;
 
-const KEY_PREFIXES: [&str; 9] = [
+const KEY_PREFIXES: [&str; 10] = [
     "AIza",
+    "AQ.",
     "ya29.",
     "ghp_",
     "gho_",

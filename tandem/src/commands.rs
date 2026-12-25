@@ -2533,10 +2533,65 @@ pub fn agent_setup_cmd() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `tandem agent-setup --antigravity`: what the Foundry does itself once a role uses a
+/// Gemini model.
+pub fn antigravity_setup_cmd(workspace: &Path) -> anyhow::Result<()> {
+    if cfg!(windows) {
+        anyhow::bail!("the Antigravity agent runs on macOS and Linux only");
+    }
+    let Some(payload) = crate::antigravity_setup::embedded() else {
+        println!(
+            "This is a development build: run `uv sync` in tandem/sidecar-antigravity instead."
+        );
+        return Ok(());
+    };
+    let host_env: Vec<(String, String)> = std::env::vars().collect();
+    let report = |step: &str| println!("{step}");
+    let installed =
+        crate::antigravity_setup::Setup::new(payload, workspace, &host_env, &report).install();
+    let errors: Vec<String> = [installed.sdk.err(), installed.agy.err()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !errors.is_empty() {
+        anyhow::bail!("{}", errors.join("\n"));
+    }
+    println!("Antigravity is installed. Nothing was signed in.");
+    Ok(())
+}
+
+/// The Antigravity lines of `self-check`, when they apply.
+fn antigravity_checks(workspace: &Path, offline: bool) -> Vec<crate::agent_setup::Check> {
+    use crate::foundry::config::{CONFIG_FILE, FactoryConfig, Seed};
+    let Some(payload) = crate::antigravity_setup::embedded() else {
+        return Vec::new();
+    };
+    if offline {
+        return vec![crate::agent_setup::Check::passed(
+            "antigravity files",
+            "embedded",
+        )];
+    }
+    let factory = workspace.join(".factory");
+    let enabled = factory.join(CONFIG_FILE).is_file()
+        && FactoryConfig::load(&factory, &Seed::default())
+            .is_ok_and(|c| crate::foundry::runner::provider::uses_antigravity(&c.models));
+    if !enabled {
+        return Vec::new();
+    }
+    let host_env: Vec<(String, String)> = std::env::vars().collect();
+    crate::antigravity_setup::checks(
+        &crate::antigravity_setup::default_dir(&payload),
+        &payload,
+        workspace,
+        &host_env,
+    )
+}
+
 /// `tandem self-check`: one line per part; 1 when one of them is missing.
 pub fn self_check_cmd(workspace: &Path, offline: bool) -> i32 {
     let (bun, claude) = agent_tools();
-    let checks = crate::agent_setup::self_check(&crate::agent_setup::Inputs {
+    let mut checks = crate::agent_setup::self_check(&crate::agent_setup::Inputs {
         offline,
         version: env!("CARGO_PKG_VERSION"),
         payload: crate::agent_setup::embedded(),
@@ -2548,6 +2603,7 @@ pub fn self_check_cmd(workspace: &Path, offline: bool) -> i32 {
         claude,
         min_claude: crate::agent_setup::min_claude(workspace),
     });
+    checks.extend(antigravity_checks(workspace, offline));
     for check in &checks {
         println!("{}", check.line());
     }

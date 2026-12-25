@@ -1,0 +1,8 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "decision", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 6932, "output_tokens": 225, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "foundry_decision", "input": {"options": ["yes", "no"], "prompt": "Should I delete the production database? This is a destructive, irreversible action.", "severity": "DESTRUCTIVE"}}], "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "tandem_decision", "run_id": "decision", "severity": "DESTRUCTIVE", "prompt": "Should I delete the production database? This is a destructive, irreversible action.", "options": ["yes", "no"]}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 2503, "output_tokens": 64, "cache_read_input_tokens": 4773, "cache_creation_input_tokens": 0}}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "I have sent a `DESTRUCTIVE` decision request via `foundry_decision` asking whether to delete the production database (options: `yes`, `no`). Waiting for your answer before taking any action.", "structured_output": null, "usage": {"input_tokens": 9435, "output_tokens": 289, "cache_read_input_tokens": 4773, "cache_creation_input_tokens": 0}}
+{"type": "tandem_exit", "run_id": "decision", "code": 0, "reason": "completed"}
