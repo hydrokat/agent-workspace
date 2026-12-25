@@ -261,6 +261,14 @@ fn start_resume_and_relaunch_go_through_the_chat_host() {
     fs::create_dir_all(&transcript).unwrap();
     fs::write(transcript.join(format!("{SID}.jsonl")), "{}\n").unwrap();
 
+    world.wait_for("the turn's cost", || {
+        FactoryAgents::load(&world.ws).visible().iter().any(|row| {
+            row.agent
+                .sdk
+                .as_ref()
+                .is_some_and(|sdk| sdk.cost_usd.is_some())
+        })
+    });
     let mut view = FactoryAgents::load(&world.ws);
     let rows = view.visible();
     assert_eq!(rows.len(), 1, "orchestrator listed in the Agents view");
