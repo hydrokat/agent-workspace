@@ -102,6 +102,13 @@ Binaries are fetched from GitHub Releases, verified against `SHA256SUMS`, and ca
 
 `cargo` is only needed for `TANDEM_RUNTIME=source` and for development; the binary runs standalone.
 
+## The Foundry
+
+`./run.sh --foundry` (or `tandem --foundry`) opens a session whose main window is
+the Foundry dashboard; `./run.sh foundry` opens the dashboard alone.
+`tandem agent-setup` installs its agent and `tandem self-check` reports each part
+it needs; `run.sh` runs the first for you. See [docs/foundry.md](../docs/foundry.md).
+
 ## Save, resume and update
 
 tandem keeps `.agent-workspace/tandem-session.json` (owner-only JSON) up to date while it runs. The file holds each agent's CLI, role, model, tab number, working folder and **conversation ID**, plus the tab showing in each column and the pane proportions. tandem autosaves it on start, whenever an agent is added or closed, and every 15 seconds from the status window. After a crash, a reboot or a closed terminal window, the next launch can pick up where you were.

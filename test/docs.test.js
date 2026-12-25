@@ -184,18 +184,19 @@ describe('Factory Mode deprecation and the Foundry docs', () => {
     assert.match(section(readme, '### The Foundry'), /\.\/run\.sh foundry/);
   });
 
-  it('describes the Foundry as the coming idea-to-production factory without dates', () => {
+  it('describes the Foundry as the experimental idea-to-production factory without dates', () => {
     for (const text of [section(readme, '### The Foundry'), foundryDoc].map(flat)) {
       assert.match(text, /idea to production/i);
-      assert.match(text, /does not start workers yet/);
+      assert.match(text, /\/merge/);
+      assert.doesNotMatch(text, /does not start workers yet|come in later releases/);
       assert.ok(!/\b20\d\d\b|\bQ[1-4]\b/.test(text), 'no dates promised');
     }
   });
 
-  it('records the deprecation under Unreleased as a Minor change', () => {
-    const unreleased = changelog.split('## [Unreleased]')[1].split('\n## [')[0];
-    assert.match(unreleased, /### Deprecated/);
-    assert.match(unreleased, /Factory Mode[^\n]*\(Version impact: Minor\)/);
+  it('records the deprecation in 1.35.0 as a Minor change', () => {
+    const release = changelog.split('## [1.35.0]')[1].split('\n## [')[0];
+    assert.match(release, /### Deprecated/);
+    assert.match(release, /Factory Mode[^\n]*\(Version impact: Minor\)/);
   });
 });
 

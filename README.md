@@ -350,25 +350,31 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 
 ### The Foundry (experimental)
 
-The Foundry is the coming software factory that takes an idea to production: it
-will check the idea, plan it, build it in pull requests, review and fix them, wait
-for CI, let you merge each one, then check staging and clean up. It replaces
-Factory Mode.
+The Foundry takes an idea to production and is experimental until its live
+canary has passed: it checks the idea, plans it, builds it
+in pull requests, reviews and fixes them, waits for CI, lets you merge each one,
+then checks staging and cleans up. It replaces Factory Mode.
 
-Today it is a live dashboard: `./run.sh foundry` opens it, with the workspace's
-specs, questions, pull and merge requests and token use, and each agent slot drawn
-as a dwarf in a fortress. Type an idea and its planner agent assesses it on a
-feasibility card, where you pick a direction; it then writes the plan, which you
-review, revise or reject. It does not start workers yet. The delivery loop and
-`./run.sh --foundry` come in later releases. See
-[docs/foundry.md](docs/foundry.md).
+1. `./run.sh --foundry` opens it (`./run.sh foundry` opens the dashboard alone).
+2. Type your idea. The planner assesses it on a feasibility card: press the number
+   of the direction you want.
+3. Read the plan's card. `/build` approves it, `/revise <note>` sends it back,
+   `/reject` drops it.
+4. Workers code, review and fix each task until its pull request is ready.
+5. Merge each one with the `[ Merge ]` button or `/merge <#pr>`. Nothing is merged
+   without you. `/prs` lists the requests and why each can or cannot merge.
+6. `/activity` shows what agents, CI and the host are doing. `/hotfix <what>`
+   interrupts the sprint for an urgent fix.
+
+It needs `ANTHROPIC_API_KEY` (or Bedrock or Vertex; see the sign-in setting), and
+`gh` or `glab` signed in. See [docs/foundry.md](docs/foundry.md).
 
 ### Factory Mode (deprecated)
 
 > **Deprecated.** The Foundry (`./run.sh foundry`) replaces Factory Mode. Factory
 > Mode keeps working, and it will be removed only after the Foundry takes an idea to
 > a merged pull request, and only in a major version. The reference below stays for
-> current users.
+> current users. To start with the Foundry, follow [the walkthrough above](#the-foundry-experimental).
 
 Factory Mode is an opt-in operating mode that takes a feature or fix **from idea to pull request, with a human at the right gate**. An Orchestrator works with you to scope the idea, check feasibility, and draft a plan before any code is written. Once you approve the plan and open the required gates, tandem runs the delivery stages in an isolated git worktree and hands back a GitHub pull request with test and review evidence.
 

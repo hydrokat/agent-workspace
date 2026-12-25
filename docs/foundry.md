@@ -1,11 +1,12 @@
 # The Foundry
 
-The Foundry is the coming software factory that takes an idea to production: it
-will check an idea, plan it, build it in pull requests, review and fix them, wait
-for CI, let you merge each one, then check staging and clean up. It replaces
-Factory Mode, which is deprecated and keeps working until then.
+The Foundry is a software factory that takes an idea to production: it checks an
+idea, plans it, builds it in pull requests, reviews and fixes them, waits for CI,
+lets you merge each one, then checks staging and cleans up. It is experimental
+until its [live canary](#live-canary) has passed. It replaces Factory Mode, which
+is deprecated and keeps working until [it can be removed](#removing-factory-mode).
 
-Today the Foundry is a terminal dashboard for the workspace in the current folder:
+The Foundry is a terminal dashboard for the workspace in the current folder:
 a chat on the left, and on the right an ASCII and emoji fortress where each agent
 slot is a dwarf.
 
@@ -23,6 +24,16 @@ sprites with plain characters.
 > that deliver it (see [Starting tasks](#starting-tasks)).
 > `./run.sh --foundry` (or `tandem --foundry`) opens a tandem session whose main
 > window is this dashboard.
+
+## What it never does
+
+- It never merges on its own. Only `/merge` or a `Merge` button, from you, does.
+- It never force-pushes, and it pushes only its own `foundry/…` branches to
+  `origin`.
+- Only you pick a direction, approve a plan, merge or start a hotfix. A terminal
+  marked as an agent's changes nothing.
+- Agents get no forge token and may not push.
+- A merge is tied to the commit that was reviewed.
 
 ## The agent's parts
 
@@ -130,6 +141,28 @@ as when you quit the dashboard. `/build` resumes it.
 
 Only you can run these. In a terminal marked as an agent's (`TANDEM_ROLE`,
 `TANDEM_SESSION_ID` or `TANDEM_FACTORY_IDEA`), nothing is changed.
+
+## Statuses
+
+| What | Statuses, in order |
+|---|---|
+| Factory | `IDLE`, `IDEA_INTAKE`, `PLANNING`, `PLAN_REVIEW`, `EXECUTING_SPRINT`, `VERIFYING`, `CLEANUP`; `HOTFIX_PREEMPT` while a hotfix interrupts |
+| Idea | `INBOX`, `ASSESSING`, `ASSESSED`, then `CHOSEN` or `REJECTED` |
+| Task | `QUEUED`, `CODING`, `PR_OPEN`, `IN_REVIEW`, `REMEDIATING`, `WAITING_CI`, `MERGE_READY`, `MERGED`; `BLOCKED_USER` waits for you, `FAILED` is given up |
+
+## When the Foundry asks you
+
+A question is answered from the chat. Those marked critical or destructive always
+come to you; the others may first be answered from the knowledgebase. It asks,
+among other times:
+
+- when review rounds pass `review_cycle_cap`, or CI fixes pass `ci_fix_cap`;
+- when a CI runner, not your code, is the problem;
+- when a staging check fails on something no task can fix, such as a hotfix;
+- when a plan has been revised five times, or the planner cannot decide;
+- when a crash or a cleanup leaves something only you should delete or push.
+
+A question never stops the work that does not depend on it.
 
 ## Where the data lives
 
@@ -501,12 +534,12 @@ refused.
 
 Each worker runs as one agent run in `tandem-agent`, a small Bun program in
 `tandem/sidecar/` built on the official Claude Agent SDK. tandem looks for it in
-this order: the copy installed by `./run.sh`, the program named by
+this order: the one `tandem agent-setup` installed (see
+[The agent's parts](#the-agents-parts)), the program named by
 `TANDEM_AGENT_SIDECAR`, then `tandem/sidecar/src/main.ts` in a source checkout.
 It needs `bun` and Claude Code (`claude`) on the `PATH`; when one is missing, the
-run is refused with a message saying to run `./run.sh`. For now every run signs
-in with `ANTHROPIC_API_KEY`, and a run that reports any other sign-in fails. The
-dashboard starts the planner for ideas and plans, and does not start workers yet.
+run is refused with a message saying how to install it. A run signs in the way the
+`sign_in` setting says, and a run that reports another sign-in fails.
 
 What an agent gets:
 
@@ -663,3 +696,40 @@ last 500 lines of its latest run from `.factory/logs/` (`<run>.ndjson`, readable
 by you alone). Secrets are removed before a line is written, and secrets and terminal
 escape codes are removed before anything is drawn. `Esc` closes, the arrows and
 `PageUp` scroll, and `End` follows the tail again.
+
+## Offline tests
+
+`cargo test --test e2e_factory` drives the whole flow with scripted agents, a
+fake forge and a local remote, so it needs no network and no tokens. CI runs it
+as "Foundry offline E2E". It covers:
+
+| Test | What it shows |
+|---|---|
+| `e2e_happy_path_stops_at_merge_ready_without_merging` | nothing merges by itself |
+| `e2e_happy_path_full_delivery` | idea to merged, verified and cleaned up |
+| `e2e_review_remediation_loop` | review findings are fixed and reviewed again |
+| `e2e_ci_failure_auto_fix` | a CI failure is fixed |
+| `e2e_fourth_ci_failure_escalates_to_the_user` | the CI-fix cap asks you |
+| `e2e_crash_recovery_and_cleanup` | a killed dashboard resumes and leaves nothing behind |
+| `e2e_non_blocking_user_decision` | an open question does not stop other tasks |
+| `e2e_hotfix_preemption_and_resume` | a hotfix interrupts, merges and the sprint resumes |
+
+## Live canary
+
+Not run yet. It delivers a two-task sprint and a hotfix on a sandbox repository
+with real Claude, `gh` and GitHub Actions; the offline tests cannot show that
+those behave as expected. The results will be recorded here.
+
+## Removing Factory Mode
+
+Factory Mode is removed only in a major version, after every item is done.
+
+| Item | State |
+|---|---|
+| The Foundry takes an idea to a merged pull request offline | done |
+| The live canary passes | open |
+| A tandem-web view of the Foundry | open |
+| Workers on CLIs other than Claude | open |
+| Exporting the audit log | open |
+| A data handling report | open |
+

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.35.0] — 2026-12-25
+
+The Foundry takes an idea to a merged, verified pull request. **Version impact: Minor.**
+
 ### Deprecated
 
 - **Factory Mode (Version impact: Minor)**: Factory Mode is deprecated in favour of the Foundry (`./run.sh foundry`). It keeps working, and it will be removed only after the Foundry takes an idea to a merged pull request, and only in a major version. People at a terminal see a one-line notice on `./run.sh --factory`, `tandem --factory` and `tandem factory …`, and in the TUI Factory tab and the tandem-web Factory section; agents, scripts and `--json` output see no change. `--help`, the shipped `factory-*` skills, the `idea` skill's `--factory` and the workspace template's Factory Mode rule say "deprecated".
