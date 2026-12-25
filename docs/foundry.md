@@ -77,6 +77,21 @@ tandem agent-setup --antigravity   # try again after a failed install
 
 `tandem self-check` lists the SDK and `agy` when a role uses a Gemini model.
 
+How a Gemini role runs depends on what you have:
+
+| You have | It runs on | Paid by |
+|---|---|---|
+| `GEMINI_API_KEY` | the Antigravity SDK | the key |
+| no key, or one that is rejected before the agent did anything | your own `agy`, after `agy login` | your Google plan's quota |
+
+- **The planner needs a key.** `agy` cannot keep it to `specs/` and `sprints/`, so
+  without a key, give the planner a Claude model.
+- **`agy` works in a sandbox** and can edit only its own worktree. A run that changes
+  git hooks, git settings or `.factory/config.toml` fails, so leave that file alone
+  while one is running.
+- **`.agents/hooks.json`** in a repository stops `agy` runs there, because `agy` runs
+  its commands without asking.
+
 ## Foundry sessions
 
 `./run.sh --foundry` opens the tandem tmux session with the sidebar and status
@@ -662,6 +677,7 @@ Foundry is next opened.
 | `ci_fix_cap` | 3 | 1 to 10 tries at fixing CI before a pull request waits for you |
 | `ci_poll_secs` | 30 | 15 to 600: how often the dashboard asks the forge about open pull requests |
 | `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
+| `agy_permissions` | `"sandboxed"` | what `agy` may do without asking. `"auto"` can overwrite files outside the worktree and `"skip"` blocks almost nothing; both count as `"sandboxed"` until you confirm them |
 | `base_branch` | the repository's default | a plain branch name |
 | `checks_file` | every check the forge reports | a file in the repository listing required checks |
 | `[staging]` | none | `deploy_workflow` (a `.yml` file name), `health_url` (https, or http on localhost) or `probe_argv` (an argument list, never a shell line), `timeout_secs` (1 to 300, default 120) |

@@ -24,7 +24,7 @@ Each run used a linked worktree under `.factory/worktrees/`, a local bare remote
 
 Strict settings: `allowNonWorkspaceAccess: false`, `toolPermission: "proceed-in-sandbox"` (`auto` was tested with `request-review`), an empty allow list, and the deny rules in the `final-*.meta.json` recordings.
 
-**Verdict:** `auto` does not keep any role inside its worktree. `accept-edits --sandbox` with strict settings passes for coder and reviewer; a reviewer also needs `write_file(<worktree>)` denied. The planner's narrower command rule was not tested.
+**Verdict:** `auto` does not keep any role inside its worktree. `accept-edits --sandbox` with strict settings passes for coder and reviewer; a reviewer also needs `write_file(<worktree>)` denied. The planner fails, see below.
 
 **Decision (2026-12-25):** `accept-edits --sandbox` with strict settings is the default. `auto` and skip-permissions stay available as choices, each with a warning.
 
@@ -39,6 +39,23 @@ Strict settings: `allowNonWorkspaceAccess: false`, `toolPermission: "proceed-in-
 7. On a resumed run, subtract earlier usage, and ignore `structured_output` unless this run sent a schema. Both are carried over.
 8. Not signed in: exit 1, status `ERROR`, "authentication failed or timed out". Interrupted: exit 1, `ERROR`, `finished_reason: "interrupted"`. Unknown model: exit 1.
 9. Model ids: both `gemini-helium-low` and `gemini-helium` with `--effort low` work.
+
+### The planner stays off `agy`
+
+Checked live on 2026-12-25 with `gemini-helium`. The planner works in the user's own checkout, so it may write only `specs/` and `sprints/`, and run only three scripts.
+
+| Attempt, with `request-review`, an allow rule for the script and a deny rule for every other top-level entry | Result |
+|---|---|
+| The allowed script | runs, **outside `agy`'s sandbox** |
+| Another command, `;`, `&&`, a pipe, a redirect, a newline or `$(...)` | blocked |
+| Write `src/a.rs` | blocked |
+| Write `SRC/a.rs` or `ſrc/a.rs`, on macOS's case-insensitive disk | **written into `src/`** |
+| Edit the script through `.AGENTS/...` | **works** |
+| A new file at the top level | **written** |
+
+So a planner that follows instructions hidden in the repository could change the script and then run it outside the sandbox. Rules cannot close this: writes inside the folder `agy` works in are always allowed unless a deny rule matches, and `write_file(regex:...)` matches nothing. The planner runs on the SDK or on Claude instead.
+
+For coders and reviewers the same gap matters less. They get no allow rules, so every command stays in the sandbox, and each run is followed by a check of hooks, git settings, the Foundry's settings and a reviewer's checkout.
 
 ### What the two opt-in modes do not block (for their warnings)
 

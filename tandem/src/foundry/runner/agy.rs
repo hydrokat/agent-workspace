@@ -87,11 +87,15 @@ pub struct AgyLaunch {
 
 impl AgyLaunch {
     /// Refuses what `agy` cannot be kept in check for.
+    ///
+    /// The planner works in the user's own checkout. `agy` runs an allowed script outside
+    /// its sandbox, and its write rules miss a path in other letter case, so a planner could
+    /// change a script and then run it (`docs/foundry-antigravity-probe.md`).
     pub(super) fn check(req: &AgentRunRequest) -> Result<(), RunnerError> {
         if req.role == SlotRole::Planner {
             return Err(RunnerError::Refused(
-                "The planner cannot run on agy yet: set GEMINI_API_KEY, or a Claude model for \
-                 the planner."
+                "The planner cannot run on agy, which cannot keep it to the plan folders: set \
+                 GEMINI_API_KEY, or a Claude model for the planner."
                     .into(),
             ));
         }

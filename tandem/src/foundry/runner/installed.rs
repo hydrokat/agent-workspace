@@ -24,8 +24,8 @@ use super::sidecar::{
 };
 use super::tree_guard::RunGuard;
 use super::{
-    AgentHandle, AgentRunRequest, AgentRunner, HostCommand, RunControl, RunEnd, RunnerError,
-    RunnerEvent, valid_run_id,
+    AgentHandle, AgentRunRequest, AgentRunner, HostCommand, OutputKind, RunControl, RunEnd,
+    RunnerError, RunnerEvent, valid_run_id,
 };
 
 /// The most of a diff a reviewer is given, in characters.
@@ -112,7 +112,7 @@ impl<D: FoundryDb> InstalledRunner<D> {
     ) -> Result<AgentHandle, RunnerError> {
         let (sdk_tx, sdk_rx) = mpsc::channel(64);
         let mut briefed = req.clone();
-        add_review_diff(&mut briefed).await?;
+        brief_for_sandbox(&mut briefed).await?;
         let sdk = self
             .sdk_runner(&antigravity)?
             .spawn(briefed, sdk_tx)
@@ -198,9 +198,11 @@ impl<D: FoundryDb> AgyRunner<D> {
             &format!("{reason}; {} permissions", permissions.name()),
         )
         .await?;
-        add_review_diff(&mut req).await?;
+        brief_for_sandbox(&mut req).await?;
+        // agy compares real paths with its rules.
+        req.cwd = real(&req.cwd)?;
         let guard = RunGuard {
-            factory_dir: self.factory_dir.clone(),
+            factory_dir: real(&self.factory_dir)?,
             cwd: req.cwd.clone(),
             trees: self.trees(&req).await?,
         };
@@ -231,7 +233,7 @@ impl<D: FoundryDb> AgyRunner<D> {
             .iter()
             .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
         if !others_work {
-            let folders = std::fs::read_dir(self.factory_dir.join("worktrees"));
+            let folders = std::fs::read_dir(real(&self.factory_dir)?.join("worktrees"));
             trees.extend(
                 folders
                     .into_iter()
@@ -325,8 +327,20 @@ async fn sdk_then_agy<D: FoundryDb>(
         .finish(RunEnd::failed(failure, end.session_id));
 }
 
-/// Gives a reviewer its diff, because git does not work in Antigravity's sandbox.
-async fn add_review_diff(req: &mut AgentRunRequest) -> Result<(), RunnerError> {
+fn real(path: &Path) -> Result<PathBuf, RunnerError> {
+    path.canonicalize()
+        .map_err(|e| RunnerError::Refused(format!("{}: {e}", path.display())))
+}
+
+/// Makes up for git, which does not work in Antigravity's sandbox: a reviewer gets its
+/// diff, and an agent that writes code is told that the Foundry commits.
+async fn brief_for_sandbox(req: &mut AgentRunRequest) -> Result<(), RunnerError> {
+    if req.output == OutputKind::Completion {
+        req.prompt.push_str(
+            "\n\ngit does not work in your sandbox: leave your changes uncommitted. The \
+             Foundry commits them.\n",
+        );
+    }
     let Some(base) = req.review_base.clone() else {
         return Ok(());
     };

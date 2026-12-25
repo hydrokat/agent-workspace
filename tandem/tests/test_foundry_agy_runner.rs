@@ -310,19 +310,23 @@ async fn a_run_is_sandboxed_and_keeps_the_prompt_and_secrets_out_of_sight() {
     assert_eq!(settings["allowNonWorkspaceAccess"], false);
     assert_eq!(settings["toolPermission"], "proceed-in-sandbox");
     assert_eq!(settings["permissions"]["allow"], json!([]));
+    // The desk is reached through a link on macOS, and agy compares real paths.
     let main = desk.main.canonicalize().unwrap();
+    let tree = desk.tree.canonicalize().unwrap();
     let deny = settings["permissions"]["deny"].to_string();
     for rule in [
         "command(git push)".to_string(),
         "command(gh)".into(),
         "command(glab)".into(),
         format!("write_file({}/.git)", main.display()),
-        format!("write_file({}/config.toml)", desk.factory().display()),
-        format!("write_file({}/.agents)", desk.tree.display()),
+        format!("write_file({}/.factory/config.toml)", main.display()),
+        format!("write_file({}/.agents)", tree.display()),
     ] {
         assert!(deny.contains(&rule), "{rule}: {deny}");
     }
-    assert!(!deny.contains(&format!("write_file({})", desk.tree.display())));
+    assert!(!deny.contains(&format!("write_file({})", tree.display())));
+    let input = desk.read("input.txt");
+    assert!(input.contains("leave your changes uncommitted"), "{input}");
 
     let env = desk.read("env.txt");
     for hidden in ["secret", "GEMINI_", "GOOGLE_", "ANTHROPIC_", "GH_TOKEN"] {
@@ -358,7 +362,10 @@ async fn a_reviewer_gets_the_diff_and_may_write_nothing() {
     );
     let deny = settings(&desk.read("args.txt"))["permissions"]["deny"].to_string();
     assert!(
-        deny.contains(&format!("write_file({})", desk.tree.display())),
+        deny.contains(&format!(
+            "write_file({})",
+            desk.tree.canonicalize().unwrap().display()
+        )),
         "{deny}"
     );
 
@@ -398,7 +405,7 @@ async fn a_repository_with_agent_hooks_and_the_planner_are_refused() {
         .runner(&done())
         .spawn(desk.request(SlotRole::Planner), tx)
         .await;
-    assert!(matches!(planner, Err(RunnerError::Refused(_))));
+    assert!(matches!(planner, Err(RunnerError::Refused(why)) if why.contains("planner")));
     for path in [".agents/hooks.json", ".Agents/Hooks.json"] {
         let file = desk.tree.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
