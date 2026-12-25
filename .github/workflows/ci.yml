@@ -90,8 +90,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Foundry offline E2E
-        run: cargo test --locked --test e2e_factory
+      # Its agents are fakes. With only the loopback interface, a test that tries to
+      # reach the network fails.
+      - name: Foundry offline E2E, with no network
+        run: |
+          sudo -E env "PATH=$PATH" "HOME=$HOME" unshare --net -- sh -c \
+            'ip link set lo up && exec setpriv --reuid="$0" --regid="$1" --init-groups cargo test --locked --offline --test e2e_factory' \
+            "$(id -u)" "$(id -g)"
         timeout-minutes: 10
 
   tandem-macos:

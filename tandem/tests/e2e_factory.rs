@@ -4,6 +4,8 @@
 //! ready for the user's `/merge`. It never merges.
 #![cfg(unix)]
 
+#[path = "common/antigravity_e2e.rs"]
+mod antigravity;
 #[path = "common/foundry_e2e.rs"]
 mod foundry_e2e;
 
@@ -23,16 +25,16 @@ use tandem::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use tandem::foundry::orchestrator::Orchestrator;
 use tandem::foundry::orchestrator::build_gate::{BuildGate, BuildStep};
 use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
-use tandem::foundry::orchestrator::intake::IdeaIntake;
+use tandem::foundry::orchestrator::intake::{Assessment, IdeaIntake};
 use tandem::foundry::orchestrator::merge::{MergeProbe, Readiness};
 use tandem::foundry::orchestrator::plan_review::{PlanResult, PlanReview};
 use tandem::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use tandem::foundry::orchestrator::preempt::{PreemptConfig, Preemptor};
 use tandem::foundry::orchestrator::recovery::Recovery;
 use tandem::foundry::orchestrator::verify::{Verified, VerifyGate};
-use tandem::foundry::runner::RunnerEvent;
 use tandem::foundry::runner::mock::MockAgentRunner;
 use tandem::foundry::runner::session::WorkerRunner;
+use tandem::foundry::runner::{AgentRunner, RunEnd, RunnerEvent};
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::models::*;
 use tandem::foundry::store::sync::MarkdownSync;
@@ -105,9 +107,9 @@ fn gh(root: PathBuf, pulls: Vec<PullRequestRecord>) -> CliRunner {
     })
 }
 
-#[tokio::test]
-async fn e2e_happy_path_full_delivery() {
-    let mut rig = Rig::empty(ScriptedChecks::default()).await;
+/// A rig whose workspace is a repository and knows its code by a forge URL.
+async fn forge_rig() -> Rig {
+    let rig = Rig::empty(ScriptedChecks::default()).await;
     let root = rig.root.clone();
     let code = root.join("code");
     // The dashboard knows the repository by a forge URL; pushes stay on disk.
@@ -130,16 +132,17 @@ async fn e2e_happy_path_full_delivery() {
     git(&root, &["init", "-q"]);
     git(&root, &["add", ".gitignore"]);
     git(&root, &["commit", "-qm", "init"]);
-    let user = Actor {
-        kind: ActorKind::User,
-        id: "user".into(),
-    };
+    rig
+}
 
+/// From an idea to a sprint that is building, with `runner` as the planner's agent.
+async fn plan_and_build<R: AgentRunner + 'static>(rig: &Rig, runner: Arc<R>) {
+    let (root, user) = (rig.root.clone(), user());
     let sync = Arc::new(MarkdownSync::new(rig.repo.clone(), &root));
     let orchestrator = Arc::new(Orchestrator::new(rig.repo.clone(), sync.clone()));
     let planner = Arc::new(Planner::new(
         rig.repo.clone(),
-        Arc::new(rig.agents.clone()),
+        runner,
         root.clone(),
         PlannerConfig::default(),
     ));
@@ -149,19 +152,16 @@ async fn e2e_happy_path_full_delivery() {
         planner.clone(),
         root.clone(),
     );
-    let workspace = root.clone();
-    rig.agents.push_effect(vec![completed()], move || {
-        fs::write(workspace.join("specs/feasibility/greetings.md"), REPORT).unwrap();
-    });
     intake.submit("add greetings", &user).await.unwrap();
-    intake.drain().await.unwrap();
+    let assessed = intake.drain().await.unwrap();
+    assert!(
+        !matches!(assessed[..], [Assessment::Failed { .. }]),
+        "{assessed:?}"
+    );
     intake
         .choose("I#1", "Two functions (recommended)", &user)
         .await
         .unwrap();
-    let workspace = root.clone();
-    rig.agents
-        .push_effect(vec![completed()], move || write_plan(&workspace));
     let review = PlanReview::new(
         rig.repo.clone(),
         orchestrator.clone(),
@@ -198,34 +198,13 @@ async fn e2e_happy_path_full_delivery() {
         .await
         .unwrap();
     assert!(matches!(step, Some(BuildStep::Built { .. })), "{step:?}");
+}
 
-    // Both coders write their own file; a reviewer's checkout is left alone.
-    for _ in 0..4 {
-        let mut events = vec![completed()];
-        events.extend(approve());
-        rig.agents.push_effect_in(events, |checkout: &Path| {
-            let name = checkout.file_name().unwrap().to_string_lossy().into_owned();
-            for (task, file) in [("p-001-t-001", "a"), ("p-001-t-002", "b")] {
-                if name == format!("{SPRINT}-{task}") {
-                    fs::create_dir_all(checkout.join("src")).unwrap();
-                    let text = format!("pub fn {file}() {{}}\n");
-                    fs::write(checkout.join(format!("src/{file}.rs")), text).unwrap();
-                }
-            }
-        });
-    }
-    rig.repo.put(slot(2, "backend")).await.unwrap();
-    rig.coders = 2;
-    rig.start();
-    let tasks = [format!("{PHASE}/t-001"), format!("{PHASE}/t-002")];
-    for task in &tasks {
-        rig.reaches(task, TaskStatus::MergeReady).await;
-    }
-    assert!(rig.forge.merge_calls().is_empty(), "the loop never merges");
-    rig.stop().await;
-
+/// The dashboard on the rig's open requests, which the forge calls mergeable.
+async fn merge_desk(rig: &Rig) -> (Executor<FakeFoundryDb>, Vec<PullRequestRecord>) {
+    let root = rig.root.clone();
+    let sync = Arc::new(MarkdownSync::new(rig.repo.clone(), &root));
     let pulls: Vec<PullRequestRecord> = rig.repo.list().await.unwrap();
-    assert_eq!(pulls.len(), 2, "{pulls:?}");
     for pull in &pulls {
         rig.forge.set_merge_state(
             pull.pr_number,
@@ -246,35 +225,14 @@ async fn e2e_happy_path_full_delivery() {
         .with_pane_role(Arc::new(|_| None))
         .with_probes(Arc::new(move |_, _| Some(probe.clone())))
         .with_merge_runner(Arc::new(move |_| runner.clone()));
-    for pull in &pulls {
-        let pr_id = pull.id.clone();
-        let checked = executor
-            .execute(Action::CheckMerge {
-                pr_id: pr_id.clone(),
-                force: false,
-            })
-            .await;
-        let [
-            Reply::MergeChecked {
-                readiness: Readiness::Ready { evidence },
-                ..
-            },
-        ] = checked.as_slice()
-        else {
-            panic!("{checked:?}")
-        };
-        let merged = executor
-            .execute(Action::Merge {
-                pr_id,
-                evidence: evidence.clone(),
-            })
-            .await;
-        assert!(matches!(merged.as_slice(), [Reply::Said(_)]), "{merged:?}");
-    }
-    for file in ["src/a.rs", "src/b.rs"] {
-        git(&remote, &["cat-file", "-e", &format!("trunk:{file}")]);
-    }
+    (executor, pulls)
+}
 
+/// Staging, then cleanup, after which nothing of the sprint is left behind.
+async fn verify_and_clean(rig: &Rig) {
+    let (root, code) = (rig.root.clone(), rig.root.join("code"));
+    let sync = Arc::new(MarkdownSync::new(rig.repo.clone(), &root));
+    let orchestrator = Arc::new(Orchestrator::new(rig.repo.clone(), sync.clone()));
     let gate = VerifyGate::new(
         rig.repo.clone(),
         orchestrator.clone(),
@@ -314,6 +272,90 @@ async fn e2e_happy_path_full_delivery() {
 
     assert_eq!(state.status, FactoryStatus::Idle);
     rig.assert_no_leftovers();
+}
+
+/// The mock planner's feasibility run and its planning run.
+fn script_planner(rig: &Rig) {
+    let workspace = rig.root.clone();
+    rig.agents.push_effect(vec![completed()], move || {
+        fs::write(workspace.join("specs/feasibility/greetings.md"), REPORT).unwrap();
+    });
+    let workspace = rig.root.clone();
+    rig.agents
+        .push_effect(vec![completed()], move || write_plan(&workspace));
+}
+
+/// The user's `/merge` of each request.
+async fn merge_each(executor: &Executor<FakeFoundryDb>, pulls: &[PullRequestRecord]) {
+    for pull in pulls {
+        let pr_id = pull.id.clone();
+        let checked = executor
+            .execute(Action::CheckMerge {
+                pr_id: pr_id.clone(),
+                force: false,
+            })
+            .await;
+        let [
+            Reply::MergeChecked {
+                readiness: Readiness::Ready { evidence },
+                ..
+            },
+        ] = checked.as_slice()
+        else {
+            panic!("{checked:?}")
+        };
+        let merged = executor
+            .execute(Action::Merge {
+                pr_id,
+                evidence: evidence.clone(),
+            })
+            .await;
+        assert!(matches!(merged.as_slice(), [Reply::Said(_)]), "{merged:?}");
+    }
+}
+
+fn assert_on_trunk(rig: &Rig) {
+    let remote = rig.root.join("remote.git");
+    for file in ["src/a.rs", "src/b.rs"] {
+        git(&remote, &["cat-file", "-e", &format!("trunk:{file}")]);
+    }
+}
+
+#[tokio::test]
+async fn e2e_happy_path_full_delivery() {
+    let mut rig = forge_rig().await;
+    script_planner(&rig);
+    plan_and_build(&rig, Arc::new(rig.agents.clone())).await;
+
+    // Both coders write their own file; a reviewer's checkout is left alone.
+    for _ in 0..4 {
+        let mut events = vec![completed()];
+        events.extend(approve());
+        rig.agents.push_effect_in(events, |checkout: &Path| {
+            let name = checkout.file_name().unwrap().to_string_lossy().into_owned();
+            for (task, file) in [("p-001-t-001", "a"), ("p-001-t-002", "b")] {
+                if name == format!("{SPRINT}-{task}") {
+                    fs::create_dir_all(checkout.join("src")).unwrap();
+                    let text = format!("pub fn {file}() {{}}\n");
+                    fs::write(checkout.join(format!("src/{file}.rs")), text).unwrap();
+                }
+            }
+        });
+    }
+    rig.repo.put(slot(2, "backend")).await.unwrap();
+    rig.coders = 2;
+    rig.start();
+    for task in [format!("{PHASE}/t-001"), format!("{PHASE}/t-002")] {
+        rig.reaches(&task, TaskStatus::MergeReady).await;
+    }
+    assert!(rig.forge.merge_calls().is_empty(), "the loop never merges");
+    rig.stop().await;
+
+    let (executor, pulls) = merge_desk(&rig).await;
+    assert_eq!(pulls.len(), 2, "{pulls:?}");
+    merge_each(&executor, &pulls).await;
+    assert_on_trunk(&rig);
+    verify_and_clean(&rig).await;
 }
 
 #[test]
@@ -1196,4 +1238,29 @@ async fn a_hotfix_that_cannot_be_recorded_leaves_the_sprint_working() {
             format!("pub fn {file}_done() {{}}")
         );
     }
+}
+
+#[tokio::test]
+async fn a_coder_that_fails_at_first_asks_the_user_and_can_try_again() {
+    let mut rig = Rig::new(ScriptedChecks::default()).await;
+    let failed = RunEnd::failed("deadline", None);
+    rig.agents.push_ending(Vec::new(), failed);
+    rig.coder_writes("pub fn hello() {}\n");
+    rig.agents.push(approve());
+    rig.executing().await;
+    rig.start();
+
+    rig.settles(TaskStatus::BlockedUser).await;
+    let question = rig.repo.list::<QuestionRecord>().await.unwrap().remove(0);
+    assert_eq!(question.severity, Some(QuestionSeverity::Escalated));
+    assert!(question.prompt.contains("deadline"), "{}", question.prompt);
+    assert_eq!(rig.slot(1).await.status, SlotStatus::IdlePub);
+    tandem::foundry::orchestrator::scheduler::TaskScheduler::new(
+        rig.repo.clone(),
+        &tandem::foundry::config::FactoryConfig::default(),
+    )
+    .answer_question(&question.id, &question.options[0], &user())
+    .await
+    .unwrap();
+    rig.settles(TaskStatus::MergeReady).await;
 }
