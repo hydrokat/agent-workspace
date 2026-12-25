@@ -34,7 +34,7 @@ tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "
 futures-util = "0.3"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["signal", "fs"] }
+nix = { version = "0.31", default-features = false, features = ["signal", "fs", "user"] }
 
 [lints.rust]
 unsafe_code = "forbid"

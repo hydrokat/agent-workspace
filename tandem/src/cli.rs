@@ -177,6 +177,18 @@ pub enum Command {
 
     #[command(about = "open the Foundry dashboard for this workspace")]
     Foundry(crate::foundry::orchestrator::act::FoundryArgs),
+
+    #[command(about = "install the Foundry's agent: its script, and the locked packages from npm")]
+    AgentSetup,
+
+    #[command(about = "check what the Foundry needs: tandem, Bun, the agent and Claude Code")]
+    SelfCheck(SelfCheckArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct SelfCheckArgs {
+    #[arg(long, help = "check only what this executable holds")]
+    pub offline: bool,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -497,6 +509,15 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
             }
             None => open_foundry(&workspace, args.reduced_motion)?,
         },
+        Some(Command::AgentSetup) => {
+            crate::commands::agent_setup_cmd()?;
+        }
+        Some(Command::SelfCheck(args)) => {
+            let code = crate::commands::self_check_cmd(&workspace, args.offline);
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;
         }

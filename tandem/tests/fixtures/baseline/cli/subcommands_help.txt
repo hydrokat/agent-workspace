@@ -7,6 +7,15 @@ Options:
   -h, --help  Print help
 
 
+=== SUBCOMMAND: agent-setup ===
+install the Foundry's agent: its script, and the locked packages from npm
+
+Usage: agent-setup
+
+Options:
+  -h, --help  Print help
+
+
 === SUBCOMMAND: answer-query ===
 answer an agent coordination query
 
@@ -347,6 +356,16 @@ Arguments:
 Options:
       --toggle  
   -h, --help    Print help
+
+
+=== SUBCOMMAND: self-check ===
+check what the Foundry needs: tandem, Bun, the agent and Claude Code
+
+Usage: self-check [OPTIONS]
+
+Options:
+      --offline  check only what this executable holds
+  -h, --help     Print help
 
 
 === SUBCOMMAND: show ===

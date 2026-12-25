@@ -54,7 +54,18 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
-if (import.meta.main) {
+/** What `tandem agent-setup` asks for: the locked packages load. */
+export function selfCheck(): string {
+  return JSON.stringify({
+    type: "tandem_self_check",
+    sdk_version: pkg.dependencies["@anthropic-ai/claude-agent-sdk"],
+    bun_version: Bun.version,
+  });
+}
+
+if (import.meta.main && process.argv.includes("--self-check")) {
+  process.stdout.write(`${selfCheck()}\n`);
+} else if (import.meta.main) {
   const deps: Deps = {
     query,
     decisionServer,

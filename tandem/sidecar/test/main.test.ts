@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import pkg from "../package.json" with { type: "json" };
 import { MAX_LINE_BYTES } from "../src/protocol.ts";
 import { request } from "./helpers.ts";
 
@@ -41,5 +42,16 @@ describe("the sidecar process", () => {
   test("no input at all exits 4", async () => {
     const { code } = await sidecar("");
     expect(code).toBe(4);
+  });
+});
+
+describe("the self-check", () => {
+  test("answers with the pinned SDK and needs no run request", async () => {
+    const child = Bun.spawn([process.execPath, MAIN, "--self-check"], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const out = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
+    const line = JSON.parse(out.trim()) as Record<string, unknown>;
+    expect(line.type).toBe("tandem_self_check");
+    expect(line.sdk_version).toBe(pkg.dependencies["@anthropic-ai/claude-agent-sdk"]);
   });
 });

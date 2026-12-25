@@ -86,10 +86,11 @@ impl Sources {
         let bun_dirs: Vec<PathBuf> = home.iter().map(|h| h.join(".bun/bin")).collect();
         let existing = |p: PathBuf| p.is_file().then_some(p);
         Self {
-            installed: home
-                .as_ref()
-                .map(|h| h.join(".agent-workspace/tandem-agent/src/main.ts"))
-                .and_then(existing),
+            installed: released_agent().or_else(|| {
+                home.as_ref()
+                    .map(|h| h.join(".agent-workspace/tandem-agent/src/main.ts"))
+                    .and_then(existing)
+            }),
             env_override: std::env::var_os("TANDEM_AGENT_SIDECAR")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
@@ -99,6 +100,19 @@ impl Sources {
             claude: crate::web_deps::find_executable("claude", &path, &[]),
         }
     }
+}
+
+/// The agent this executable holds, once `tandem agent-setup` has installed it.
+/// A file changed since then is put back before it is used.
+fn released_agent() -> Option<PathBuf> {
+    let payload = crate::agent_setup::embedded()?;
+    let dir = crate::agent_setup::agent_dir(
+        &crate::registry::resolve_state_dir(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let usable = crate::agent_setup::installed(&dir, &payload)
+        && crate::agent_setup::write_files(&dir, &payload).is_ok();
+    usable.then(|| dir.join(crate::agent_setup::SCRIPT))
 }
 
 /// Picks how to start the sidecar: the installed one, then `TANDEM_AGENT_SIDECAR`,
@@ -131,7 +145,12 @@ pub fn locate(sources: &Sources) -> Result<(SidecarCommand, PathBuf), RunnerErro
         with_bun(script)?
     } else {
         return Err(RunnerError::NotInstalled(format!(
-            "the Foundry agent (tandem-agent) is not installed: run {RUN_SETUP}"
+            "the Foundry agent (tandem-agent) is not installed: run {}",
+            if crate::agent_setup::embedded().is_some() {
+                "tandem agent-setup"
+            } else {
+                RUN_SETUP
+            }
         )));
     };
     Ok((command, claude))
@@ -883,6 +902,17 @@ impl<D: FoundryDb> Driver<D> {
                 self.config.sign_in
             );
             self.fail("api_key_source", &why).await;
+        }
+        let version = value.get("claude_code_version").and_then(Value::as_str);
+        let minimum = self
+            .config
+            .factory_dir
+            .parent()
+            .and_then(crate::agent_setup::min_claude);
+        if let (Some(version), Some(minimum)) = (version, minimum)
+            && let Some(hint) = crate::agent_setup::claude_too_old(version, &minimum)
+        {
+            self.fail("claude_outdated", &hint).await;
         }
     }
 

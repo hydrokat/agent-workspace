@@ -2509,6 +2509,51 @@ pub fn web_qr_cmd(workspace: &Path, _config: &Config) -> io::Result<()> {
     wait_for_dismiss_key()
 }
 
+fn agent_tools() -> (Option<PathBuf>, Option<PathBuf>) {
+    let sources = crate::foundry::runner::sidecar::Sources::discover();
+    (sources.bun, sources.claude)
+}
+
+/// `tandem agent-setup`: writes the agent this executable holds and installs the
+/// packages it locks.
+pub fn agent_setup_cmd() -> anyhow::Result<()> {
+    let Some(payload) = crate::agent_setup::embedded() else {
+        println!("This is a development build: the agent runs from the source checkout.");
+        return Ok(());
+    };
+    let (Some(bun), _) = agent_tools() else {
+        anyhow::bail!("bun is needed to run the Foundry agent: run ./run.sh to install it");
+    };
+    let dir = crate::agent_setup::agent_dir(
+        &crate::registry::resolve_state_dir(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    crate::agent_setup::setup(&dir, &payload, &bun, crate::agent_setup::INSTALL_TIMEOUT)?;
+    println!("The Foundry agent is installed.");
+    Ok(())
+}
+
+/// `tandem self-check`: one line per part; 1 when one of them is missing.
+pub fn self_check_cmd(workspace: &Path, offline: bool) -> i32 {
+    let (bun, claude) = agent_tools();
+    let checks = crate::agent_setup::self_check(&crate::agent_setup::Inputs {
+        offline,
+        version: env!("CARGO_PKG_VERSION"),
+        payload: crate::agent_setup::embedded(),
+        dir: crate::agent_setup::agent_dir(
+            &crate::registry::resolve_state_dir(),
+            env!("CARGO_PKG_VERSION"),
+        ),
+        bun,
+        claude,
+        min_claude: crate::agent_setup::min_claude(workspace),
+    });
+    for check in &checks {
+        println!("{}", check.line());
+    }
+    i32::from(checks.iter().any(|check| !check.ok))
+}
+
 #[cfg(test)]
 mod mode_switch_tests {
     use super::*;

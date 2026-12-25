@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "bun src/main.ts",
+    "build": "bun build --target=bun --external @anthropic-ai/claude-agent-sdk src/main.ts --outfile ../dist/agent/tandem-agent.js",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

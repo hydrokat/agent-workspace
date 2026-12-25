@@ -24,6 +24,24 @@ sprites with plain characters.
 > `./run.sh --foundry` (or `tandem --foundry`) opens a tandem session whose main
 > window is this dashboard.
 
+## The agent's parts
+
+A released `tandem` holds the agent's own script. The rest comes from its
+official source: Bun from bun.com, the Claude Agent SDK from npm (at the version
+the lockfile pins) and Claude Code from your own install, which `./run.sh`
+manages.
+
+```bash
+tandem agent-setup   # writes the script and installs the locked packages
+tandem self-check    # tandem, Bun, the agent, the SDK and Claude Code, one line each
+```
+
+`agent-setup` installs once per version, into `~/.local/state/tandem/agent/`
+(or under `XDG_STATE_HOME`), private to you. A script changed since then is put
+back before it runs. Claude Code older than the workspace's `TANDEM_MIN_CLAUDE`
+is refused; run `./run.sh` to update it. A source checkout needs no setup: it
+runs `tandem/sidecar` as it is.
+
 ## Foundry sessions
 
 `./run.sh --foundry` opens the tandem tmux session with the sidebar and status

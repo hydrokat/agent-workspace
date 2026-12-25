@@ -1134,3 +1134,33 @@ fn a_malformed_mock_script_is_refused() {
     let mock = MockAgentRunner::new();
     assert!(mock.push_ndjson(r#"{"type":"completed"}"#).is_err());
 }
+
+#[tokio::test]
+async fn claude_code_below_the_workspace_minimum_is_refused_with_the_fix() {
+    for (minimum, status) in [
+        ("2.1.401", RunStatus::Failed),
+        ("2.1.400", RunStatus::Success),
+    ] {
+        let rig = rig(&[
+            Step::Emit(init("ANTHROPIC_API_KEY")),
+            Step::Emit(result(completion())),
+            Step::Emit(exit_line(0)),
+        ]);
+        let settings = rig.dir.0.join(".agent-workspace/tandem");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::write(
+            settings.join("min-versions.env"),
+            format!("TANDEM_MIN_NODE=20\nTANDEM_MIN_CLAUDE={minimum}\n"),
+        )
+        .unwrap();
+
+        let (_, end, _) = run(&rig, request(&rig)).await;
+
+        assert_eq!(end.status, status, "{minimum}: {end:?}");
+        if status == RunStatus::Failed {
+            assert_eq!(end.failure.as_deref(), Some("claude_outdated"));
+            let log = read(&rig.dir.0.join(".factory/logs"), "run-1.ndjson");
+            assert!(log.contains("run ./run.sh"), "{log}");
+        }
+    }
+}

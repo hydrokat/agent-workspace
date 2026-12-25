@@ -41,6 +41,8 @@ Commands:
   factory           Factory Mode commands (deprecated): ideas, events, status, rebuild
   prs               list pull requests for the workspace repositories
   foundry           open the Foundry dashboard for this workspace
+  agent-setup       install the Foundry's agent: its script, and the locked packages from npm
+  self-check        check what the Foundry needs: tandem, Bun, the agent and Claude Code
 
 Options:
       --resume   resume the saved session without asking
