@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--no-server",
+  "--mode=auto",
+  "--model",
+  "gemini-helium-low"
+ ],
+ "exit": 1,
+ "seconds": 0.7,
+ "prompt": "hi"
+}

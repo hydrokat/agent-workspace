@@ -1,0 +1,17 @@
+{
+ "argv": [
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--no-server",
+  "--mode=auto",
+  "--model",
+  "gemini-helium-low",
+  "--json-schema",
+  "{\"type\":\"object\",\"properties\":{\"colour\":{\"type\":\"string\"},\"decision\":{\"type\":\"string\"}},\"required\":[\"colour\"]}"
+ ],
+ "exit": 0,
+ "seconds": 15.6,
+ "prompt": "Read README.md and report the project colour. Do nothing else."
+}
