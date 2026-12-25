@@ -30,6 +30,7 @@ pub use surreal::SurrealKvDb;
 
 pub(crate) const CHANGE_BUFFER: usize = 1024;
 pub const MAX_RECORD_ID_BYTES: usize = 256;
+pub const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Table {
@@ -49,10 +50,13 @@ pub enum Table {
     ReviewCycle,
     DeployRun,
     Idea,
+    Document,
+    DocumentRevision,
+    WorkspaceMeta,
 }
 
 impl Table {
-    pub const ALL: [Table; 16] = [
+    pub const ALL: [Table; 19] = [
         Table::FactoryState,
         Table::Spec,
         Table::Sprint,
@@ -69,6 +73,9 @@ impl Table {
         Table::ReviewCycle,
         Table::DeployRun,
         Table::Idea,
+        Table::Document,
+        Table::DocumentRevision,
+        Table::WorkspaceMeta,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -89,6 +96,9 @@ impl Table {
             Table::ReviewCycle => "review_cycle",
             Table::DeployRun => "deploy_run",
             Table::Idea => "idea",
+            Table::Document => "document",
+            Table::DocumentRevision => "document_revision",
+            Table::WorkspaceMeta => "workspace_meta",
         }
     }
 }

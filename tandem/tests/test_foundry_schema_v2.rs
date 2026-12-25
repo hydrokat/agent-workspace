@@ -106,11 +106,16 @@ async fn a_v1_33_store_migrates_with_every_record_kept() {
         assert_eq!(old, new, "{name}:{id} changed beyond its status and role");
     }
     let added: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();
-    assert_eq!(added.len(), 2, "{added:?}");
+    assert_eq!(added.len(), 3, "{added:?}");
     assert!(
         added
             .iter()
             .any(|(t, id)| t == "schema_version" && id == "main")
+    );
+    assert!(
+        added
+            .iter()
+            .any(|(t, id)| t == "workspace_meta" && id == "main")
     );
     assert!(added.iter().any(|(t, _)| t == "audit_log"));
 
@@ -161,7 +166,7 @@ async fn a_v1_33_store_migrates_with_every_record_kept() {
         .find(|a| a.action == "schema.migrate")
         .expect("the migration is audited");
     assert_eq!(audit.details["from"], json!(1));
-    assert_eq!(audit.details["to"], json!(2));
+    assert_eq!(audit.details["to"], json!(SCHEMA_VERSION));
     assert_eq!(audit.actor.kind, ActorKind::System);
 }
 
@@ -185,10 +190,14 @@ async fn an_empty_store_is_stamped_without_an_audit_row() {
         SchemaUpgrade::Fresh
     );
     let all = dump(&db).await;
-    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all.len(), 2, "{all:?}");
     assert_eq!(
         all[&("schema_version".to_string(), "main".to_string())]["version"],
-        json!(2)
+        json!(SCHEMA_VERSION)
+    );
+    assert_eq!(
+        all[&("workspace_meta".to_string(), "main".to_string())]["authority"],
+        json!("files")
     );
 }
 
@@ -246,7 +255,7 @@ async fn the_real_store_opens_at_version_2_and_refuses_unknown_statuses() {
     let dir = temp_factory("assert");
     let db = SurrealKvDb::open(&dir).await.unwrap();
     let repo = Repo::new(Arc::new(db));
-    assert_eq!(repo.schema_version().await.unwrap(), 2);
+    assert_eq!(repo.schema_version().await.unwrap(), SCHEMA_VERSION);
 
     let db = repo.db();
     assert!(

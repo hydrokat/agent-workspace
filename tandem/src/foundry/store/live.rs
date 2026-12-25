@@ -104,7 +104,12 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         Table::ReviewCycle => record(id, doc).map(FoundryEvent::ReviewCycleUpdated),
         Table::DeployRun => record(id, doc).map(FoundryEvent::DeployRunUpdated),
         Table::Idea => record(id, doc).map(FoundryEvent::IdeaUpdated),
-        Table::KbQueryCache | Table::AuditLog | Table::SchemaVersion => return None,
+        Table::KbQueryCache
+        | Table::AuditLog
+        | Table::SchemaVersion
+        | Table::Document
+        | Table::DocumentRevision
+        | Table::WorkspaceMeta => return None,
     };
     Some(event.unwrap_or(FoundryEvent::ResyncRequired))
 }

@@ -194,4 +194,33 @@ DEFINE FIELD OVERWRITE chosen_option ON idea TYPE option<int>;
 DEFINE FIELD OVERWRITE spec ON idea TYPE option<string>;
 DEFINE FIELD OVERWRITE actor ON idea TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE created_at ON idea TYPE number;
+
+DEFINE TABLE OVERWRITE document SCHEMAFULL;
+DEFINE FIELD OVERWRITE kind ON document TYPE string ASSERT $value INSIDE ['spec_impl', 'spec_task', 'spec_index', 'sprint', 'sprint_doc', 'kb_note', 'kb_index', 'other'];
+DEFINE FIELD OVERWRITE body ON document TYPE string ASSERT string::len($value) <= 2097152;
+DEFINE FIELD OVERWRITE media_type ON document TYPE string ASSERT $value INSIDE ['text/markdown', 'text/html', 'text/plain', 'application/json'];
+DEFINE FIELD OVERWRITE content_hash ON document TYPE string ASSERT string::len($value) == 64;
+DEFINE FIELD OVERWRITE revision ON document TYPE int ASSERT $value >= 1;
+DEFINE FIELD OVERWRITE deleted ON document TYPE option<bool>;
+DEFINE FIELD OVERWRITE meta ON document TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE updated_by ON document TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE updated_at ON document TYPE number;
+DEFINE INDEX IF NOT EXISTS document_kind ON document FIELDS kind;
+
+DEFINE TABLE OVERWRITE document_revision SCHEMAFULL;
+DEFINE FIELD OVERWRITE document ON document_revision TYPE string;
+DEFINE FIELD OVERWRITE revision ON document_revision TYPE int ASSERT $value >= 1;
+DEFINE FIELD OVERWRITE body ON document_revision TYPE string ASSERT string::len($value) <= 2097152;
+DEFINE FIELD OVERWRITE content_hash ON document_revision TYPE string ASSERT string::len($value) == 64;
+DEFINE FIELD OVERWRITE deleted ON document_revision TYPE option<bool>;
+DEFINE FIELD OVERWRITE actor ON document_revision TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE at ON document_revision TYPE number;
+DEFINE INDEX IF NOT EXISTS document_revision_document ON document_revision FIELDS document;
+DEFINE INDEX IF NOT EXISTS document_revision_doc_rev ON document_revision FIELDS document, revision UNIQUE;
+
+DEFINE TABLE OVERWRITE workspace_meta SCHEMAFULL;
+DEFINE FIELD OVERWRITE authority ON workspace_meta TYPE string ASSERT $value INSIDE ['files', 'store'];
+DEFINE FIELD OVERWRITE workspace_id ON workspace_meta TYPE string;
+DEFINE FIELD OVERWRITE migrated_at ON workspace_meta TYPE option<number>;
+DEFINE FIELD OVERWRITE migration ON workspace_meta TYPE option<object> FLEXIBLE;
 "#;

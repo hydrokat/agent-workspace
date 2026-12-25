@@ -347,7 +347,7 @@ pub async fn import_once<D: FoundryDb>(
 
 /// The store layout this tandem writes. `schema_version:main` holds the layout a
 /// store has; a store without it is version 1 (`v1.33.0` and earlier).
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const SCHEMA_VERSION_ID: &str = "main";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,6 +424,19 @@ pub async fn upgrade_schema<D: FoundryDb>(
         id: SCHEMA_VERSION_ID.to_string(),
         doc: json!({"version": version, "migrated_at": now}),
     };
+    let default_meta = || -> Result<Write, FoundryDbError> {
+        Ok(Write::Upsert {
+            table: Table::WorkspaceMeta,
+            id: WORKSPACE_META_ID.to_string(),
+            doc: serde_json::to_value(WorkspaceMetaRecord {
+                id: String::new(),
+                authority: WorkspaceAuthority::Files,
+                workspace_id: uuid::Uuid::new_v4().to_string(),
+                migrated_at: None,
+                migration: None,
+            })?,
+        })
+    };
     let version = match db.get(Table::SchemaVersion, SCHEMA_VERSION_ID).await? {
         Some(doc) => doc
             .get("version")
@@ -431,59 +444,88 @@ pub async fn upgrade_schema<D: FoundryDb>(
             .map_or(1, |v| u32::try_from(v).unwrap_or(u32::MAX)),
         None => 1,
     };
-    if version >= SCHEMA_VERSION {
+    if version > SCHEMA_VERSION {
+        return Err(FoundryDbError::InvalidInput(format!(
+            "database schema version {version} is newer than this tandem supports \
+             (requires schema version {SCHEMA_VERSION} or older); upgrade tandem"
+        )));
+    }
+    if version == SCHEMA_VERSION {
         return Ok(SchemaUpgrade::Current);
     }
 
     let mut empty = true;
     for table in Table::ALL {
-        if table != Table::SchemaVersion && !db.list(table).await?.is_empty() {
+        if !matches!(table, Table::SchemaVersion | Table::WorkspaceMeta)
+            && !db.list(table).await?.is_empty()
+        {
             empty = false;
             break;
         }
     }
     if empty {
-        db.apply(vec![stamp(SCHEMA_VERSION)]).await?;
+        let mut writes = Vec::new();
+        if db
+            .get(Table::WorkspaceMeta, WORKSPACE_META_ID)
+            .await?
+            .is_none()
+        {
+            writes.push(default_meta()?);
+        }
+        writes.push(stamp(SCHEMA_VERSION));
+        db.apply(writes).await?;
         return Ok(SchemaUpgrade::Fresh);
     }
 
-    let pulls = pull_request_states(&db.list(Table::PullRequest).await?);
     let mut writes = Vec::new();
-    let tasks = db.list(Table::Task).await?;
-    for (id, mut doc) in tasks.iter().cloned() {
-        let old = doc
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let new = v2_task_status(&old, pulls.get(&id).copied()).ok_or_else(|| {
-            FoundryDbError::InvalidInput(format!(
-                "task {id} has the unknown status {old:?}; the store was left at version {version}"
-            ))
-        })?;
-        if new != old {
-            doc["status"] = json!(new);
-            writes.push(Write::Upsert {
-                table: Table::Task,
-                id,
-                doc,
-            });
+    let (migrated_tasks, migrated_slots) = if version < 2 {
+        let pulls = pull_request_states(&db.list(Table::PullRequest).await?);
+        let tasks = db.list(Table::Task).await?;
+        for (id, mut doc) in tasks.iter().cloned() {
+            let old = doc
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let new = v2_task_status(&old, pulls.get(&id).copied()).ok_or_else(|| {
+                FoundryDbError::InvalidInput(format!(
+                    "task {id} has the unknown status {old:?}; the store was left at version {version}"
+                ))
+            })?;
+            if new != old {
+                doc["status"] = json!(new);
+                writes.push(Write::Upsert {
+                    table: Table::Task,
+                    id,
+                    doc,
+                });
+            }
         }
-    }
-    let slots = db.list(Table::AgentSlot).await?;
-    for (id, mut doc) in slots.iter().cloned() {
-        if doc.get("role").is_some_and(|r| !r.is_null()) {
-            continue;
+        let slots = db.list(Table::AgentSlot).await?;
+        for (id, mut doc) in slots.iter().cloned() {
+            if doc.get("role").is_some_and(|r| !r.is_null()) {
+                continue;
+            }
+            let tech_role = doc.get("tech_role").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(role) = SlotRole::for_tech_role(tech_role) {
+                doc["role"] = serde_json::to_value(role)?;
+                writes.push(Write::Upsert {
+                    table: Table::AgentSlot,
+                    id,
+                    doc,
+                });
+            }
         }
-        let tech_role = doc.get("tech_role").and_then(|v| v.as_str()).unwrap_or("");
-        if let Some(role) = SlotRole::for_tech_role(tech_role) {
-            doc["role"] = serde_json::to_value(role)?;
-            writes.push(Write::Upsert {
-                table: Table::AgentSlot,
-                id,
-                doc,
-            });
-        }
+        (tasks.len(), slots.len())
+    } else {
+        (0, 0)
+    };
+    if db
+        .get(Table::WorkspaceMeta, WORKSPACE_META_ID)
+        .await?
+        .is_none()
+    {
+        writes.push(default_meta()?);
     }
     writes.push(Write::Upsert {
         table: Table::AuditLog,
@@ -497,14 +539,14 @@ pub async fn upgrade_schema<D: FoundryDb>(
             },
             action: "schema.migrate".to_string(),
             subject: "schema_version:main".to_string(),
-            details: json!({"from": version, "to": SCHEMA_VERSION, "tasks": tasks.len(), "slots": slots.len()}),
+            details: json!({"from": version, "to": SCHEMA_VERSION, "tasks": migrated_tasks, "slots": migrated_slots}),
         })?,
     });
     writes.push(stamp(SCHEMA_VERSION));
     db.apply(writes).await?;
     Ok(SchemaUpgrade::Migrated {
         from: version,
-        tasks: tasks.len(),
-        slots: slots.len(),
+        tasks: migrated_tasks,
+        slots: migrated_slots,
     })
 }

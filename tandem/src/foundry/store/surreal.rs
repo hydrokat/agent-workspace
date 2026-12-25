@@ -66,6 +66,9 @@ const fn live_query(table: Table) -> &'static str {
         Table::ReviewCycle => "LIVE SELECT * FROM review_cycle",
         Table::DeployRun => "LIVE SELECT * FROM deploy_run",
         Table::Idea => "LIVE SELECT * FROM idea",
+        Table::Document => "LIVE SELECT * FROM document",
+        Table::DocumentRevision => "LIVE SELECT * FROM document_revision",
+        Table::WorkspaceMeta => "LIVE SELECT * FROM workspace_meta",
     }
 }
 

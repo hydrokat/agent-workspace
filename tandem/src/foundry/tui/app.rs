@@ -127,7 +127,10 @@ impl Snapshot {
             | Table::SchemaVersion
             | Table::TokenLedger
             | Table::ReviewCycle
-            | Table::DeployRun => {}
+            | Table::DeployRun
+            | Table::Document
+            | Table::DocumentRevision
+            | Table::WorkspaceMeta => {}
             Table::Idea => {
                 self.ideas.remove(id);
             }
