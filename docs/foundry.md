@@ -2,7 +2,7 @@
 
 The Foundry is a software factory that takes an idea to production: it checks an
 idea, plans it, builds it in pull requests, reviews and fixes them, waits for CI,
-lets you merge each one, then checks staging and cleans up. It is experimental
+merges each one with your permission, then checks staging and cleans up. It is experimental
 until its [live canary](#live-canary) has passed. It replaces Factory Mode, which
 is deprecated and keeps working until [it can be removed](#removing-factory-mode).
 
@@ -27,7 +27,8 @@ sprites with plain characters.
 
 ## What it never does
 
-- It never merges on its own. Only `/merge` or a `Merge` button, from you, does.
+- It never merges without your permission: `/merge` or a `Merge` button for one
+  request, or [auto-merge](#auto-merge), which is off until you turn it on.
 - It never force-pushes, and it pushes only its own `foundry/…` branches to
   `origin`.
 - Only you pick a direction, approve a plan, merge or start a hotfix. A terminal
@@ -77,20 +78,52 @@ tandem agent-setup --antigravity   # try again after a failed install
 
 `tandem self-check` lists the SDK and `agy` when a role uses a Gemini model.
 
-How a Gemini role runs depends on what you have:
+How a Gemini role runs depends on what you have. `/settings` shows it on the
+Antigravity line:
 
 | You have | It runs on | Paid by |
 |---|---|---|
-| `GEMINI_API_KEY` | the Antigravity SDK | the key |
+| a Gemini API key | the Antigravity SDK | the key |
 | no key, or one that is rejected before the agent did anything | your own `agy`, after `agy login` | your Google plan's quota |
+| neither | nothing: the task waits for you, with the reason | |
+
+A run on the SDK that stops for any other reason, such as a used-up quota or a failed
+install, never moves to `agy`. The task asks you instead. The audit log records the
+route of every run and why it was chosen.
+
+**The key.** On macOS, save it under `Gemini API key` in `/settings`: it goes to your
+keychain, never to a file, and the screen shows only whether it is set. `Delete`
+removes it. Elsewhere, set
+`GEMINI_API_KEY` before you start the Foundry. A saved key comes first.
+
+**What `agy` may do** is `agy_permissions` in `/settings`:
+
+| Mode | What it means |
+|---|---|
+| `sandboxed` (default) | edits only its own worktree, and runs commands in a sandbox |
+| `auto` | `agy` decides for itself. In tests it created and overwrote files outside its worktree |
+| `skip` | asks nothing and has no sandbox: it can write any file you can, change `.git` and `.factory`, and push. Leave auto-merge off with it |
+
+`auto` and `skip` count as `sandboxed` until you type `CONFIRM`. The Foundry never
+picks them itself.
 
 - **The planner needs a key.** `agy` cannot keep it to `specs/` and `sprints/`, so
   without a key, give the planner a Claude model.
-- **`agy` works in a sandbox** and can edit only its own worktree. A run that changes
-  git hooks, git settings or `.factory/config.toml` fails, so leave that file alone
-  while one is running.
+- **Leave `.factory/config.toml` alone while `agy` runs.** A run during which it, a git
+  hook or the git settings change fails.
 - **`.agents/hooks.json`** in a repository stops `agy` runs there, because `agy` runs
   its commands without asking.
+- **Google's terms.** The SDK needs an API key; your Google plan cannot pay for it
+  directly. Google permits other tools to run `agy` with your own login, for one person
+  and one account. Use a paid key for private code: Google may use what you send on an
+  unpaid one to improve its products.
+- **Quota.** Several workers on one Google plan use up its five-hour and weekly quota
+  faster. Lower `max_workers`, or use a key.
+- **Cost.** Gemini runs count towards `token_budget`, but show a cost of 0.
+
+To remove it all, give every role a Claude model, clear the key in `/settings`, then
+delete `~/.local/state/tandem/antigravity/`. `agy` is a separate program, so remove it
+yourself if you no longer want it.
 
 ## Foundry sessions
 
@@ -196,6 +229,7 @@ come to you; the others may first be answered from the knowledgebase. It asks,
 among other times:
 
 - when review rounds pass `review_cycle_cap`, or CI fixes pass `ci_fix_cap`;
+- when an agent's run fails, with the reason;
 - when a CI runner, not your code, is the problem;
 - when a staging check fails on something no task can fix, such as a hotfix;
 - when a plan has been revised five times, or the planner cannot decide;
@@ -265,8 +299,8 @@ workspace, or from the workspace itself.
 ### From a finished task to a pull request
 
 When a coder finishes, the Foundry takes the task to a pull request that is
-ready for you to merge, and stops there. Nothing is merged until you run
-`/merge`.
+ready to merge, and stops there. It is merged when you run `/merge`, or by
+[auto-merge](#auto-merge) if you turned it on.
 
 1. The host runs your confirmed checks in the task's worktree. If they fail,
    the coder gets their output and fixes it, and nothing is pushed.
@@ -283,7 +317,8 @@ ready for you to merge, and stops there. Nothing is merged until you run
 5. When CI is green on the reviewed commit, the task is ready to merge and a
    card in the chat says so.
 
-The task stops and asks you, with the last failure quoted, when the review
+The task stops and asks you, with the last failure quoted, when an agent's run
+fails, when the review
 still asks for changes after `review_cycle_cap` fixes, when checks or CI still
 fail after `ci_fix_cap` fixes, or when anything else stops the loop. Its slots
 are freed while it waits.
@@ -379,7 +414,7 @@ most three can be stacked.
 2. The sprint is paused, and the hotfix becomes a sprint of one task, `t-001`,
    coded in `.factory/worktrees/wt-hotfix-<id>` on `foundry/hotfix-<id>`.
 3. The hotfix goes through the same checks, review and CI as any task, waits for
-   your `/merge`, then staging and cleanup. A failed staging check asks you at
+   your `/merge` (or auto-merge), then staging and cleanup. A failed staging check asks you at
    once, since a hotfix has no plan to add a fix task to.
 4. After the cleanup the interrupted sprint resumes. A paused task that was not
    pushed yet is rebased onto your local base branch, and a conflict goes to its
@@ -415,8 +450,7 @@ one it is.
 
 ### Merging with `/merge`
 
-Nothing is merged automatically. A request is merged only when you type
-`/merge #42` (or `!42` for GitLab). Only requests the Foundry opened are
+Type `/merge #42` (or `!42` for GitLab) to merge a request. Only requests the Foundry opened are
 accepted. The request is checked against the forge then and there, never from
 what the dashboard last saw:
 
@@ -429,7 +463,7 @@ what the dashboard last saw:
 - **Not ready**: the dialog lists every reason and asks how you want to proceed.
   It offers only the steps that fit the reasons:
   1. *Wait for CI, then ask me again*: a card says when CI finishes ("ready to
-     merge" or "CI failed"). Nothing is merged by itself. The wait survives a
+     merge" or "CI failed"). Waiting does not merge it. The wait survives a
      restart and ends after 6 hours.
   2. *Fix it*: the failed CI log or the review's findings go to the task's coder,
      and the task comes back through checks, review and CI. Past the CI-fix cap,
@@ -444,9 +478,32 @@ what the dashboard last saw:
   fix a conflict. The dialog shows the request's link.
 
 `/force-merge` runs the same check and goes straight to the risks when the
-request is not ready. Every merge is yours alone, from the dashboard's own
-keyboard, and it is recorded in the audit log, with the commit, the verdict and
-any gates you skipped.
+request is not ready. No agent can do either: they work only from the dashboard's
+own keyboard. Every merge is recorded in the audit log, with the commit, the
+verdict and any gates you skipped.
+
+### Auto-merge
+
+Auto-merge lets the Foundry merge its own requests without asking you each time. It
+is off by default. Turn it on under `Auto-merge` in `/settings` and type `CONFIRM`;
+writing `auto_merge = true` in `.factory/config.toml` alone does nothing. It also
+covers requests that are ready at that moment.
+
+It merges a request only when `/merge` would call it **Ready**: the review passed for
+the current commit and every CI check on it is green. A check that CI skipped counts
+as passed. It merges one request each time it asks the forge, tied to the commit that
+was checked, and the chat says `Merged automatically: …`.
+
+Everything else still waits for you, with a card that says why and the `/merge`
+command to use:
+
+- a failed check, a conflict, a draft or a missing approval;
+- a request with no CI checks at all;
+- a task with an open question;
+- a merge the forge did not confirm. It is tried once for each commit.
+
+It never skips a gate, and it stops while the sprint is paused. Turning it off takes
+effect at once.
 
 ### Merge-ability and activity
 
@@ -571,6 +628,8 @@ refused.
 
 ## Agent runs
 
+This section is about Claude roles; for the others see [Gemini roles](#gemini-roles).
+
 Each worker runs as one agent run in `tandem-agent`, a small Bun program in
 `tandem/sidecar/` built on the official Claude Agent SDK. tandem looks for it in
 this order: the one `tandem agent-setup` installed (see
@@ -661,8 +720,8 @@ Foundry starts, readable only by you. An older workspace keeps its values: the
 stored worker limit and a `.factory/budget.toml` `token_limit` are copied in once.
 After that the file is what counts.
 
-`/settings` edits the sign-in, the models, `max_workers`, `token_budget` and the
-two caps from the dashboard. Arrows move and change, digits and Enter set a
+`/settings` edits the sign-in, the models, the Gemini API key, what `agy` may do,
+auto-merge, `max_workers`, `token_budget` and the two caps from the dashboard. Arrows move and change, digits and Enter set a
 number, Esc closes. Every change is checked, audited and refused from an agent's
 terminal. Sign-in and models apply to the next agent run; limits apply when the
 Foundry is next opened.
@@ -678,13 +737,15 @@ Foundry is next opened.
 | `ci_poll_secs` | 30 | 15 to 600: how often the dashboard asks the forge about open pull requests |
 | `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
 | `agy_permissions` | `"sandboxed"` | what `agy` may do without asking. `"auto"` can overwrite files outside the worktree and `"skip"` blocks almost nothing; both count as `"sandboxed"` until you confirm them |
+| `auto_merge` | `false` | `true` merges requests that passed everything, once you confirm it; see [Auto-merge](#auto-merge) |
 | `base_branch` | the repository's default | a plain branch name |
 | `checks_file` | every check the forge reports | a file in the repository listing required checks |
 | `[staging]` | none | `deploy_workflow` (a `.yml` file name), `health_url` (https, or http on localhost) or `probe_argv` (an argument list, never a shell line), `timeout_secs` (1 to 300, default 120) |
 
 An unknown key, a value out of range, a symlink or a file over 64 KiB stops the
 dashboard with an error naming the key. The file never holds a token or password,
-and `/settings` refuses a value that looks like a key.
+and `/settings` refuses a value that looks like a key, except in the Gemini API key's
+own field, which saves to your keychain.
 
 Claude's terms do not allow claude.ai login for agents built on the Agent SDK, so
 no agent starts with `sign_in = "subscription"` until you type `CONFIRM` in
@@ -741,11 +802,11 @@ escape codes are removed before anything is drawn. `Esc` closes, the arrows and
 
 `cargo test --test e2e_factory` drives the whole flow with scripted agents, a
 fake forge and a local remote, so it needs no network and no tokens. CI runs it
-as "Foundry offline E2E". It covers:
+with the network turned off, as "Foundry offline E2E". It covers:
 
 | Test | What it shows |
 |---|---|
-| `e2e_happy_path_stops_at_merge_ready_without_merging` | nothing merges by itself |
+| `e2e_happy_path_stops_at_merge_ready_without_merging` | nothing merges by itself while auto-merge is off |
 | `e2e_happy_path_full_delivery` | idea to merged, verified and cleaned up |
 | `e2e_review_remediation_loop` | review findings are fixed and reviewed again |
 | `e2e_ci_failure_auto_fix` | a CI failure is fixed |
@@ -753,6 +814,8 @@ as "Foundry offline E2E". It covers:
 | `e2e_crash_recovery_and_cleanup` | a killed dashboard resumes and leaves nothing behind |
 | `e2e_non_blocking_user_decision` | an open question does not stop other tasks |
 | `e2e_hotfix_preemption_and_resume` | a hotfix interrupts, merges and the sprint resumes |
+| `a_coder_that_fails_at_first_asks_the_user_and_can_try_again` | a failed run becomes a question |
+| `antigravity::…` | Gemini roles on both routes, the fallback, and auto-merge |
 
 ## Live canary
 

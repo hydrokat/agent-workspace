@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [1.37.0] — 2026-12-25
+
+Foundry roles can run on Gemini, and the Foundry can merge what passed everything, if you allow it. **Version impact: Minor.**
+
+### Added
+
+- **Gemini roles in the Foundry (Version impact: Minor)**: give any role a Gemini model in `/settings`. With a Gemini API key it runs on Google's Antigravity SDK; without one, or when the key is rejected, coders and reviewers run on your own `agy` login. The planner needs a key. What is missing (uv, Python, the SDK, `agy`) is installed from its official source when the Foundry starts, about 300 MB, on macOS and Linux only. `tandem agent-setup --antigravity` tries a failed install again. See [docs/foundry.md](docs/foundry.md#gemini-roles).
+- **Gemini API key in `/settings` (Version impact: Minor)**: saved in the macOS keychain, never in a file, and shown only as set or not set. `GEMINI_API_KEY` still works, and is the way on Linux.
+- **What `agy` may do, `agy_permissions` (Version impact: Minor)**: `sandboxed` by default. `auto` and `skip` can change files outside the worktree, so each needs your typed confirmation.
+- **Auto-merge, `auto_merge` (Version impact: Minor)**: off by default. Once you turn it on in `/settings` and confirm it, the Foundry merges its own requests when the review has passed and every CI check is green on the reviewed commit. Anything else still waits for you, with the reason. See [docs/foundry.md](docs/foundry.md#auto-merge).
+
+### Fixed
+
+- **A coder whose first run fails (Version impact: Patch)**: its task stayed in `CODING` with no agent until the Foundry was restarted. It now asks you, with the reason, and can try again.
+
 ## [1.36.0] — 2026-12-25
 
 Every packaged agent and default moves to a current model. **Version impact: Minor.**

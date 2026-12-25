@@ -352,8 +352,8 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 
 The Foundry takes an idea to production and is experimental until its live
 canary has passed: it checks the idea, plans it, builds it
-in pull requests, reviews and fixes them, waits for CI, lets you merge each one,
-then checks staging and cleans up. It replaces Factory Mode.
+in pull requests, reviews and fixes them, waits for CI, merges each one
+with your permission, then checks staging and cleans up. It replaces Factory Mode.
 
 1. `./run.sh --foundry` opens it (`./run.sh foundry` opens the dashboard alone).
 2. Type your idea. The planner assesses it on a feasibility card: press the number
@@ -361,13 +361,14 @@ then checks staging and cleans up. It replaces Factory Mode.
 3. Read the plan's card. `/build` approves it, `/revise <note>` sends it back,
    `/reject` drops it.
 4. Workers code, review and fix each task until its pull request is ready.
-5. Merge each one with the `[ Merge ]` button or `/merge <#pr>`. Nothing is merged
-   without you. `/prs` lists the requests and why each can or cannot merge.
+5. Merge each one with the `[ Merge ]` button or `/merge <#pr>`, or turn on
+   auto-merge in `/settings` for requests that passed everything. `/prs` lists the requests and why each can or cannot merge.
 6. `/activity` shows what agents, CI and the host are doing. `/hotfix <what>`
    interrupts the sprint for an urgent fix.
 
 It needs `ANTHROPIC_API_KEY` (or Bedrock or Vertex; see the sign-in setting), and
-`gh` or `glab` signed in. See [docs/foundry.md](docs/foundry.md).
+`gh` or `glab` signed in. Any role can also run on Gemini, with your Gemini API key or
+your own `agy` login. See [docs/foundry.md](docs/foundry.md#gemini-roles).
 
 ### Factory Mode (deprecated)
 
