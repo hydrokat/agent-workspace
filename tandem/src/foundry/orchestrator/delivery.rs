@@ -33,7 +33,9 @@ use super::kb_resolver::{KbResolver, Settled};
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::answers_for;
 use super::state_machine::OrchestratorError;
-use super::supervisor::{DeliveryFuture, TaskDelivery, claim_slot, release_slot, slot_role};
+use super::supervisor::{
+    DeliveryFuture, TaskDelivery, ask_the_user, claim_slot, release_slot, slot_role,
+};
 use super::vcs_poller::pull_request_id;
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
 use crate::factory::broker::checks::{CheckOutcome, run_command_lists};
@@ -61,7 +63,6 @@ const MAX_ARG_CHARS: usize = 1024;
 const DEFAULT_CHECK_TIMEOUT_SECS: u64 = 900;
 const MAX_CHECK_TIMEOUT_SECS: u64 = 3600;
 /// How much of a failure an escalation question quotes.
-const MAX_DETAIL_CHARS: usize = 4000;
 const PENDING: &str = "PENDING";
 
 fn storage(error: FoundryDbError) -> OrchestratorError {
@@ -950,39 +951,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         reason: &str,
         detail: &str,
     ) -> Result<Delivered, OrchestratorError> {
-        let id = format!("question-{}", uuid::Uuid::new_v4().simple());
-        let detail = tail(detail, MAX_DETAIL_CHARS);
-        let mut prompt = format!("{} {}: {reason}.", job.task.code, job.task.title);
-        if !detail.trim().is_empty() {
-            prompt.push('\n');
-            prompt.push_str(detail.trim());
-        }
-        self.repo
-            .put(QuestionRecord {
-                id: id.clone(),
-                sprint: job.task.sprint.clone(),
-                task: Some(job.task.id.clone()),
-                kind: QuestionKind::Decision,
-                prompt,
-                options: vec!["Let the Foundry try again".into(), "Leave it to me".into()],
-                answer: None,
-                kb_checked_paths: Vec::new(),
-                kb_vagueness_reason: None,
-                status: QuestionStatus::Pending,
-                actor: system(),
-                severity: Some(QuestionSeverity::Escalated),
-            })
-            .await
-            .map_err(storage)?;
-        self.set_status(&job.task.id, TaskStatus::BlockedUser)
-            .await?;
-        let held: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
-        for slot in held
-            .iter()
-            .filter(|s| s.current_task.as_deref() == Some(job.task.id.as_str()))
-        {
-            release_slot(&self.repo, slot.slot_index, &job.task.id).await?;
-        }
+        let id = ask_the_user(&self.repo, &job.task, system(), reason, detail).await?;
         self.note(
             "delivery.escalated",
             job,
@@ -1172,9 +1141,4 @@ fn findings_text(findings: &[&Finding]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn tail(text: &str, max: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    chars[chars.len().saturating_sub(max)..].iter().collect()
 }

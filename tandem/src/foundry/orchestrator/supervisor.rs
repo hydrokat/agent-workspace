@@ -32,6 +32,7 @@ use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 /// How long shutdown waits for stopped runs to end.
 const STOP_WAIT: Duration = Duration::from_secs(30);
+const MAX_DETAIL_CHARS: usize = 4000;
 
 fn storage(error: FoundryDbError) -> OrchestratorError {
     OrchestratorError::Storage(error.to_string())
@@ -140,6 +141,75 @@ pub async fn release_slot<D: FoundryDb>(
     .await
     .map_err(storage)?;
     Ok(())
+}
+
+/// The last `max` characters of `text`.
+pub(super) fn tail(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars[chars.len().saturating_sub(max)..].iter().collect()
+}
+
+/// Blocks the task on an `ESCALATED` question, and frees every slot it held. Returns
+/// the question's id.
+pub(super) async fn ask_the_user<D: FoundryDb>(
+    repo: &Repo<D>,
+    task: &TaskRecord,
+    actor: Actor,
+    reason: &str,
+    detail: &str,
+) -> Result<String, OrchestratorError> {
+    let id = format!("question-{}", uuid::Uuid::new_v4().simple());
+    let detail = tail(detail, MAX_DETAIL_CHARS);
+    let mut prompt = format!("{} {}: {reason}.", task.code, task.title);
+    if !detail.trim().is_empty() {
+        prompt.push('\n');
+        prompt.push_str(detail.trim());
+    }
+    repo.put(QuestionRecord {
+        id: id.clone(),
+        sprint: task.sprint.clone(),
+        task: Some(task.id.clone()),
+        kind: QuestionKind::Decision,
+        prompt,
+        options: vec!["Let the Foundry try again".into(), "Leave it to me".into()],
+        answer: None,
+        kb_checked_paths: Vec::new(),
+        kb_vagueness_reason: None,
+        status: QuestionStatus::Pending,
+        actor,
+        severity: Some(QuestionSeverity::Escalated),
+    })
+    .await
+    .map_err(storage)?;
+    repo.update::<TaskRecord>(&task.id, |t| t.status = TaskStatus::BlockedUser)
+        .await
+        .map_err(storage)?;
+    let held: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
+    for slot in held
+        .iter()
+        .filter(|s| s.current_task.as_deref() == Some(task.id.as_str()))
+    {
+        release_slot(repo, slot.slot_index, &task.id).await?;
+    }
+    Ok(id)
+}
+
+/// Asks the user about a coder whose run failed, so its task does not stay in
+/// `CODING` with no agent.
+async fn report_failure<D: FoundryDb>(
+    repo: &Repo<D>,
+    task: &str,
+    why: &str,
+) -> Result<(), OrchestratorError> {
+    let Some(task) = repo.get::<TaskRecord>(task).await.map_err(storage)? else {
+        return Ok(());
+    };
+    let reason = "The coder did not finish";
+    let question = ask_the_user(repo, &task, system(), reason, why).await?;
+    let details = json!({ "failure": why, "question": question });
+    repo.audit(system(), "supervisor.run_failed", &task.id, details)
+        .await
+        .map_err(storage)
 }
 
 pub struct Supervisor<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> {
@@ -453,6 +523,18 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 .get::<AgentSlot>(&format!("slot-{slot}"))
                 .await
                 .is_ok_and(|s| s.is_some_and(|s| s.status == SlotStatus::PausedHotfix));
+            let failure = match &outcome {
+                Err(why) => Some(why.as_str()),
+                Ok(run) if run.status == RunStatus::Failed && question.is_none() => {
+                    Some(run.failure.as_deref().unwrap_or("The run failed."))
+                }
+                Ok(_) => None,
+            };
+            if let Some(why) = failure
+                && !paused
+            {
+                let _ = report_failure(&repo, &task, why).await;
+            }
             let delivery = match delivery {
                 Some(delivery) if succeeded && !paused => {
                     Some(delivery.deliver(&task, slot, &worktree).await)
