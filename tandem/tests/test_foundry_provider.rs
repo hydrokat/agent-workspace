@@ -267,14 +267,17 @@ fn a_claude_run_keeps_exactly_the_environment_it_had() {
 
 struct Desk {
     dir: TempDir,
+    db: Arc<FakeFoundryDb>,
     repo: Repo<FakeFoundryDb>,
 }
 
 impl Desk {
     fn new(config: &str) -> Self {
+        let db = Arc::new(FakeFoundryDb::new());
         let desk = Self {
             dir: TempDir::new(),
-            repo: Repo::new(Arc::new(FakeFoundryDb::new())),
+            repo: Repo::new(db.clone()),
+            db,
         };
         FactoryConfig::load(&desk.factory(), &Seed::default()).unwrap();
         fs::write(desk.factory().join(CONFIG_FILE), config).unwrap();
@@ -409,6 +412,17 @@ async fn the_claude_sign_in_confirmation_is_asked_of_claude_runs_only() {
     assert!(matches!(error, RunnerError::Refused(_)), "{error}");
     assert!(error.to_string().contains("/settings"), "{error}");
     assert!(claude.recorded("run-1").await.is_none());
+}
+
+#[tokio::test]
+async fn a_run_whose_route_cannot_be_recorded_does_not_start() {
+    let desk = Desk::new(&gemini_coder());
+    desk.db.fail_next_upsert();
+    let error = desk
+        .spawn("run-1", antigravity(&[("GEMINI_API_KEY", KEY)], None))
+        .await;
+    assert!(matches!(error, RunnerError::Store(_)), "{error}");
+    assert!(desk.recorded("run-1").await.is_none());
 }
 
 #[tokio::test]

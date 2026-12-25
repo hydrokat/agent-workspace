@@ -16,6 +16,7 @@ pub struct FakeFoundryDb {
     records: Mutex<BTreeMap<(Table, String), Value>>,
     watchers: Mutex<Vec<(Vec<Table>, mpsc::Sender<Change>)>>,
     fail_apply: AtomicBool,
+    fail_upsert: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -27,6 +28,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl FakeFoundryDb {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes the next `upsert` fail without writing anything.
+    pub fn fail_next_upsert(&self) {
+        self.fail_upsert.store(true, Ordering::SeqCst);
     }
 
     /// Makes the next `apply` fail without writing anything.
@@ -52,6 +58,9 @@ impl FakeFoundryDb {
 
 impl FoundryDb for FakeFoundryDb {
     async fn upsert(&self, table: Table, id: &str, doc: Value) -> Result<(), FoundryDbError> {
+        if self.fail_upsert.swap(false, Ordering::SeqCst) {
+            return Err(FoundryDbError::InvalidInput("injected failure".to_string()));
+        }
         validate_id(id)?;
         let doc = storable(doc)?;
         let previous = locked(&self.records).insert((table, id.to_string()), doc.clone());
