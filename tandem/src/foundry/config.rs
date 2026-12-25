@@ -11,6 +11,7 @@ use serde::Serialize;
 use toml::{Table, Value};
 
 use super::orchestrator::staging::{MAX_TIMEOUT_SECS, StagingConfig, valid_url};
+use super::runner::agy::AgyPermissions;
 use super::runner::env::SignIn;
 use super::store::models::{FactoryState, SlotRole};
 use super::store::{guard_symlink, private_dir, private_file};
@@ -30,7 +31,7 @@ const DEFAULT_STAGING_TIMEOUT: u64 = 120;
 const MAX_TEXT_LEN: usize = 200;
 
 /// The models a role can be set to.
-pub const MODELS: [&str; 7] = [
+pub const MODELS: [&str; 11] = [
     "claude-fable-5-2",
     "claude-opus-5-6",
     "claude-opus-5-5",
@@ -38,6 +39,10 @@ pub const MODELS: [&str; 7] = [
     "claude-sonnet-5-6",
     "claude-sonnet-4-6",
     "claude-haiku-5-5",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-helium",
 ];
 /// What a role is set to when it uses the Foundry's own default.
 pub const DEFAULT_MODEL_CHOICE: &str = "default";
@@ -49,8 +54,10 @@ const NUMBERS: [&str; 4] = [
     "ci_fix_cap",
 ];
 
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 13] = [
     "sign_in",
+    "agy_permissions",
+    "auto_merge",
     "models",
     "max_workers",
     "token_budget",
@@ -111,6 +118,12 @@ impl RoleModels {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FactoryConfig {
     pub sign_in: SignIn,
+    /// What `agy` may do without asking. More than `sandboxed` also needs the user's
+    /// confirmation.
+    pub agy_permissions: AgyPermissions,
+    /// Whether requests that passed everything are merged without asking. It also needs
+    /// the user's confirmation.
+    pub auto_merge: bool,
     pub models: RoleModels,
     pub max_workers: u32,
     pub token_budget: u64,
@@ -128,6 +141,8 @@ impl Default for FactoryConfig {
     fn default() -> Self {
         Self {
             sign_in: SignIn::ApiKey,
+            agy_permissions: AgyPermissions::Sandboxed,
+            auto_merge: false,
             models: RoleModels::default(),
             max_workers: 5,
             token_budget: 500_000,
@@ -340,6 +355,20 @@ fn sign_in(table: &Table) -> Result<SignIn, ConfigError> {
     }
 }
 
+fn agy_permissions(table: &Table) -> Result<AgyPermissions, ConfigError> {
+    let wrong = || {
+        invalid(
+            "agy_permissions",
+            "must be \"sandboxed\", \"auto\" or \"skip\"",
+        )
+    };
+    match table.get("agy_permissions") {
+        None => Ok(AgyPermissions::default()),
+        Some(Value::String(name)) => AgyPermissions::from_name(name).ok_or_else(wrong),
+        Some(_) => Err(wrong()),
+    }
+}
+
 fn models(table: &Table) -> Result<RoleModels, ConfigError> {
     let inner = match table.get("models") {
         None => return Ok(RoleModels::default()),
@@ -411,9 +440,10 @@ fn edited(source: &str, table: Option<&str>, name: &str, value: Option<&str>) ->
 }
 
 fn key_shaped(value: &str) -> bool {
-    ["sk-", "AKIA", "ghp_", "AIza"]
-        .iter()
-        .any(|prefix| value.contains(prefix))
+    value.starts_with("AQ.")
+        || ["sk-", "AKIA", "ghp_", "AIza"]
+            .iter()
+            .any(|prefix| value.contains(prefix))
 }
 
 fn forge(table: &Table) -> Result<Forge, ConfigError> {
@@ -468,6 +498,12 @@ impl FactoryConfig {
         };
         Ok(Self {
             sign_in: sign_in(&table)?,
+            agy_permissions: agy_permissions(&table)?,
+            auto_merge: match table.get("auto_merge") {
+                None => defaults.auto_merge,
+                Some(Value::Boolean(on)) => *on,
+                Some(_) => return Err(invalid("auto_merge", "must be true or false")),
+            },
             models: models(&table)?,
             max_workers: small("max_workers", defaults.max_workers, MAX_WORKERS)?,
             token_budget: number(&table, "token_budget", TOKEN_BUDGET)?
@@ -532,8 +568,15 @@ impl FactoryConfig {
             }
             let rendered = (value != DEFAULT_MODEL_CHOICE).then(quoted);
             (Some("models"), role, rendered)
-        } else if key == "sign_in" {
+        } else if ["sign_in", "agy_permissions"].contains(&key) {
             (None, key, Some(quoted()))
+        } else if key == "auto_merge" {
+            let on = match value {
+                "on" => true,
+                "off" => false,
+                _ => return Err(invalid("auto_merge", "must be on or off")),
+            };
+            (None, key, Some(on.to_string()))
         } else if let Some(number) = NUMBERS.iter().find(|n| **n == key) {
             let parsed: i64 = value
                 .parse()

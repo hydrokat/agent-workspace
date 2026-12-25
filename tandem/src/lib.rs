@@ -1,5 +1,6 @@
 pub mod adapters;
 pub mod agent_setup;
+pub mod antigravity_setup;
 pub mod cli;
 pub mod commands;
 pub mod config;

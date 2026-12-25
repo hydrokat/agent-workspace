@@ -121,15 +121,15 @@ fn not_allowed_and_unclear_methods_are_risky() {
         other => panic!("expected Risky, got {other:?}"),
     }
 
-    let agy_sub = assess(
-        "agy",
+    let opencode_sub = assess(
+        "opencode",
         Some(AuthType::Subscription),
         TODAY,
         PROVIDER_TERMS,
         &[],
     );
     assert!(matches!(
-        agy_sub,
+        opencode_sub,
         AuthRisk::Risky {
             verdict: Some(TermsVerdict::Unclear),
             ..
@@ -144,6 +144,8 @@ fn allowed_methods_are_ok() {
         ("claude", AuthType::Cloud),
         ("agy", AuthType::ApiKey),
         ("agy", AuthType::Cloud),
+        ("agy", AuthType::Subscription),
+        ("antigravity-sdk", AuthType::ApiKey),
     ] {
         let risk = assess(cli, Some(method), TODAY, PROVIDER_TERMS, &[]);
         assert!(
@@ -151,6 +153,27 @@ fn allowed_methods_are_ok() {
             "{cli} {method:?}: {risk:?}"
         );
     }
+}
+
+#[test]
+fn the_antigravity_sdk_may_not_use_a_subscription() {
+    let risk = assess(
+        "antigravity-sdk",
+        Some(AuthType::Subscription),
+        TODAY,
+        PROVIDER_TERMS,
+        &[],
+    );
+    assert!(
+        matches!(
+            risk,
+            AuthRisk::Risky {
+                verdict: Some(TermsVerdict::NotAllowed),
+                ..
+            }
+        ),
+        "{risk:?}"
+    );
 }
 
 #[test]
@@ -244,7 +267,7 @@ fn acknowledging_records_one_event_and_makes_the_method_acknowledged() {
     );
 
     let other_cli = assess(
-        "agy",
+        "opencode",
         Some(AuthType::Subscription),
         TODAY,
         PROVIDER_TERMS,
@@ -417,7 +440,7 @@ fn an_acknowledgement_lapses_when_terms_are_reverified_expire_or_the_method_chan
     );
 
     let back_to_other_risky = assess(
-        "agy",
+        "opencode",
         Some(AuthType::Subscription),
         TODAY,
         PROVIDER_TERMS,

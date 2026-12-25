@@ -703,11 +703,13 @@ fn test_respawn_pane_only_runs_through_the_layout_restart_paths() {
     assert_eq!(violations, Vec::<String>::new());
 }
 
-/// The Foundry starts exactly one program itself: the agent sidecar, from
-/// `foundry/runner/sidecar.rs`. Git and the forges go through the Factory broker.
+/// The Foundry starts exactly two programs itself: the agent sidecar, from
+/// `foundry/runner/sidecar.rs`, and `agy login --status`, from
+/// `foundry/runner/provider.rs`. Git and the forges go through the Factory broker.
 pub fn check_foundry_spawn_sites(src_dir: &Path) -> Vec<String> {
     let mut violations = Vec::new();
     let mut sidecar_spawns = 0;
+    let mut status_spawns = 0;
     for file in collect_rs_files(&src_dir.join("foundry")) {
         let rel = file.strip_prefix(src_dir).unwrap_or(&file);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -719,9 +721,15 @@ pub fn check_foundry_spawn_sites(src_dir: &Path) -> Vec<String> {
             }
             if rel_str == "foundry/runner/sidecar.rs" && line.contains("Command::new(") {
                 sidecar_spawns += 1;
+            } else if rel_str == "foundry/runner/provider.rs"
+                && line.trim() == "let mut command = Command::new(agy);"
+                && next_code(&content, line_no, 2)
+                    == ["command", ".args([\"login\", \"--status\"])"]
+            {
+                status_spawns += 1;
             } else {
                 violations.push(format!(
-                    "{}:{}: the Foundry may only start the agent sidecar",
+                    "{}:{}: the Foundry may only start the agent sidecar and `agy login --status`",
                     rel.display(),
                     line_no + 1
                 ));
@@ -733,7 +741,21 @@ pub fn check_foundry_spawn_sites(src_dir: &Path) -> Vec<String> {
             "foundry/runner/sidecar.rs: expected exactly one sidecar spawn site, found {sidecar_spawns}"
         ));
     }
+    if status_spawns > 1 {
+        violations.push(format!(
+            "foundry/runner/provider.rs: expected at most one status check, found {status_spawns}"
+        ));
+    }
     violations
+}
+
+fn next_code(content: &str, line_no: usize, count: usize) -> Vec<&str> {
+    content
+        .lines()
+        .skip(line_no + 1)
+        .take(count)
+        .map(str::trim)
+        .collect()
 }
 
 #[test]
@@ -766,6 +788,30 @@ fn tos_guard_rejects_a_second_foundry_spawn_site() {
         violations.iter().any(|v| v.contains("foundry/git.rs")),
         "{violations:?}"
     );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn tos_guard_lets_the_foundry_run_agy_only_for_its_login_status() {
+    let tmp = std::env::temp_dir().join(format!("tos_guard_agy_{}", uuid::Uuid::new_v4()));
+    let runner = tmp.join("src/foundry/runner");
+    fs::create_dir_all(&runner).unwrap();
+    fs::write(
+        runner.join("sidecar.rs"),
+        "fn a() { let _ = Command::new(&p); }",
+    )
+    .unwrap();
+    let check = |args: &str, times: usize| {
+        let site =
+            format!("    let mut command = Command::new(agy);\n    command\n        {args}\n");
+        fs::write(runner.join("provider.rs"), site.repeat(times)).unwrap();
+        check_foundry_spawn_sites(&tmp.join("src"))
+    };
+    let status = ".args([\"login\", \"--status\"])";
+    assert_eq!(check(status, 1), Vec::<String>::new());
+    assert_eq!(check(status, 2).len(), 1);
+    assert_eq!(check(".args([\"login\"])", 1).len(), 1);
+    assert_eq!(check(".args([\"-p\", prompt])", 1).len(), 1);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -1296,6 +1342,11 @@ fn collect_files_with_ext(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     files
 }
 
+/// Google's terms allow running the unmodified `agy` on whole tasks from another tool, so
+/// the Foundry's `agy` runner, and nothing else, may ask it for machine-readable output
+/// (`knowledgebase/architecture-decisions/factory-provider-terms.md`, 2026-12-25).
+const AGY_RUNNER: &str = "foundry/runner/agy.rs";
+
 pub fn check_no_noninteractive_ai_argv(src_dir: &Path) -> Vec<String> {
     let mut violations = Vec::new();
     let flag_tokens = [
@@ -1310,9 +1361,13 @@ pub fn check_no_noninteractive_ai_argv(src_dir: &Path) -> Vec<String> {
         if rel.to_string_lossy().replace('\\', "/") == "factory/sdk/claude_sdk.rs" {
             continue;
         }
+        let agy_runner = rel.to_string_lossy().replace('\\', "/") == AGY_RUNNER;
         let content = fs::read_to_string(&file).unwrap_or_default();
         for (line_no, line) in content.lines().enumerate() {
             for token in flag_tokens {
+                if agy_runner && ["\"--output-format\"", "\"stream-json\""].contains(&token) {
+                    continue;
+                }
                 if line.contains(token) {
                     violations.push(format!(
                         "{}:{}: non-interactive AI CLI flag {token}",
@@ -1388,6 +1443,69 @@ pub fn check_no_headless_symbols(roots: &[(&Path, &[&str])]) -> Vec<String> {
         }
     }
     violations
+}
+
+/// `agy` alone may use its login: the Foundry never names the files or keychain entries
+/// that hold it.
+pub fn check_no_agy_credentials(src_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    for file in collect_rs_files(src_dir) {
+        let rel = file.strip_prefix(src_dir).unwrap_or(&file).to_path_buf();
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if !rel_str.starts_with("foundry/") && rel_str != "antigravity_setup.rs" {
+            continue;
+        }
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            let line = line.to_ascii_lowercase();
+            for token in [
+                ".gemini",
+                "oauth_creds",
+                "google_accounts",
+                "find-generic-password",
+            ] {
+                if line.contains(token) {
+                    violations.push(format!(
+                        "{}:{}: refers to agy's login ({token})",
+                        rel.display(),
+                        line_no + 1
+                    ));
+                }
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn the_foundry_never_refers_to_agys_login() {
+    let src = manifest_dir().join("src");
+    assert_eq!(check_no_agy_credentials(&src), Vec::<String>::new());
+
+    let tmp = std::env::temp_dir().join(format!("tos_guard_creds_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(tmp.join("foundry")).unwrap();
+    fs::write(
+        tmp.join("foundry/a.rs"),
+        "fn x() { read(home.join(\".gemini/oauth_creds.json\")); }",
+    )
+    .unwrap();
+    assert_eq!(check_no_agy_credentials(&tmp).len(), 2);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn only_the_agy_runner_may_ask_for_machine_readable_output() {
+    let tmp = std::env::temp_dir().join(format!("tos_guard_stream_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(tmp.join("foundry/runner")).unwrap();
+    let flags = "const A: [&str; 2] = [\"--output-format\", \"stream-json\"];";
+    fs::write(tmp.join(AGY_RUNNER), flags).unwrap();
+    assert_eq!(check_no_noninteractive_ai_argv(&tmp), Vec::<String>::new());
+    fs::write(tmp.join("foundry/runner/other.rs"), flags).unwrap();
+    assert_eq!(check_no_noninteractive_ai_argv(&tmp).len(), 2);
+    fs::remove_file(tmp.join("foundry/runner/other.rs")).unwrap();
+    fs::write(tmp.join(AGY_RUNNER), "const A: &str = \"--print\";").unwrap();
+    assert_eq!(check_no_noninteractive_ai_argv(&tmp).len(), 1);
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]

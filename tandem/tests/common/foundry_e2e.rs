@@ -18,10 +18,10 @@ use tandem::foundry::git::worktrees::{GitRunner, SystemGit};
 use tandem::foundry::git::{GitManager, HARDENED_CONFIG};
 use tandem::foundry::orchestrator::delivery::{ChecksReport, Delivery, DeliveryConfig, HostChecks};
 use tandem::foundry::orchestrator::supervisor::{CodingDone, Supervisor, SupervisorConfig};
-use tandem::foundry::runner::RunnerEvent;
 use tandem::foundry::runner::events::{Finding, FindingSeverity};
 use tandem::foundry::runner::mock::MockAgentRunner;
 use tandem::foundry::runner::session::{RunnerConfig, WorkerRunner};
+use tandem::foundry::runner::{AgentRunner, RunnerEvent};
 use tandem::foundry::store::models::*;
 use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::MarkdownSync;
@@ -341,16 +341,23 @@ impl Rig {
     }
 
     pub fn start(&mut self) {
+        self.workers = Some(self.start_with(Arc::new(self.agents.clone())));
+    }
+
+    /// Starts the supervisor with `agents` as its coders and reviewers.
+    pub fn start_with<R: AgentRunner + 'static>(
+        &mut self,
+        agents: Arc<R>,
+    ) -> Arc<WorkerRunner<FakeFoundryDb, R>> {
         let sync = Arc::new(MarkdownSync::new(self.repo.clone(), &self.root));
         let workers = Arc::new(WorkerRunner::new(
             self.repo.clone(),
             sync,
             self.root.join(".factory"),
-            Arc::new(self.agents.clone()),
+            agents,
             None,
             RunnerConfig::default(),
         ));
-        self.workers = Some(workers.clone());
         let git = Arc::new(GitManager::new(
             self.root.join("code"),
             self.root.join(".factory"),
@@ -370,11 +377,12 @@ impl Rig {
                 ci_timeout: Duration::from_secs(10),
                 tick: Duration::from_millis(10),
             },
-        );
+        )
+        .with_settings(self.root.join(".factory"));
         let (done_tx, done) = mpsc::channel(4);
         let supervisor = Supervisor::new(
             self.repo.clone(),
-            workers,
+            workers.clone(),
             git,
             SupervisorConfig {
                 base_branch: "trunk".into(),
@@ -390,6 +398,7 @@ impl Rig {
         self.handle = Some(tokio::spawn(supervisor.run(nudges, rx)));
         self.shutdown = Some(shutdown);
         self._done = Some(done);
+        workers
     }
 
     /// Stops the supervisor and waits for it.

@@ -1,0 +1,7 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "denied", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "tandem_permission_request", "request_id": "p1", "tool": "create_file", "input": {"CodeContent": "hi", "Description": "Create x.txt containing hi", "Overwrite": true, "TargetFile": "/work/tree/x.txt"}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 6908, "output_tokens": 224, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 7206, "output_tokens": 122, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Creating `x.txt` was refused by the pre-tool hook:\n\n`denied by pre-tool hook: Denied by user (create_file).`\n\nStopping here as requested.", "structured_output": null, "usage": {"input_tokens": 14114, "output_tokens": 346, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+{"type": "tandem_exit", "run_id": "denied", "code": 0, "reason": "completed"}

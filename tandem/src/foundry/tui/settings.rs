@@ -1,5 +1,5 @@
-//! `/settings`: the sign-in, each role's model and the limits, one change at a
-//! time. A sign-in the provider's terms make risky needs the word typed.
+//! `/settings`: the sign-in, each role's model, Antigravity and the limits, one change
+//! at a time. A setting with a risk needs the word typed before it has any effect.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
@@ -7,19 +7,32 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Clear, Widget};
 
-use super::actions::Action;
+use super::actions::{Action, Confirmed};
 use super::chat_pane::wrap;
 use crate::foundry::config::{DEFAULT_MODEL_CHOICE, FactoryConfig, MODEL_ROLES, MODELS};
+use crate::foundry::runner::agy::AgyPermissions;
+use crate::foundry::runner::antigravity_status::AntigravityStatus;
 use crate::foundry::runner::env::SignIn;
-use crate::foundry::runner::settings::needs_confirmation;
+use crate::foundry::runner::gemini_key::{GeminiKey, KeySource};
+use crate::foundry::runner::settings::Confirmation;
 
 const CONFIRM_WORD: &str = "CONFIRM";
 const WIDTH: u16 = 64;
+/// The narrowest window a warning can be read in.
+const MIN_WARNING_WIDTH: u16 = 36;
+const MAX_KEY_INPUT: usize = 512;
+/// How many animation steps pass before a running install is asked about again.
+const INSTALL_TICKS: u32 = 5;
 const SIGN_INS: [SignIn; 4] = [
     SignIn::ApiKey,
     SignIn::Bedrock,
     SignIn::Vertex,
     SignIn::Subscription,
+];
+const PERMISSIONS: [AgyPermissions; 3] = [
+    AgyPermissions::Sandboxed,
+    AgyPermissions::Auto,
+    AgyPermissions::Skip,
 ];
 const NUMBERS: [&str; 4] = [
     "max_workers",
@@ -27,7 +40,64 @@ const NUMBERS: [&str; 4] = [
     "review_cycle_cap",
     "ci_fix_cap",
 ];
-const ROWS: usize = 1 + MODEL_ROLES.len() + NUMBERS.len();
+const ROWS: usize = 5 + MODEL_ROLES.len() + NUMBERS.len();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    SignIn,
+    Model(usize),
+    GeminiKey,
+    Antigravity,
+    AgyPermissions,
+    AutoMerge,
+    Number(usize),
+}
+
+impl Row {
+    fn at(index: usize) -> Self {
+        const AFTER_MODELS: usize = 1 + MODEL_ROLES.len();
+        match index {
+            0 => Self::SignIn,
+            i if i < AFTER_MODELS => Self::Model(i - 1),
+            i => match i - AFTER_MODELS {
+                0 => Self::GeminiKey,
+                1 => Self::Antigravity,
+                2 => Self::AgyPermissions,
+                3 => Self::AutoMerge,
+                i => Self::Number(i - 4),
+            },
+        }
+    }
+}
+
+/// What the user accepts by typing the word.
+fn warning(setting: Confirmation) -> &'static str {
+    match setting {
+        Confirmation::SignIn(_) => "⚠ Claude's terms do not allow claude.ai login for agents.",
+        Confirmation::AgyPermissions(AgyPermissions::Skip) => {
+            "⚠ agy asks nothing and has no sandbox: it can write any file you can, change \
+             .git and .factory, and push or call gh through a shell. Leave auto-merge off \
+             with it."
+        }
+        Confirmation::AgyPermissions(_) => {
+            "⚠ agy decides for itself what to do. In tests it created and overwrote files \
+             outside its worktree."
+        }
+        Confirmation::AutoMerge => {
+            "⚠ The Foundry will merge its own pull requests without asking, once every \
+             review has passed and every CI check is green on the reviewed commit. This \
+             includes any that are ready now. A request with no CI checks, a conflict or a \
+             missing approval still waits for you."
+        }
+    }
+}
+
+/// One line of the overlay. `held` lines belong to the selected row and stay in view.
+struct Line {
+    text: String,
+    style: Style,
+    held: bool,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsOutcome {
@@ -38,11 +108,13 @@ pub enum SettingsOutcome {
 
 pub struct SettingsOverlay {
     config: FactoryConfig,
-    confirmed: bool,
+    confirmed: Confirmed,
+    antigravity: Option<AntigravityStatus>,
+    ticks: u32,
     row: usize,
     input: String,
     error: Option<String>,
-    /// Whether the last frame showed the warning being confirmed.
+    /// Whether the last frame showed the whole warning being confirmed.
     warned: bool,
 }
 
@@ -74,10 +146,12 @@ fn set(key: &str, value: &str) -> SettingsOutcome {
 }
 
 impl SettingsOverlay {
-    pub fn new(config: FactoryConfig, confirmed: bool) -> Self {
+    pub fn new(config: FactoryConfig, confirmed: Confirmed) -> Self {
         Self {
             config,
             confirmed,
+            antigravity: None,
+            ticks: 0,
             row: 0,
             input: String::new(),
             error: None,
@@ -85,19 +159,51 @@ impl SettingsOverlay {
         }
     }
 
-    pub fn update(&mut self, config: FactoryConfig, confirmed: bool) {
+    pub fn update(&mut self, config: FactoryConfig, confirmed: Confirmed) {
         self.config = config;
         self.confirmed = confirmed;
         self.input.clear();
         self.error = None;
     }
 
+    pub fn set_antigravity(&mut self, status: AntigravityStatus) {
+        self.antigravity = Some(status);
+    }
+
+    /// One animation step. Says whether to ask about a running install again.
+    pub fn tick(&mut self) -> bool {
+        if !self.antigravity.as_ref().is_some_and(|a| a.installing) {
+            return false;
+        }
+        self.ticks = (self.ticks + 1) % INSTALL_TICKS;
+        self.ticks == 0
+    }
+
     pub fn fail(&mut self, why: &str) {
         self.error = Some(why.to_string());
     }
 
-    fn asking(&self) -> bool {
-        !self.confirmed && needs_confirmation(self.config.sign_in)
+    fn row(&self) -> Row {
+        Row::at(self.row)
+    }
+
+    /// The setting in `row` that has no effect until the user confirms it.
+    fn asking(&self, row: Row) -> Option<Confirmation> {
+        let (setting, confirmed) = match row {
+            Row::SignIn => (
+                Confirmation::SignIn(self.config.sign_in),
+                self.confirmed.sign_in,
+            ),
+            Row::AgyPermissions => (
+                Confirmation::AgyPermissions(self.config.agy_permissions),
+                self.confirmed.agy_permissions,
+            ),
+            Row::AutoMerge if self.config.auto_merge => {
+                (Confirmation::AutoMerge, self.confirmed.auto_merge)
+            }
+            _ => return None,
+        };
+        (setting.needed() && !confirmed).then_some(setting)
     }
 
     fn model(&self, role: usize) -> Option<&str> {
@@ -123,34 +229,63 @@ impl SettingsOverlay {
     }
 
     fn cycle(&self, step: isize) -> SettingsOutcome {
-        if self.row == 0 {
-            let at = SIGN_INS.iter().position(|s| *s == self.config.sign_in);
-            return set("sign_in", cycled(&SIGN_INS, at, step).name());
+        match self.row() {
+            Row::SignIn => {
+                let at = SIGN_INS.iter().position(|s| *s == self.config.sign_in);
+                set("sign_in", cycled(&SIGN_INS, at, step).name())
+            }
+            Row::Model(role) => {
+                let mut choices = vec![DEFAULT_MODEL_CHOICE];
+                choices.extend(MODELS);
+                let current = self.model(role).unwrap_or(DEFAULT_MODEL_CHOICE);
+                let at = choices.iter().position(|c| *c == current);
+                let key = format!("models.{}", MODEL_ROLES[role]);
+                set(&key, cycled(&choices, at, step))
+            }
+            Row::AgyPermissions => {
+                let current = self.config.agy_permissions;
+                let at = PERMISSIONS.iter().position(|p| *p == current);
+                set("agy_permissions", cycled(&PERMISSIONS, at, step).name())
+            }
+            Row::AutoMerge => {
+                let next = if self.config.auto_merge { "off" } else { "on" };
+                set("auto_merge", next)
+            }
+            Row::GeminiKey | Row::Antigravity | Row::Number(_) => SettingsOutcome::Pending,
         }
-        let Some(role) = MODEL_ROLES.get(self.row - 1) else {
-            return SettingsOutcome::Pending;
-        };
-        let mut choices = vec![DEFAULT_MODEL_CHOICE];
-        choices.extend(MODELS);
-        let current = self.model(self.row - 1).unwrap_or(DEFAULT_MODEL_CHOICE);
-        let at = choices.iter().position(|c| *c == current);
-        set(&format!("models.{role}"), cycled(&choices, at, step))
     }
 
     fn enter(&mut self) -> SettingsOutcome {
-        if self.row == 0 && self.asking() {
+        if let Some(setting) = self.asking(self.row()) {
             if !self.warned {
                 self.error = Some("Enlarge the window to read the warning first.".into());
             } else if self.input == CONFIRM_WORD {
-                return SettingsOutcome::Act(Action::ConfirmSignIn);
+                return SettingsOutcome::Act(Action::Confirm(setting));
             } else {
                 self.error = Some(format!("Type {CONFIRM_WORD} in capitals to accept."));
             }
             return SettingsOutcome::Pending;
         }
-        match self.row.checked_sub(1 + MODEL_ROLES.len()) {
-            Some(index) if !self.input.is_empty() => set(NUMBERS[index], &self.input),
+        match self.row() {
+            Row::GeminiKey => match GeminiKey::parse(&std::mem::take(&mut self.input)) {
+                Ok(key) => SettingsOutcome::Act(Action::SaveGeminiKey(key)),
+                Err(why) => {
+                    self.error = Some(why);
+                    SettingsOutcome::Pending
+                }
+            },
+            Row::Antigravity => SettingsOutcome::Act(Action::InstallAntigravity),
+            Row::Number(index) if !self.input.is_empty() => set(NUMBERS[index], &self.input),
             _ => SettingsOutcome::Pending,
+        }
+    }
+
+    /// Whether the selected row takes `c`.
+    fn takes(&self, c: char) -> bool {
+        match self.row() {
+            Row::GeminiKey => self.input.len() < MAX_KEY_INPUT,
+            Row::Number(_) => self.input.len() < 12 && c.is_ascii_digit(),
+            row => self.input.len() < 12 && self.asking(row).is_some(),
         }
     }
 
@@ -166,6 +301,9 @@ impl SettingsOverlay {
             KeyCode::Left => return self.cycle(-1),
             KeyCode::Right => return self.cycle(1),
             KeyCode::Enter => return self.enter(),
+            KeyCode::Delete if self.row() == Row::GeminiKey => {
+                return SettingsOutcome::Act(Action::RemoveGeminiKey);
+            }
             KeyCode::Backspace => {
                 self.input.pop();
                 self.error = None;
@@ -174,9 +312,7 @@ impl SettingsOverlay {
                 if !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && self.input.len() < 12
-                    && ((self.row == 0 && self.asking())
-                        || (self.row > MODEL_ROLES.len() && c.is_ascii_digit())) =>
+                    && self.takes(c) =>
             {
                 self.input.push(c);
                 self.error = None;
@@ -186,81 +322,128 @@ impl SettingsOverlay {
         SettingsOutcome::Pending
     }
 
-    /// The lines to draw, and which of them holds the selected row.
-    fn body(&self) -> (Vec<(String, Style)>, usize) {
+    fn row_text(&self, row: Row) -> String {
+        let labelled = |label: &str, value: &str| format!("{label:<16}  {value}");
+        match row {
+            Row::SignIn => labelled("Claude sign-in", sign_in_text(self.config.sign_in)),
+            Row::Model(i) => labelled(
+                MODEL_ROLES[i],
+                self.model(i).unwrap_or(DEFAULT_MODEL_CHOICE),
+            ),
+            Row::GeminiKey => {
+                let typed = self.input.chars().count();
+                let value = match self.antigravity.as_ref().map(|a| a.key) {
+                    _ if row == self.row() && typed > 0 => format!("{typed} characters typed_"),
+                    None => "checking".to_string(),
+                    Some(KeySource::Saved) => "set".to_string(),
+                    Some(KeySource::Environment) => "set by GEMINI_API_KEY".to_string(),
+                    Some(KeySource::NotSet) => "not set".to_string(),
+                };
+                labelled("Gemini API key", &value)
+            }
+            Row::Antigravity => {
+                let status = self.antigravity.as_ref();
+                labelled("Antigravity", status.map_or("checking", |a| &a.text))
+            }
+            Row::AgyPermissions => {
+                let mut value = match self.config.agy_permissions {
+                    AgyPermissions::Skip => "skip permissions",
+                    mode => mode.name(),
+                }
+                .to_string();
+                if self.asking(row).is_some() {
+                    value.push_str(" (not confirmed, so sandboxed)");
+                }
+                labelled("agy permissions", &value)
+            }
+            Row::AutoMerge => {
+                let value = match (self.config.auto_merge, self.asking(row)) {
+                    (false, _) => "off",
+                    (true, None) => "on",
+                    (true, Some(_)) => "on (not confirmed, so off)",
+                };
+                labelled("Auto-merge", value)
+            }
+            Row::Number(i) if row == self.row() && !self.input.is_empty() => {
+                labelled(NUMBERS[i], &format!("{}_", self.input))
+            }
+            Row::Number(i) => labelled(NUMBERS[i], &self.number(i).to_string()),
+        }
+    }
+
+    fn body(&self) -> Vec<Line> {
         let plain = Style::default();
-        let warn = Style::default()
-            .fg(Color::Yellow)
-            .add_modifier(Modifier::BOLD);
+        let warn = plain.fg(Color::Yellow).add_modifier(Modifier::BOLD);
         let mut body = Vec::new();
-        let mut selected = 0;
-        let mut row = |body: &mut Vec<(String, Style)>, index: usize, text: String| {
-            let chosen = index == self.row;
-            if chosen {
-                selected = body.len();
-            }
-            let mark = if chosen { "▶ " } else { "  " };
-            let style = if chosen {
-                plain.add_modifier(Modifier::REVERSED)
-            } else {
-                plain
+        for index in 0..ROWS {
+            let row = Row::at(index);
+            let held = index == self.row;
+            let mut add = |text: String, style: Style, held: bool| {
+                body.push(Line { text, style, held });
             };
-            body.push((format!("{mark}{text}"), style));
-        };
-        row(
-            &mut body,
-            0,
-            format!("Claude sign-in    {}", sign_in_text(self.config.sign_in)),
-        );
-        if self.asking() {
-            body.push((
-                "⚠ Claude's terms do not allow claude.ai login for agents.".into(),
-                warn,
-            ));
-            body.push((
-                format!("Type {CONFIRM_WORD} to accept: [{}_]", self.input),
-                warn,
-            ));
-        }
-        body.push(("Models".into(), plain));
-        for (i, role) in MODEL_ROLES.iter().enumerate() {
-            let model = self.model(i).unwrap_or(DEFAULT_MODEL_CHOICE);
-            row(&mut body, i + 1, format!("{role:<16}  {model}"));
-        }
-        body.push(("Limits".into(), plain));
-        for (i, name) in NUMBERS.iter().enumerate() {
-            let index = 1 + MODEL_ROLES.len() + i;
-            let mut text = format!("{name:<16}  {}", self.number(i));
-            if index == self.row && !self.input.is_empty() {
-                text = format!("{name:<16}  {}_", self.input);
+            match row {
+                Row::Model(0) => add("Models".into(), plain, false),
+                Row::GeminiKey => add("Gemini roles".into(), plain, false),
+                Row::AutoMerge => add("Merging".into(), plain, false),
+                Row::Number(0) => add("Limits".into(), plain, false),
+                _ => {}
             }
-            row(&mut body, index, text);
+            let (mark, style) = if held {
+                ("▶", plain.add_modifier(Modifier::REVERSED))
+            } else {
+                (" ", plain)
+            };
+            add(format!("{mark} {}", self.row_text(row)), style, held);
+            if row == Row::GeminiKey && held {
+                add(
+                    "Typing is hidden. Enter saves it in the system keychain, Delete removes \
+                     it. Private code needs a paid Gemini API tier."
+                        .into(),
+                    plain,
+                    true,
+                );
+            }
+            // The sign-in always shows its warning: without it no Claude agent starts.
+            if let Some(setting) = self.asking(row)
+                && (held || row == Row::SignIn)
+            {
+                add(warning(setting).into(), warn, held);
+                let typed = if held { self.input.as_str() } else { "" };
+                add(
+                    format!("Type {CONFIRM_WORD} to accept: [{typed}_]"),
+                    warn,
+                    held,
+                );
+            }
+            if held && let Some(error) = &self.error {
+                add(error.clone(), warn, true);
+            }
         }
-        if let Some(error) = &self.error {
-            body.push((error.clone(), warn));
+        for text in [
+            "Limits apply when the Foundry is next opened.",
+            "↑↓ row  ←→ change  type+Enter set  Esc close",
+        ] {
+            body.push(Line {
+                text: text.into(),
+                style: plain,
+                held: false,
+            });
         }
-        body.push((
-            "Limits apply when the Foundry is next opened.".into(),
-            plain,
-        ));
-        body.push((
-            "↑↓ row  ←→ change  digits+Enter set  Esc close".into(),
-            plain,
-        ));
-        (body, selected)
+        body
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
         let width = WIDTH.min(area.width);
         let inner = width.saturating_sub(2) as usize;
-        let (body, selected) = self.body();
         let mut rows = Vec::new();
-        let mut selected_at = 0;
-        for (i, (text, style)) in body.into_iter().enumerate() {
-            if i == selected {
-                selected_at = rows.len();
+        let mut held = 0..0;
+        for line in self.body() {
+            let start = rows.len();
+            let wrapped = wrap(&line.text, inner);
+            rows.extend(wrapped.into_iter().map(|row| (row, line.style)));
+            if line.held {
+                held = if held.is_empty() { start } else { held.start }..rows.len();
             }
-            rows.extend(wrap(&text, inner).into_iter().map(|row| (row, style)));
         }
         let height = (rows.len() as u16 + 2).min(area.height);
         let modal = Rect::new(
@@ -274,8 +457,8 @@ impl SettingsOverlay {
         let content = block.inner(modal);
         block.render(modal, buf);
         let visible = content.height as usize;
-        self.warned = width >= 36 && visible >= 4 && selected_at < 2;
-        let skip = (selected_at + 3).saturating_sub(visible);
+        self.warned = width >= MIN_WARNING_WIDTH && held.len() <= visible;
+        let skip = held.end.saturating_sub(visible);
         for (offset, (row, style)) in rows.iter().skip(skip).take(visible).enumerate() {
             buf.set_stringn(
                 content.x,

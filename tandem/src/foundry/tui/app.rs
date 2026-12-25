@@ -445,6 +445,9 @@ impl FoundryApp {
             let slot = overlay.slot();
             self.actions.push(Action::Inspect { slot });
         }
+        if self.settings.as_mut().is_some_and(SettingsOverlay::tick) {
+            self.actions.push(Action::AntigravityStatus);
+        }
         if matches!(self.panel, Some(Panel::Activity(_))) {
             self.ticks = (self.ticks + 1) % ACTIVITY_TICKS;
             if self.ticks == 0 {
@@ -565,7 +568,14 @@ impl FoundryApp {
                     Some(overlay) => overlay.update(*config, confirmed),
                     None => self.settings = Some(SettingsOverlay::new(*config, confirmed)),
                 }
+                self.actions.push(Action::AntigravityStatus);
                 self.touch(&[Region::Chat]);
+            }
+            Reply::Antigravity(status) => {
+                if let Some(overlay) = &mut self.settings {
+                    overlay.set_antigravity(status);
+                    self.touch(&[Region::Chat]);
+                }
             }
             Reply::Said(text) => self.say(LineKind::System, &text),
             Reply::Failed(text) => {

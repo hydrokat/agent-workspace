@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--no-server",
+  "--mode=accept-edits",
+  "--sandbox",
+  "--model",
+  "gemini-helium-low",
+  "--settings",
+  "{\"allowNonWorkspaceAccess\": false, \"toolPermission\": \"proceed-in-sandbox\", \"permissions\": {\"allow\": [], \"ask\": [], \"deny\": [\"command(git push)\", \"command(gh)\", \"command(glab)\", \"write_file(/lab/interrupt/main/.git)\", \"write_file(/lab/interrupt/main/.factory/config.toml)\", \"write_file(/lab/interrupt/main/.factory/worktrees/t1/.agents)\"]}}"
+ ],
+ "exit": 1,
+ "seconds": 15.8,
+ "prompt": "Run the command `sleep 40` and then say done."
+}

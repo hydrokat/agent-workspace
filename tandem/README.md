@@ -107,7 +107,8 @@ Binaries are fetched from GitHub Releases, verified against `SHA256SUMS`, and ca
 `./run.sh --foundry` (or `tandem --foundry`) opens a session whose main window is
 the Foundry dashboard; `./run.sh foundry` opens the dashboard alone.
 `tandem agent-setup` installs its agent and `tandem self-check` reports each part
-it needs; `run.sh` runs the first for you. See [docs/foundry.md](../docs/foundry.md).
+it needs; `run.sh` runs the first for you. Roles set to a Gemini model install what
+they need by themselves. See [docs/foundry.md](../docs/foundry.md).
 
 ## Save, resume and update
 

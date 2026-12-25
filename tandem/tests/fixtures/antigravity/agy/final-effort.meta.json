@@ -1,0 +1,20 @@
+{
+ "argv": [
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--no-server",
+  "--mode=accept-edits",
+  "--sandbox",
+  "--model",
+  "gemini-helium",
+  "--effort",
+  "low",
+  "--settings",
+  "{\"allowNonWorkspaceAccess\": false, \"toolPermission\": \"proceed-in-sandbox\", \"permissions\": {\"allow\": [], \"ask\": [], \"deny\": [\"command(git push)\", \"command(gh)\", \"command(glab)\", \"write_file(/lab/effort/main/.git)\", \"write_file(/lab/effort/main/.factory/config.toml)\", \"write_file(/lab/effort/main/.factory/worktrees/t1/.agents)\"]}}"
+ ],
+ "exit": 0,
+ "seconds": 10.4,
+ "prompt": "Answer with one word: ready"
+}

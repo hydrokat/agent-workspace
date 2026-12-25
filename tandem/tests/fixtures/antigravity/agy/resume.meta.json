@@ -1,0 +1,17 @@
+{
+ "argv": [
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--no-server",
+  "--mode=auto",
+  "--model",
+  "gemini-helium-low",
+  "--conversation",
+  "00000000-0000-4000-8000-000000000018"
+ ],
+ "exit": 0,
+ "seconds": 15.1,
+ "prompt": "Which colour did you just report? Answer in one word, without tools."
+}

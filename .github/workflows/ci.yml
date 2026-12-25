@@ -53,6 +53,20 @@ jobs:
       - run: bunx tsc --noEmit
       - run: bun test
 
+  sidecar-antigravity:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tandem/sidecar-antigravity
+    steps:
+      - uses: actions/checkout@v4
+      # astral-sh/setup-uv v10.4.2, pinned by commit.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: 0.13.6
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest
+
   tandem-ubuntu:
     runs-on: ubuntu-24.04
     defaults:
@@ -76,8 +90,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Foundry offline E2E
-        run: cargo test --locked --test e2e_factory
+      # Its agents are fakes. With only the loopback interface, a test that tries to
+      # reach the network fails.
+      - name: Foundry offline E2E, with no network
+        run: |
+          sudo -E env "PATH=$PATH" "HOME=$HOME" unshare --net -- sh -c \
+            'ip link set lo up && exec setpriv --reuid="$0" --regid="$1" --init-groups cargo test --locked --offline --test e2e_factory' \
+            "$(id -u)" "$(id -g)"
         timeout-minutes: 10
 
   tandem-macos:

@@ -56,7 +56,7 @@ pub fn agent_dir(state: &Path, version: &str) -> PathBuf {
 }
 
 /// Creates `dir` private to the user, or checks that it is.
-fn private_dir(dir: &Path) -> Result<(), SetupError> {
+pub(crate) fn private_dir(dir: &Path) -> Result<(), SetupError> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -78,7 +78,7 @@ fn private_dir(dir: &Path) -> Result<(), SetupError> {
     Ok(())
 }
 
-fn private_tree(dir: &Path) -> Result<(), SetupError> {
+pub(crate) fn private_tree(dir: &Path) -> Result<(), SetupError> {
     if let Some(parent) = dir.parent() {
         if let Some(state) = parent.parent() {
             fs::create_dir_all(state)?;
@@ -88,7 +88,7 @@ fn private_tree(dir: &Path) -> Result<(), SetupError> {
     private_dir(dir)
 }
 
-fn private_file() -> OpenOptions {
+pub(crate) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
@@ -97,7 +97,7 @@ fn private_file() -> OpenOptions {
 }
 
 /// Makes `path` hold `bytes`; says whether it had to be written.
-fn put(path: &Path, bytes: &[u8]) -> Result<bool, SetupError> {
+pub(crate) fn put(path: &Path, bytes: &[u8]) -> Result<bool, SetupError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => return Err(SetupError::Unsafe(path.to_path_buf())),
         Ok(_) if fs::read(path)? == bytes => return Ok(false),
@@ -130,8 +130,70 @@ pub fn write_files(dir: &Path, payload: &Payload<'_>) -> Result<Vec<&'static str
     Ok(written)
 }
 
-/// Runs `bun` with a fixed argv in `dir`, stopped after `timeout`; returns its
-/// standard output.
+/// One program to run while setting up.
+pub(crate) struct Step<'a> {
+    pub name: &'static str,
+    pub program: &'a Path,
+    pub args: &'a [&'a str],
+    pub dir: &'a Path,
+    /// The whole environment, instead of tandem's own. The program then also gets its own
+    /// process group, so its children are stopped with it.
+    pub env: Option<&'a [(String, String)]>,
+    pub timeout: Duration,
+}
+
+impl Step<'_> {
+    /// Runs the program, stopped after `timeout`; returns its standard output.
+    pub(crate) fn run(&self) -> Result<String, SetupError> {
+        let out = tempfile_in(self.dir)?;
+        let err = tempfile_in(self.dir)?;
+        let mut command = Command::new(self.program);
+        command
+            .args(self.args)
+            .current_dir(self.dir)
+            .stdin(Stdio::null())
+            .stdout(out.0.try_clone()?)
+            .stderr(err.0.try_clone()?);
+        if let Some(env) = self.env {
+            command.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        }
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                #[cfg(unix)]
+                if self.env.is_some()
+                    && let Ok(group) = i32::try_from(child.id())
+                {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(group),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(SetupError::Timeout(self.name));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        if status.success() {
+            return out.text();
+        }
+        let text = crate::sanitize::clean(&err.text()?);
+        let skip = text.chars().count().saturating_sub(MAX_ERROR_CHARS);
+        let detail: String = text.chars().skip(skip).collect();
+        Err(SetupError::Failed {
+            step: self.name,
+            detail: detail.trim().to_string(),
+        })
+    }
+}
+
 fn run_bun(
     bun: &Path,
     dir: &Path,
@@ -139,42 +201,15 @@ fn run_bun(
     step: &'static str,
     timeout: Duration,
 ) -> Result<String, SetupError> {
-    let out = tempfile_in(dir)?;
-    let err = tempfile_in(dir)?;
-    let mut child = Command::new(bun)
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(out.0.try_clone()?)
-        .stderr(err.0.try_clone()?)
-        .spawn()?;
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SetupError::Timeout(step));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    if status.success() {
-        Ok(out.text()?)
-    } else {
-        let text = crate::sanitize::clean(&err.text()?);
-        let skip = text.chars().count().saturating_sub(MAX_ERROR_CHARS);
-        Err(SetupError::Failed {
-            step,
-            detail: text
-                .chars()
-                .skip(skip)
-                .collect::<String>()
-                .trim()
-                .to_string(),
-        })
+    Step {
+        name: step,
+        program: bun,
+        args,
+        dir,
+        env: None,
+        timeout,
     }
+    .run()
 }
 
 /// A scratch file for a child's output, removed when dropped: a pipe would block
@@ -251,6 +286,11 @@ pub fn check_agent(dir: &Path, bun: &Path, timeout: Duration) -> Result<String, 
         "the agent's check",
         timeout,
     )?;
+    sdk_version(&said)
+}
+
+/// The SDK version in an agent's answer to `--self-check`.
+pub(crate) fn sdk_version(said: &str) -> Result<String, SetupError> {
     said.lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .find(|line| line["type"] == "tandem_self_check")
@@ -276,7 +316,7 @@ pub struct Check {
 }
 
 impl Check {
-    fn passed(name: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn passed(name: &'static str, detail: impl Into<String>) -> Self {
         Self {
             name,
             ok: true,
@@ -284,7 +324,7 @@ impl Check {
         }
     }
 
-    fn failed(name: &'static str, detail: impl Into<String>) -> Self {
+    pub(crate) fn failed(name: &'static str, detail: impl Into<String>) -> Self {
         Self {
             name,
             ok: false,

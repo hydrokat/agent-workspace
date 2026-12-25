@@ -1,0 +1,9 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "turncap", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "tandem_permission_request", "request_id": "p1", "tool": "view_file", "input": {"AbsolutePath": "/work/tree/README.md"}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "view_file", "input": {"file_path": "/work/tree/README.md", "start_line": 0, "end_line": 799}}], "usage": {"input_tokens": 6931, "output_tokens": 196, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "tandem_permission_request", "request_id": "p2", "tool": "create_file", "input": {"CodeContent": "a\n", "Description": "Create a.txt", "Overwrite": true, "TargetFile": "/work/tree/a.txt"}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "edit_file", "input": {"file_path": "/work/tree/a.txt"}}], "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 2574, "output_tokens": 184, "cache_read_input_tokens": 4779, "cache_creation_input_tokens": 0}}}
+{"type": "result", "subtype": "error_max_turns", "is_error": true, "result": "", "structured_output": null, "usage": {"input_tokens": 9505, "output_tokens": 380, "cache_read_input_tokens": 4779, "cache_creation_input_tokens": 0}}
+{"type": "tandem_exit", "run_id": "turncap", "code": 2, "reason": "failed"}

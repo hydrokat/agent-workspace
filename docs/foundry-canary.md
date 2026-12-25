@@ -43,6 +43,29 @@ cd <sandbox>
 | `git worktree list` | only the sandbox itself |
 | Token total in the dashboard | equals the sum of the runs' reported usage in `.factory/logs` |
 
+## Gemini roles
+
+A shorter check of each route, in the same sandbox. **Status: not run yet.** It uses
+your own key and Google quota. Leave `/settings` on `sandboxed`, and auto-merge off
+until step 4.
+
+1. In `/settings`, give the coder and the reviewer a Gemini model, and the planner a
+   Claude one. Wait until the Antigravity line stops installing.
+2. **On your Google login**, with no Gemini key set and `agy login` done: type
+   `Add a CHANGELOG.md with one line. One task.`, pick a direction, `/build`, and
+   merge the request.
+3. **On a key**: save it in `/settings`, then do the same with
+   `Add a second line to CHANGELOG.md. One task.`
+4. Before that request is ready, turn auto-merge on. Expect
+   `Merged automatically: …` and no question.
+5. Clear the key and turn auto-merge off again.
+
+| Check | Expected |
+|---|---|
+| Antigravity line in `/settings` | your login in step 2, the SDK in step 3 |
+| `git status` in the sandbox and your other folders | no file you did not expect |
+| The key, searched for in `.factory/` | not found |
+
 ## Report
 
 Not run yet.

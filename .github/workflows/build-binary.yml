@@ -66,7 +66,12 @@ jobs:
           TANDEM_EMBED_AGENT: dist/agent
         run: bash packaging/build.sh --target ${{ matrix.target }}
       - name: Check the embedded agent
-        run: dist/tandem/tandem${{ runner.os == 'Windows' && '.exe' || '' }} self-check --offline
+        shell: bash
+        run: dist/tandem/tandem${{ runner.os == 'Windows' && '.exe' || '' }} self-check --offline | tee self-check.txt
+      # The Antigravity sidecar runs on macOS and Linux only.
+      - name: Check the embedded Antigravity files
+        if: runner.os != 'Windows'
+        run: grep -q '^antigravity files embedded' self-check.txt
       - name: Check static linking (Linux)
         if: runner.os == 'Linux'
         run: file dist/tandem/tandem | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'

@@ -6,7 +6,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::AgentRunRequest;
 use crate::foundry::store::models::SlotRole;
@@ -25,7 +25,8 @@ const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 /// Directories and files an agent may never write, even inside a write root.
 const PROTECTED_DIRS: &[&str] = &[".claude", ".git", ".factory"];
 const PROTECTED_FILES: &[&str] = &[".mcp.json"];
-const FORGE_PROGRAMS: &[&str] = &["gh", "glab"];
+/// The forge tools, and the one that reads the keychain, where the Gemini key is saved.
+const FORGE_PROGRAMS: &[&str] = &["gh", "glab", "security"];
 const FORGE_GIT_COMMANDS: &[&str] = &["push", "remote", "send-email", "credential"];
 const PREFIXES: &[&str] = &[
     "sudo", "env", "command", "exec", "nohup", "time", "xargs", "nice", "timeout", "builtin",
@@ -35,6 +36,32 @@ const ROOT_LIKE: &[&str] = &[
     ".", "./", "..", "../", "/", "~", "~/", "*", "./*", "/*", "$HOME", "${HOME}",
 ];
 const MAX_DEPTH: usize = 4;
+/// The Antigravity SDK's tools that read only.
+const ANTIGRAVITY_READ_TOOLS: &[&str] = &[
+    "view_file",
+    "list_directory",
+    "search_directory",
+    "find_file",
+];
+/// The arguments seen on the SDK's other tools. One that is not here may change what the
+/// tool does, so it is refused.
+const CREATE_FILE_ARGS: &[&str] = &["TargetFile", "CodeContent", "Description", "Overwrite"];
+const EDIT_FILE_ARGS: &[&str] = &[
+    "TargetFile",
+    "TargetContent",
+    "ReplacementContent",
+    "StartLine",
+    "EndLine",
+    "AllowMultiple",
+    "Description",
+    "Instruction",
+];
+const RUN_COMMAND_ARGS: &[&str] = &[
+    "CommandLine",
+    "Cwd",
+    "WaitMsBeforeAsync",
+    "NotificationTimeoutSeconds",
+];
 
 #[derive(Debug, Clone)]
 pub struct RolePolicy {
@@ -159,6 +186,97 @@ impl RolePolicy {
     }
 }
 
+type Args = serde_json::Map<String, Value>;
+
+/// The Antigravity SDK names its tools and arguments differently. Each call is checked
+/// for what it adds, then decided by the same rules as a Claude tool.
+impl RolePolicy {
+    pub fn decide_antigravity(&self, tool: &str, input: &Value) -> Decision {
+        let Some(args) = input.as_object() else {
+            return deny(&format!("{tool} needs arguments"));
+        };
+        if ANTIGRAVITY_READ_TOOLS.contains(&tool) {
+            return self.decide_read(tool, args);
+        }
+        let known = match tool {
+            "create_file" => CREATE_FILE_ARGS,
+            "edit_file" => EDIT_FILE_ARGS,
+            "run_command" => RUN_COMMAND_ARGS,
+            _ => return deny(&format!("{tool} is not allowed for Foundry agents")),
+        };
+        let unknown = args.iter().find(|(name, value)| {
+            !known.contains(&name.as_str()) && !matches!(value, Value::Null | Value::Bool(false))
+        });
+        if let Some((name, _)) = unknown {
+            return deny(&format!("{tool} may not be called with {name}"));
+        }
+        if tool == "run_command" {
+            return self.decide_run_command(args);
+        }
+        let Some(target) = args.get("TargetFile").and_then(Value::as_str) else {
+            return deny(&format!("{tool} needs TargetFile"));
+        };
+        if is_agent_hooks(&real(&normalize(&self.tree.join(target)))) {
+            return deny(&format!("{target} is protected: agents may not change it"));
+        }
+        self.decide_write("Write", &json!({"file_path": target}))
+    }
+
+    /// Every argument that names a file or folder must be inside the run's folders.
+    fn decide_read(&self, tool: &str, args: &Args) -> Decision {
+        let mut paths = Vec::new();
+        for (name, value) in args {
+            let name = name.to_ascii_lowercase();
+            if !["path", "file", "dir", "folder"]
+                .iter()
+                .any(|part| name.contains(part))
+            {
+                continue;
+            }
+            match value {
+                Value::String(path) => paths.push(path),
+                Value::Null | Value::Bool(_) | Value::Number(_) => {}
+                Value::Array(_) | Value::Object(_) => {
+                    return deny(&format!("{tool} takes one path at a time"));
+                }
+            }
+        }
+        if paths.is_empty() {
+            return deny(&format!("{tool} needs a path"));
+        }
+        match paths.iter().find(|path| !self.may_read(path)) {
+            Some(path) => deny(&format!("{path} is outside the folders this run works in")),
+            None => Decision::Allow,
+        }
+    }
+
+    fn may_read(&self, path: &str) -> bool {
+        let path = path.strip_prefix("file://").unwrap_or(path);
+        if path.starts_with('~') {
+            return false;
+        }
+        let path = self.tree.join(path);
+        is_inside(&path, &self.tree) || self.write_roots.iter().any(|root| is_inside(&path, root))
+    }
+
+    fn decide_run_command(&self, args: &Args) -> Decision {
+        match args.get("Cwd") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(cwd)) => {
+                let at_top = real(&normalize(&self.tree.join(cwd))) == real(&normalize(&self.tree));
+                if !at_top && (self.role == SlotRole::Planner || !self.may_read(cwd)) {
+                    return deny(&format!("commands may not run in {cwd}"));
+                }
+            }
+            Some(_) => return deny("Cwd must be a path"),
+        }
+        match args.get("CommandLine").and_then(Value::as_str) {
+            Some(command) => self.decide("Bash", &json!({"command": command})),
+            None => deny("run_command needs CommandLine"),
+        }
+    }
+}
+
 const SCRIPT_RUNNERS: &[&str] = &["python3", "python"];
 const PLANNER_FORBIDDEN: &[char] = &[
     ';', '&', '|', '(', ')', '`', '{', '}', '$', '<', '>', '*', '?', '[', ']', '~', '!',
@@ -181,6 +299,18 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Whether `path` is `root` or in it, once symlinks and `..` are resolved.
+pub(super) fn is_inside(path: &Path, root: &Path) -> bool {
+    real(&normalize(path)).starts_with(real(&normalize(root)))
+}
+
+/// `agy` runs the commands in this file without asking.
+fn is_agent_hooks(path: &Path) -> bool {
+    let mut parts = path.components().rev().map(Component::as_os_str);
+    let mut next_is = |name: &str| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(name));
+    next_is("hooks.json") && next_is(".agents")
 }
 
 /// Resolves symlinks in the longest part of `path` that exists.

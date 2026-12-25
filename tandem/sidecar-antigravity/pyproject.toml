@@ -1,0 +1,16 @@
+[project]
+name = "tandem-antigravity"
+version = "1.0.0"
+description = "Runs one Foundry task on the Google Antigravity SDK for tandem"
+requires-python = ">=3.10"
+dependencies = ["google-antigravity==0.1.24"]
+
+[dependency-groups]
+dev = ["pytest==8.4.2"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

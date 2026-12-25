@@ -1,0 +1,3 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "close", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": null, "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "tandem_exit", "run_id": "close", "code": 3, "reason": "stopped"}

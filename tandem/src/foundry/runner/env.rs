@@ -94,7 +94,7 @@ impl SignIn {
     }
 }
 
-/// The agent's environment, sorted by name.
+/// A Claude agent's environment, sorted by name.
 ///
 /// `forge_config_dir` is an empty private directory that `gh` and `glab` read instead
 /// of the user's own config. `run` adds the run's `TANDEM_RUN_*` variables; any other
@@ -105,9 +105,40 @@ pub fn sidecar_env(
     forge_config_dir: &Path,
     run: &[(String, String)],
 ) -> Vec<(String, String)> {
+    agent_env(host, |name| sign_in.allows(name), forge_config_dir, run)
+}
+
+/// An Antigravity agent's environment. No key, base URL or cloud setting is in it: the
+/// SDK gets its key over stdin, and `agy` uses the user's own login.
+pub fn antigravity_env(
+    host: &[(String, String)],
+    forge_config_dir: &Path,
+    run: &[(String, String)],
+) -> Vec<(String, String)> {
+    agent_env(host, |_| false, forge_config_dir, run)
+}
+
+/// The environment `agy login --status` is asked in.
+pub fn login_env(host: &[(String, String)]) -> Vec<(String, String)> {
+    host.iter()
+        .filter(|(name, _)| basic(name))
+        .cloned()
+        .collect()
+}
+
+fn basic(name: &str) -> bool {
+    BASE.contains(&name) || name.starts_with("LC_")
+}
+
+fn agent_env(
+    host: &[(String, String)],
+    allows: impl Fn(&str) -> bool,
+    forge_config_dir: &Path,
+    run: &[(String, String)],
+) -> Vec<(String, String)> {
     let mut env = BTreeMap::new();
     for (name, value) in host {
-        if BASE.contains(&name.as_str()) || name.starts_with("LC_") || sign_in.allows(name) {
+        if basic(name) || allows(name) {
             env.insert(name.clone(), value.clone());
         }
     }

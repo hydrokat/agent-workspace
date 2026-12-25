@@ -1,0 +1,10 @@
+{"type": "tandem_ready", "protocol": 1, "run_id": "long", "sdk_version": "0.1.24"}
+{"type": "system", "subtype": "init", "session_id": "00000000000000000000000000000000", "model": "gemini-helium", "apiKeySource": "GEMINI_API_KEY"}
+{"type": "tandem_permission_request", "request_id": "p1", "tool": "run_command", "input": {"CommandLine": "sleep 15; echo finished", "Cwd": "/work/tree", "NotificationTimeoutSeconds": 60, "WaitMsBeforeAsync": 10000}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "run_command", "input": {"command_line": "sleep 15; echo finished", "working_dir": "/work/tree"}}], "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 7097, "output_tokens": 403, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 2788, "output_tokens": 149, "cache_read_input_tokens": 4911, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "finish", "input": {"output_string": "{\"results\":[{\"command\":\"sleep 15; echo finished\",\"exit_code\":0,\"output\":\"finished\"}],\"toolAction\":\"Finishing task with results\",\"toolSummary\":\"Finish task\"}"}}], "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+{"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 2471, "output_tokens": 214, "cache_read_input_tokens": 5650, "cache_creation_input_tokens": 0}}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Finished", "structured_output": {"results": [{"command": "sleep 15; echo finished", "exit_code": 0, "output": "finished"}], "toolAction": "Finishing task with results", "toolSummary": "Finish task"}, "usage": {"input_tokens": 12356, "output_tokens": 766, "cache_read_input_tokens": 10561, "cache_creation_input_tokens": 0}}
+{"type": "tandem_exit", "run_id": "long", "code": 0, "reason": "completed"}
