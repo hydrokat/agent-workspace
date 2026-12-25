@@ -128,7 +128,9 @@ class _Session:
         self.broker = broker
         self.emit = emit
         self.notes = []
+        self.agent = None
         self.conversation = None
+        self.introduced = False
         self.seen_calls = set()
 
     async def run(self):
@@ -137,17 +139,9 @@ class _Session:
             sandbox = agent.sandbox_status
             if sandbox is None or not sandbox.available:
                 raise RunError("sandbox_unavailable", "the SDK's command sandbox is not available on this machine")
+            self.agent = agent
             self.conversation = agent.conversation
             self.started_at = self.reported = _tokens(self.conversation.total_usage)
-            self.emit(
-                {
-                    "type": "system",
-                    "subtype": "init",
-                    "session_id": agent.conversation_id,
-                    "model": self.req.model,
-                    "apiKeySource": "GEMINI_API_KEY",
-                }
-            )
             prompt = self.req.prompt
             while True:
                 stop = await self.turn(prompt)
@@ -160,11 +154,13 @@ class _Session:
         await self.conversation.send(prompt)
         error = None
         async for step in self.conversation.receive_steps():
+            self.introduce()
             if step.status == types.StepStatus.ERROR and step.source == types.StepSource.SYSTEM:
                 error = step.error or "the SDK reported an error"
             elif step.is_complete_response:
                 error = None
             self.report(step)
+        self.introduce()
         self.report(None)
         stop = self.conversation._last_turn_stop_reason
         if stop is types.StopReason.QUOTA_EXHAUSTED:
@@ -172,6 +168,22 @@ class _Session:
         if error is not None:
             raise types.AntigravityExecutionError(error)
         return stop
+
+    def introduce(self):
+        """Tells the host the session id, which the SDK has only once the first turn is under way."""
+        session_id = self.agent.conversation_id
+        if self.introduced or not session_id:
+            return
+        self.introduced = True
+        self.emit(
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": session_id,
+                "model": self.req.model,
+                "apiKeySource": "GEMINI_API_KEY",
+            }
+        )
 
     def report(self, step):
         calls = []

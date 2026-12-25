@@ -63,7 +63,12 @@ class FakeConversation:
     async def send(self, text):
         self.sent.append(text)
 
+    def _begin(self):
+        """The SDK has no conversation id until the first turn is under way."""
+        self.agent.conversation_id = "0123456789abcdef0123456789abcdef"
+
     async def receive_steps(self):
+        self._begin()
         for item in self.agent.script["turns"].pop(0):
             if isinstance(item, BaseException):
                 raise item
@@ -89,7 +94,7 @@ class FakeAgent:
         self.script = script
         self.closed = False
         self.sandbox_status = script.get("sandbox", types.SandboxStatus(available=True))
-        self.conversation_id = "0123456789abcdef0123456789abcdef"
+        self.conversation_id = None
 
     async def __aenter__(self):
         if "start_error" in self.script:
