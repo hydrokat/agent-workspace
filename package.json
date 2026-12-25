@@ -14,6 +14,7 @@
     "CHANGELOG.md",
     "tandem/Cargo.toml",
     "tandem/Cargo.lock",
+    "tandem/build.rs",
     "tandem/rust-toolchain.toml",
     "tandem/min-versions.env",
     "tandem/README.md",

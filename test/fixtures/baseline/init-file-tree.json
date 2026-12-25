@@ -5,6 +5,7 @@
   ".agent-workspace/tandem/Cargo.lock",
   ".agent-workspace/tandem/Cargo.toml",
   ".agent-workspace/tandem/README.md",
+  ".agent-workspace/tandem/build.rs",
   ".agent-workspace/tandem/min-versions.env",
   ".agent-workspace/tandem/rust-toolchain.toml",
   ".agent-workspace/tandem/src/adapters/agy.rs",

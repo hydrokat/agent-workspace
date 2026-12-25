@@ -277,6 +277,7 @@
   "tandem/Cargo.lock",
   "tandem/Cargo.toml",
   "tandem/README.md",
+  "tandem/build.rs",
   "tandem/min-versions.env",
   "tandem/rust-toolchain.toml",
   "tandem/src/adapters/agy.rs",

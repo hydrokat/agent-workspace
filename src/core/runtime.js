@@ -6,7 +6,7 @@ import { log } from './log.js';
 
 const PACKAGE_ROOT = join(templatesDir(), '..');
 const TANDEM_DEST = '.agent-workspace/tandem';
-const TANDEM_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'min-versions.env', 'README.md'];
+const TANDEM_FILES = ['Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain.toml', 'min-versions.env', 'README.md'];
 const WALK_SKIP = new Set(['target', 'tests']);
 const SOURCE_EXTENSIONS = ['.rs', '.yaml'];
 /** Templates the tandem sources embed, so a source build needs them beside `tandem/`. */
