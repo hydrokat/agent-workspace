@@ -18,6 +18,11 @@ sign_in = "api_key"
 # outside it, and count as "sandboxed" until you confirm them in /settings.
 agy_permissions = "sandboxed"
 
+# Whether the Foundry merges its own pull requests without asking, once every
+# review has passed and every CI check is green. It counts as false until you
+# confirm it in /settings.
+auto_merge = false
+
 # How many agents may work at once, the integrator included (1 to 16).
 max_workers = {max_workers}
 

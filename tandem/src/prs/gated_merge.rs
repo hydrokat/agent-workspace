@@ -15,8 +15,9 @@ use super::model::{CiStatus, VcsProvider};
 use super::remote::Remote;
 use super::runner::{CliRunner, RunError};
 use crate::factory::approval::AGENT_ENV_VARS;
+use crate::foundry::runner::settings::Confirmation;
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{Actor, ActorKind};
+use crate::foundry::store::models::{Actor, ActorKind, AuditRecord};
 use crate::foundry::store::repo::{Repo, sha256_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +117,10 @@ pub enum MergeError {
     UserOnly,
     #[error("the acknowledgement does not match what is being bypassed")]
     AckMismatch,
+    #[error("automatic merging is not turned on")]
+    NotConfirmed,
+    #[error("an automatic merge of this commit was already tried")]
+    AlreadyTried,
     #[error("the CLI failed: {0}")]
     Cli(&'static str),
     #[error("the audit log could not be written: {0}")]
@@ -376,6 +381,68 @@ pub async fn execute_auto_merge<D: FoundryDb>(
             "evidence_digest": digest(evidence),
         }),
     )
+    .await
+    .map_err(audit_error)?;
+    merge_audited(repo, target, evidence, actor, runner).await
+}
+
+/// A merge the user allowed in advance with the `auto_merge` setting, by the same
+/// gates as their own `/merge`. The user's confirmation is read last, so turning the
+/// setting off stops it up to the merge itself. `attempt` is the id of the audit
+/// record written before the merge; a second call with the same id merges nothing.
+pub async fn execute_permitted_merge<D: FoundryDb>(
+    repo: &Repo<D>,
+    target: &MergeTarget<'_>,
+    evidence: &MergeGateEvidence,
+    attempt: &str,
+    runner: &CliRunner,
+) -> Result<MergeReceipt, MergeError> {
+    validate(evidence)?;
+    let actor = system();
+    let unmet = evidence.unmet_before_staging();
+    if !unmet.is_empty() {
+        let details = json!({ "unmet": unmet, "head_sha": evidence.head_sha });
+        refuse(repo, evidence, actor, details).await?;
+        return Err(MergeError::GatesNotMet(unmet));
+    }
+    let tried = repo
+        .get::<AuditRecord>(attempt)
+        .await
+        .map_err(audit_error)?;
+    if tried.is_some() {
+        return Err(MergeError::AlreadyTried);
+    }
+    checked_head(repo, target, evidence, &actor, runner).await?;
+
+    let confirmation = repo
+        .get::<AuditRecord>(&Confirmation::AutoMerge.id())
+        .await
+        .map_err(audit_error)?
+        .filter(|c| c.actor.kind == ActorKind::User);
+    let Some(confirmation) = confirmation else {
+        let details = json!({ "reason": "not_confirmed", "head_sha": evidence.head_sha });
+        refuse(repo, evidence, actor, details).await?;
+        return Err(MergeError::NotConfirmed);
+    };
+    repo.put(AuditRecord {
+        id: attempt.to_string(),
+        at: repo.now(),
+        actor: actor.clone(),
+        action: "merge.auto_executed".to_string(),
+        subject: subject(evidence),
+        details: json!({
+            "provider": evidence.provider,
+            "pr_number": evidence.pr_number,
+            "head_sha": evidence.head_sha,
+            "review_rounds": evidence.review_rounds,
+            "open_review_issues": evidence.open_review_issues,
+            "ci_status": evidence.ci_status,
+            "staging_status": evidence.staging_status,
+            "confirmed_at": confirmation.at,
+            "confirmed_by": confirmation.actor,
+            "evidence_digest": digest(evidence),
+        }),
+    })
     .await
     .map_err(audit_error)?;
     merge_audited(repo, target, evidence, actor, runner).await

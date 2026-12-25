@@ -28,6 +28,7 @@ pub fn needs_confirmation(sign_in: SignIn) -> bool {
 pub enum Confirmation {
     SignIn(SignIn),
     AgyPermissions(AgyPermissions),
+    AutoMerge,
 }
 
 impl Confirmation {
@@ -36,6 +37,7 @@ impl Confirmation {
         match self {
             Self::SignIn(_) => "sign_in",
             Self::AgyPermissions(_) => "agy_permissions",
+            Self::AutoMerge => "auto_merge",
         }
     }
 
@@ -43,6 +45,7 @@ impl Confirmation {
         match self {
             Self::SignIn(sign_in) => sign_in.name(),
             Self::AgyPermissions(mode) => mode.name(),
+            Self::AutoMerge => "on",
         }
     }
 
@@ -51,6 +54,7 @@ impl Confirmation {
         let setting = match self {
             Self::SignIn(_) => "sign-in",
             Self::AgyPermissions(_) => "agy-permissions",
+            Self::AutoMerge => "auto-merge",
         };
         format!("confirm:{setting}:{}", self.value())
     }
@@ -59,6 +63,7 @@ impl Confirmation {
         match self {
             Self::SignIn(sign_in) => needs_confirmation(sign_in),
             Self::AgyPermissions(mode) => mode != AgyPermissions::Sandboxed,
+            Self::AutoMerge => true,
         }
     }
 

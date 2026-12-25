@@ -2,6 +2,7 @@
 //! one at a time, keeps the phase in `factory_state:main`, and records who did what.
 
 pub mod act;
+pub mod auto_merge;
 pub mod build_gate;
 pub mod cleanup;
 pub mod contract;

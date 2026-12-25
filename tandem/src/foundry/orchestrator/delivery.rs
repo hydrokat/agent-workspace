@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::auto_merge;
 use super::kb_resolver::{KbResolver, Settled};
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::answers_for;
@@ -336,6 +337,8 @@ pub struct Delivery<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: G
     checks: Arc<dyn HostChecks>,
     config: DeliveryConfig,
     kb: Option<Arc<KbResolver<D>>>,
+    /// Where the settings are, to tell whether the request is merged without asking.
+    factory_dir: Option<PathBuf>,
 }
 
 impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'static>
@@ -358,6 +361,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             checks,
             config,
             kb: None,
+            factory_dir: None,
         }
     }
 
@@ -365,6 +369,12 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
     /// it is destructive or critical.
     pub fn with_kb(mut self, kb: Arc<KbResolver<D>>) -> Self {
         self.kb = Some(kb);
+        self
+    }
+
+    /// Reads the settings in `factory_dir`, so the ready card says who merges next.
+    pub fn with_settings(mut self, factory_dir: PathBuf) -> Self {
+        self.factory_dir = Some(factory_dir);
         self
     }
 
@@ -903,10 +913,19 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         )
         .await?;
         let short = &head[..head.len().min(12)];
+        let automatic = match &self.factory_dir {
+            Some(dir) => auto_merge::is_on(&self.repo, dir).await,
+            None => false,
+        };
+        let then = if automatic {
+            "Auto-merge is on, so the Foundry merges it next.".to_string()
+        } else {
+            format!("Nothing is merged until you run /merge {}.", pull.number)
+        };
         let text = format!(
             "Ready to merge: {} {} (#{}, {}). The review approved {short} and its CI is green. \
-             Nothing is merged until you run /merge {}.",
-            job.task.code, job.task.title, pull.number, pull.url, pull.number
+             {then}",
+            job.task.code, job.task.title, pull.number, pull.url
         );
         self.card(
             job,

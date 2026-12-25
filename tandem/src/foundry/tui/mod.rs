@@ -522,7 +522,8 @@ impl Runtime {
                     checks,
                     config,
                 )
-                .with_kb(self.kb()),
+                .with_kb(self.kb())
+                .with_settings(factory_root(&self.workspace)),
             ),
             crate::prs::VcsProvider::GitLab => Arc::new(
                 Delivery::new(
@@ -533,7 +534,8 @@ impl Runtime {
                     checks,
                     config,
                 )
-                .with_kb(self.kb()),
+                .with_kb(self.kb())
+                .with_settings(factory_root(&self.workspace)),
             ),
         }
     }
@@ -723,6 +725,35 @@ async fn event_loop(
     Ok(())
 }
 
+/// Asks the forge about every request again and again, for the badges and for
+/// auto-merge. A stop ends it at once, except during a merge, which is finished and
+/// recorded first.
+pub async fn follow_requests<D: FoundryDb + 'static>(
+    executor: Arc<Executor<D>>,
+    repo: Repo<D>,
+    every: Duration,
+    statuses: mpsc::Sender<Reply>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut poller = StatusPoller::new(repo);
+    let probe_for = |pull: &_| executor.probe_for(pull);
+    loop {
+        let seen = tokio::select! {
+            _ = stop.changed() => return,
+            seen = poller.poll(&probe_for) => seen,
+        };
+        // A store or forge error is tried again at the next poll.
+        let _ = executor.auto_merge(&seen).await;
+        if statuses.send(Reply::PrStatuses(seen)).await.is_err() {
+            return;
+        }
+        tokio::select! {
+            _ = stop.changed() => return,
+            () = tokio::time::sleep(every) => {}
+        }
+    }
+}
+
 async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
     let mut runtime = Runtime::start(workspace).await?;
     let mut events = runtime.subscribe();
@@ -745,20 +776,14 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     }
     let mut running = JoinSet::new();
     let (statuses, statused) = mpsc::channel(1);
-    let badges = {
-        let executor = executor.clone();
-        let mut poller = StatusPoller::new(runtime.repo().clone());
-        let every = Duration::from_secs(runtime.config.ci_poll_secs);
-        tokio::spawn(async move {
-            loop {
-                let seen = poller.poll(&|pull| executor.probe_for(pull)).await;
-                if statuses.send(Reply::PrStatuses(seen)).await.is_err() {
-                    break;
-                }
-                tokio::time::sleep(every).await;
-            }
-        })
-    };
+    let (stop, stopped) = watch::channel(false);
+    let following = tokio::spawn(follow_requests(
+        executor.clone(),
+        runtime.repo().clone(),
+        Duration::from_secs(runtime.config.ci_poll_secs),
+        statuses,
+        stopped,
+    ));
     let mut libraries = runtime.watch_activities(ACTIVITIES_CHECK);
     let outcome = event_loop(
         &runtime,
@@ -770,8 +795,8 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
         statused,
     )
     .await;
-    badges.abort();
-    let _ = badges.await;
+    let _ = stop.send(true);
+    let _ = following.await;
     // A merge already under way is finished and recorded before the database closes.
     while running.join_next().await.is_some() {}
     drop((executor, events, libraries));

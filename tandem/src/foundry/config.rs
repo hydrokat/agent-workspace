@@ -54,9 +54,10 @@ const NUMBERS: [&str; 4] = [
     "ci_fix_cap",
 ];
 
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 13] = [
     "sign_in",
     "agy_permissions",
+    "auto_merge",
     "models",
     "max_workers",
     "token_budget",
@@ -120,6 +121,9 @@ pub struct FactoryConfig {
     /// What `agy` may do without asking. More than `sandboxed` also needs the user's
     /// confirmation.
     pub agy_permissions: AgyPermissions,
+    /// Whether requests that passed everything are merged without asking. It also needs
+    /// the user's confirmation.
+    pub auto_merge: bool,
     pub models: RoleModels,
     pub max_workers: u32,
     pub token_budget: u64,
@@ -138,6 +142,7 @@ impl Default for FactoryConfig {
         Self {
             sign_in: SignIn::ApiKey,
             agy_permissions: AgyPermissions::Sandboxed,
+            auto_merge: false,
             models: RoleModels::default(),
             max_workers: 5,
             token_budget: 500_000,
@@ -494,6 +499,11 @@ impl FactoryConfig {
         Ok(Self {
             sign_in: sign_in(&table)?,
             agy_permissions: agy_permissions(&table)?,
+            auto_merge: match table.get("auto_merge") {
+                None => defaults.auto_merge,
+                Some(Value::Boolean(on)) => *on,
+                Some(_) => return Err(invalid("auto_merge", "must be true or false")),
+            },
             models: models(&table)?,
             max_workers: small("max_workers", defaults.max_workers, MAX_WORKERS)?,
             token_budget: number(&table, "token_budget", TOKEN_BUDGET)?
@@ -560,6 +570,13 @@ impl FactoryConfig {
             (Some("models"), role, rendered)
         } else if ["sign_in", "agy_permissions"].contains(&key) {
             (None, key, Some(quoted()))
+        } else if key == "auto_merge" {
+            let on = match value {
+                "on" => true,
+                "off" => false,
+                _ => return Err(invalid("auto_merge", "must be on or off")),
+            };
+            (None, key, Some(on.to_string()))
         } else if let Some(number) = NUMBERS.iter().find(|n| **n == key) {
             let parsed: i64 = value
                 .parse()

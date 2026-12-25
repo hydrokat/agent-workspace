@@ -40,7 +40,7 @@ const NUMBERS: [&str; 4] = [
     "review_cycle_cap",
     "ci_fix_cap",
 ];
-const ROWS: usize = 4 + MODEL_ROLES.len() + NUMBERS.len();
+const ROWS: usize = 5 + MODEL_ROLES.len() + NUMBERS.len();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -49,6 +49,7 @@ enum Row {
     GeminiKey,
     Antigravity,
     AgyPermissions,
+    AutoMerge,
     Number(usize),
 }
 
@@ -62,7 +63,8 @@ impl Row {
                 0 => Self::GeminiKey,
                 1 => Self::Antigravity,
                 2 => Self::AgyPermissions,
-                i => Self::Number(i - 3),
+                3 => Self::AutoMerge,
+                i => Self::Number(i - 4),
             },
         }
     }
@@ -74,11 +76,18 @@ fn warning(setting: Confirmation) -> &'static str {
         Confirmation::SignIn(_) => "⚠ Claude's terms do not allow claude.ai login for agents.",
         Confirmation::AgyPermissions(AgyPermissions::Skip) => {
             "⚠ agy asks nothing and has no sandbox: it can write any file you can, change \
-             .git and .factory, and push or call gh through a shell."
+             .git and .factory, and push or call gh through a shell. Leave auto-merge off \
+             with it."
         }
         Confirmation::AgyPermissions(_) => {
             "⚠ agy decides for itself what to do. In tests it created and overwrote files \
              outside its worktree."
+        }
+        Confirmation::AutoMerge => {
+            "⚠ The Foundry will merge its own pull requests without asking, once every \
+             review has passed and every CI check is green on the reviewed commit. This \
+             includes any that are ready now. A request with no CI checks, a conflict or a \
+             missing approval still waits for you."
         }
     }
 }
@@ -189,6 +198,9 @@ impl SettingsOverlay {
                 Confirmation::AgyPermissions(self.config.agy_permissions),
                 self.confirmed.agy_permissions,
             ),
+            Row::AutoMerge if self.config.auto_merge => {
+                (Confirmation::AutoMerge, self.confirmed.auto_merge)
+            }
             _ => return None,
         };
         (setting.needed() && !confirmed).then_some(setting)
@@ -234,6 +246,10 @@ impl SettingsOverlay {
                 let current = self.config.agy_permissions;
                 let at = PERMISSIONS.iter().position(|p| *p == current);
                 set("agy_permissions", cycled(&PERMISSIONS, at, step).name())
+            }
+            Row::AutoMerge => {
+                let next = if self.config.auto_merge { "off" } else { "on" };
+                set("auto_merge", next)
             }
             Row::GeminiKey | Row::Antigravity | Row::Number(_) => SettingsOutcome::Pending,
         }
@@ -340,6 +356,14 @@ impl SettingsOverlay {
                 }
                 labelled("agy permissions", &value)
             }
+            Row::AutoMerge => {
+                let value = match (self.config.auto_merge, self.asking(row)) {
+                    (false, _) => "off",
+                    (true, None) => "on",
+                    (true, Some(_)) => "on (not confirmed, so off)",
+                };
+                labelled("Auto-merge", value)
+            }
             Row::Number(i) if row == self.row() && !self.input.is_empty() => {
                 labelled(NUMBERS[i], &format!("{}_", self.input))
             }
@@ -360,6 +384,7 @@ impl SettingsOverlay {
             match row {
                 Row::Model(0) => add("Models".into(), plain, false),
                 Row::GeminiKey => add("Gemini roles".into(), plain, false),
+                Row::AutoMerge => add("Merging".into(), plain, false),
                 Row::Number(0) => add("Limits".into(), plain, false),
                 _ => {}
             }

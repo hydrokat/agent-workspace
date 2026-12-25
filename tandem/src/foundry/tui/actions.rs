@@ -17,6 +17,7 @@ use crate::foundry::forge::gh::GhCli;
 use crate::foundry::forge::glab::GlabCli;
 use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
+use crate::foundry::orchestrator::auto_merge::{self, Checkout};
 use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
 use crate::foundry::orchestrator::merge::{self, MergeProbe, NextStep, Readiness};
@@ -37,11 +38,11 @@ use crate::foundry::runner::provider::{Antigravity, KEY_CHANGED};
 use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
 use crate::foundry::runner::settings::Confirmation;
 use crate::foundry::runner::{AgentRunner, STARTED};
+use crate::foundry::store::FoundryDb;
 use crate::foundry::store::bootstrap::factory_root;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::sync::MarkdownSync;
-use crate::foundry::store::{FoundryDb, FoundryDbError};
 use crate::foundry::tui::inspect_overlay::{read_end, read_tail};
 use crate::prs::gated_merge::{self, ForceMergeAck, MergeError, MergeGateEvidence, MergeTarget};
 use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
@@ -126,6 +127,7 @@ pub enum Action {
 pub struct Confirmed {
     pub sign_in: bool,
     pub agy_permissions: bool,
+    pub auto_merge: bool,
 }
 
 #[derive(Debug)]
@@ -182,13 +184,14 @@ fn system_probe(path: &Path, provider: ItemProvider) -> Option<Arc<dyn MergeProb
 }
 
 /// The pushes, requests, comments and merges the Activity panel lists.
-const HOST_ACTIONS: [&str; 10] = [
+const HOST_ACTIONS: [&str; 11] = [
     "forge.push_branch",
     "forge.create_pr",
     "forge.post_review",
     "forge.rerun_failed_ci",
     "merge.user_executed",
     "merge.force_executed",
+    "merge.auto_executed",
     "merge.completed",
     "merge.failed",
     "merge.sent_back",
@@ -576,6 +579,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
                 sign_in: holds(Confirmation::SignIn(config.sign_in)).await?,
                 agy_permissions: holds(Confirmation::AgyPermissions(config.agy_permissions))
                     .await?,
+                auto_merge: holds(Confirmation::AutoMerge).await?,
             },
             config: Box::new(config),
         })
@@ -583,11 +587,17 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
 
     async fn set_setting(&self, key: &str, value: &str) -> Result<Reply, String> {
         let factory_dir = factory_root(&self.workspace);
-        if key == "agy_permissions" && value == AgyPermissions::Sandboxed.name() {
-            for mode in [AgyPermissions::Auto, AgyPermissions::Skip] {
-                let id = Confirmation::AgyPermissions(mode).id();
-                self.repo.delete::<AuditRecord>(&id).await.map_err(text)?;
-            }
+        let withdrawn: &[Confirmation] = match (key, value) {
+            ("agy_permissions", "sandboxed") => &[
+                Confirmation::AgyPermissions(AgyPermissions::Auto),
+                Confirmation::AgyPermissions(AgyPermissions::Skip),
+            ],
+            ("auto_merge", "off") => &[Confirmation::AutoMerge],
+            _ => &[],
+        };
+        for confirmation in withdrawn {
+            let id = confirmation.id();
+            self.repo.delete::<AuditRecord>(&id).await.map_err(text)?;
         }
         FactoryConfig::set(&factory_dir, key, value).map_err(text)?;
         self.repo
@@ -1091,6 +1101,28 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         (self.probes)(Path::new(&repository.path), provider)
     }
 
+    /// Merges a request that passed everything, when the user has turned that on.
+    /// `seen` is what the last poll of the forge found. Nothing is merged from an
+    /// agent's terminal.
+    pub async fn auto_merge(&self, seen: &BTreeMap<String, PrStatus>) -> Result<(), String> {
+        if self.agent_refusal().is_some() {
+            return Ok(());
+        }
+        let checkout = |pull: &PullRequestRecord| {
+            let path = repository_of(&self.workspace, &pull.id)?.path;
+            let remote = remote::origin(&path)?;
+            Some(Checkout {
+                probe: self.probe_for(pull)?,
+                runner: (self.merge_runners)(remote.provider),
+                path,
+                remote,
+            })
+        };
+        auto_merge::step(&self.repo, &factory_root(&self.workspace), seen, &checkout)
+            .await
+            .map_err(text)
+    }
+
     /// The forge of the repository `pr_id` belongs to.
     async fn probe(&self, pr_id: &str) -> Result<Arc<dyn MergeProbe>, String> {
         let pull: PullRequestRecord = self
@@ -1154,7 +1186,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         .await
         {
             Ok(_) => {
-                self.record_merged(&pr_id).await.map_err(text)?;
+                merge::record_merged(&self.repo, &pr_id)
+                    .await
+                    .map_err(text)?;
                 Ok(Reply::Said(format!("Merged {label}.")))
             }
             Err(MergeError::ShaMismatch) => Ok(self
@@ -1188,10 +1222,12 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         let said = match step {
             NextStep::WaitForCi => {
                 merge::wait_for_ci(&self.repo, pr_id).await.map_err(text)?;
-                format!(
-                    "Waiting for CI on {label}. A card says when it finishes; nothing is merged \
-                     by itself."
-                )
+                let then = if auto_merge::is_on(&self.repo, &factory_root(&self.workspace)).await {
+                    "auto-merge is on, so it is merged once everything has passed."
+                } else {
+                    "nothing is merged by itself."
+                };
+                format!("Waiting for CI on {label}. A card says when it finishes; {then}")
             }
             NextStep::RerunCi => {
                 let probe = self.probe(pr_id).await?;
@@ -1228,19 +1264,6 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         Ok(Reply::Said(said))
     }
 
-    async fn record_merged(&self, pr_id: &str) -> Result<(), FoundryDbError> {
-        let pull = self
-            .repo
-            .update::<PullRequestRecord>(pr_id, |p| p.state = PrState::Merged)
-            .await?;
-        if let Some(task) = pull.and_then(|p| p.task) {
-            self.repo
-                .update::<TaskRecord>(&task, |t| t.status = TaskStatus::Merged)
-                .await?;
-        }
-        Ok(())
-    }
-
     async fn force_merge(
         &self,
         pr_id: &str,
@@ -1273,7 +1296,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         )
         .await
         .map_err(text)?;
-        self.record_merged(pr_id).await.map_err(text)?;
+        merge::record_merged(&self.repo, pr_id)
+            .await
+            .map_err(text)?;
         Ok(Reply::Said(format!("Force merged {label}.")))
     }
 

@@ -5,7 +5,8 @@
 //! Foundry recorded for that head. The verdict is [`Readiness::Ready`],
 //! [`Readiness::NotReady`] with the steps the user can take, or
 //! [`Readiness::Blocked`], which no step merges. Nothing here merges: the
-//! dashboard merges through `prs::gated_merge` with the checked head pinned.
+//! dashboard and [`super::auto_merge`] merge through `prs::gated_merge` with the
+//! checked head pinned.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,12 +18,12 @@ use super::state_machine::OrchestratorError;
 use crate::foundry::forge::{
     Check, ForgeClient, ForgeError, MergeState, Mergeable, ReviewDecision, outbound, summarize,
 };
-use crate::foundry::store::FoundryDb;
 use crate::foundry::store::models::{
     Actor, ActorKind, PrState, PullRequestRecord, QuestionKind, QuestionRecord, QuestionStatus,
     ReviewCycleRecord, ReviewVerdict, TaskRecord, TaskStatus, VcsProvider,
 };
 use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
 use crate::prs::CiStatus;
 use crate::prs::gated_merge::{MergeGateEvidence, StagingGate};
 
@@ -385,6 +386,21 @@ pub async fn readiness<D: FoundryDb>(
     } else {
         Readiness::NotReady { evidence, reasons }
     })
+}
+
+/// Marks the request and its task as merged.
+pub async fn record_merged<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+) -> Result<(), FoundryDbError> {
+    let pull = repo
+        .update::<PullRequestRecord>(pr_id, |p| p.state = PrState::Merged)
+        .await?;
+    if let Some(task) = pull.and_then(|p| p.task) {
+        repo.update::<TaskRecord>(&task, |t| t.status = TaskStatus::Merged)
+            .await?;
+    }
+    Ok(())
 }
 
 fn user() -> Actor {

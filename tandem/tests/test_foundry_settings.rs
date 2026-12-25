@@ -290,7 +290,7 @@ async fn the_overlay_edits_one_setting_at_a_time() {
         }]
     };
     assert_eq!(press(&mut app, KeyCode::Right), set("sign_in", "bedrock"));
-    for _ in 0..9 {
+    for _ in 0..10 {
         press(&mut app, KeyCode::Down);
     }
     assert!(typed(&mut app, "12").is_empty());
@@ -836,4 +836,34 @@ fn the_keychain_saves_replaces_and_removes_the_key() {
     item.remove().unwrap();
     assert_eq!(item.read().unwrap(), None);
     security(&["delete-keychain"]);
+}
+
+#[tokio::test]
+async fn auto_merge_is_off_until_its_warning_is_accepted() {
+    let mut app = overlay(AgyPermissions::Sandboxed, "not used", KeySource::NotSet);
+    go_to(&mut app, 9);
+    assert!(screen(&mut app).contains("Auto-merge        off"));
+    let on = |value: &str| Action::SetSetting {
+        key: "auto_merge".into(),
+        value: value.into(),
+    };
+    assert_eq!(press(&mut app, KeyCode::Right), [on("on")]);
+
+    app.reply(settings_reply(FactoryConfig {
+        auto_merge: true,
+        ..FactoryConfig::default()
+    }));
+    app.take_actions();
+    let shown = screen(&mut app);
+    assert!(shown.contains("not confirmed, so off"), "{shown}");
+    assert!(shown.contains("green on the reviewed commit"), "{shown}");
+    typed(&mut app, "confirm");
+    assert!(press(&mut app, KeyCode::Enter).is_empty(), "the wrong word");
+    for _ in 0..7 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    typed(&mut app, "CONFIRM");
+    let confirm = Action::Confirm(Confirmation::AutoMerge);
+    assert_eq!(press(&mut app, KeyCode::Enter), [confirm]);
+    assert_eq!(press(&mut app, KeyCode::Left), [on("off")]);
 }

@@ -384,6 +384,7 @@
   "tandem/src/foundry/git/worktrees.rs",
   "tandem/src/foundry/mod.rs",
   "tandem/src/foundry/orchestrator/act.rs",
+  "tandem/src/foundry/orchestrator/auto_merge.rs",
   "tandem/src/foundry/orchestrator/build_gate.rs",
   "tandem/src/foundry/orchestrator/cleanup.rs",
   "tandem/src/foundry/orchestrator/contract.rs",
