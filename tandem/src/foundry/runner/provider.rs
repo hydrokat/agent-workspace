@@ -269,8 +269,11 @@ impl Antigravity {
         if self.key().is_some() {
             return Route::Sdk;
         }
-        let status = agy_status(self.agy.as_deref(), &self.host_env, self.status_timeout).await;
-        route(&self.host_env, status)
+        route(&self.host_env, self.agy_status().await)
+    }
+
+    pub async fn agy_status(&self) -> AgyStatus {
+        agy_status(self.agy.as_deref(), &self.host_env, self.status_timeout).await
     }
 }
 

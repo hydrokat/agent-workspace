@@ -15,9 +15,10 @@ use tandem::antigravity_setup::{Installed, Installer};
 use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, Seed};
 use tandem::foundry::runner::env::SignIn;
 use tandem::foundry::runner::events::RunnerEvent;
+use tandem::foundry::runner::installed::InstalledRunner;
 use tandem::foundry::runner::policy::{Decision, RolePolicy};
 use tandem::foundry::runner::provider::{Antigravity, route_id};
-use tandem::foundry::runner::sidecar::{InstalledRunner, SidecarCommand, StopTimings};
+use tandem::foundry::runner::sidecar::{SidecarCommand, StopTimings};
 use tandem::foundry::runner::{AgentRunRequest, AgentRunner, RunEnd, RunStatus, RunnerError};
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::models::{AuditRecord, SlotRole};
@@ -503,15 +504,19 @@ async fn tool_calls_are_answered_by_the_antigravity_policy() {
 
 #[tokio::test]
 async fn a_rejected_key_and_used_up_quota_are_named_apart() {
-    for code in ["key_rejected", "quota", "sandbox_unavailable"] {
+    for (code, failure) in [
+        (
+            "key_rejected",
+            "the API key was rejected, and agy is not installed",
+        ),
+        ("quota", "sidecar_quota"),
+        ("sandbox_unavailable", "sidecar_sandbox_unavailable"),
+    ] {
         let desk = Desk::new();
         let body = say(&json!({"type": "tandem_error", "code": code, "message": "no"})) + "exit 2";
         let (_, end) = desk.run(desk.request(), &body).await;
         assert_eq!(end.status, RunStatus::Failed);
-        assert_eq!(
-            end.failure.as_deref(),
-            Some(format!("sidecar_{code}").as_str())
-        );
+        assert_eq!(end.failure.as_deref(), Some(failure));
     }
 }
 

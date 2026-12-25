@@ -435,6 +435,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 read_only: false,
                 answers: answers_for(&repo, &task).await.unwrap_or_default(),
                 brief,
+                review_base: None,
             };
             let outcome = workers.run_worker(spec).await.map_err(|e| e.to_string());
             if outcome.is_err() {

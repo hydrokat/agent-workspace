@@ -11,6 +11,7 @@ use serde::Serialize;
 use toml::{Table, Value};
 
 use super::orchestrator::staging::{MAX_TIMEOUT_SECS, StagingConfig, valid_url};
+use super::runner::agy::AgyPermissions;
 use super::runner::env::SignIn;
 use super::store::models::{FactoryState, SlotRole};
 use super::store::{guard_symlink, private_dir, private_file};
@@ -53,8 +54,9 @@ const NUMBERS: [&str; 4] = [
     "ci_fix_cap",
 ];
 
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "sign_in",
+    "agy_permissions",
     "models",
     "max_workers",
     "token_budget",
@@ -115,6 +117,9 @@ impl RoleModels {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FactoryConfig {
     pub sign_in: SignIn,
+    /// What `agy` may do without asking. More than `sandboxed` also needs the user's
+    /// confirmation.
+    pub agy_permissions: AgyPermissions,
     pub models: RoleModels,
     pub max_workers: u32,
     pub token_budget: u64,
@@ -132,6 +137,7 @@ impl Default for FactoryConfig {
     fn default() -> Self {
         Self {
             sign_in: SignIn::ApiKey,
+            agy_permissions: AgyPermissions::Sandboxed,
             models: RoleModels::default(),
             max_workers: 5,
             token_budget: 500_000,
@@ -344,6 +350,20 @@ fn sign_in(table: &Table) -> Result<SignIn, ConfigError> {
     }
 }
 
+fn agy_permissions(table: &Table) -> Result<AgyPermissions, ConfigError> {
+    let wrong = || {
+        invalid(
+            "agy_permissions",
+            "must be \"sandboxed\", \"auto\" or \"skip\"",
+        )
+    };
+    match table.get("agy_permissions") {
+        None => Ok(AgyPermissions::default()),
+        Some(Value::String(name)) => AgyPermissions::from_name(name).ok_or_else(wrong),
+        Some(_) => Err(wrong()),
+    }
+}
+
 fn models(table: &Table) -> Result<RoleModels, ConfigError> {
     let inner = match table.get("models") {
         None => return Ok(RoleModels::default()),
@@ -473,6 +493,7 @@ impl FactoryConfig {
         };
         Ok(Self {
             sign_in: sign_in(&table)?,
+            agy_permissions: agy_permissions(&table)?,
             models: models(&table)?,
             max_workers: small("max_workers", defaults.max_workers, MAX_WORKERS)?,
             token_budget: number(&table, "token_budget", TOKEN_BUDGET)?
@@ -537,7 +558,7 @@ impl FactoryConfig {
             }
             let rendered = (value != DEFAULT_MODEL_CHOICE).then(quoted);
             (Some("models"), role, rendered)
-        } else if key == "sign_in" {
+        } else if ["sign_in", "agy_permissions"].contains(&key) {
             (None, key, Some(quoted()))
         } else if let Some(number) = NUMBERS.iter().find(|n| **n == key) {
             let parsed: i64 = value

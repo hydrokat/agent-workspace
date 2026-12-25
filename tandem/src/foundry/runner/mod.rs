@@ -5,9 +5,11 @@
 //! the official Claude Agent SDK. The [`mock::MockAgentRunner`] replays recorded events
 //! for tests. [`session::WorkerRunner`] drives a worker slot on top of a runner.
 
+pub mod agy;
 pub mod antigravity;
 pub mod env;
 pub mod events;
+pub mod installed;
 pub mod ledger;
 pub mod mock;
 pub mod policy;
@@ -15,6 +17,7 @@ pub mod provider;
 pub mod session;
 pub mod settings;
 pub mod sidecar;
+pub mod tree_guard;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -69,6 +72,8 @@ pub struct AgentRunRequest {
     /// Tokens this run may still use. `Some(0)` refuses the run.
     pub budget_tokens: Option<u64>,
     pub max_turns: u32,
+    /// The branch a reviewer compares its checkout with.
+    pub review_base: Option<String>,
     /// A session to resume.
     pub resume: Option<String>,
     /// The sign-in for this run; the runner's own when `None`.
@@ -103,6 +108,7 @@ impl AgentRunRequest {
             deadline: DEFAULT_DEADLINE,
             budget_tokens: None,
             max_turns: DEFAULT_MAX_TURNS,
+            review_base: None,
             resume: None,
             sign_in: None,
             run_env: Vec::new(),

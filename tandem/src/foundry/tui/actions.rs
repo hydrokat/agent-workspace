@@ -29,9 +29,9 @@ use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionC
 use crate::foundry::orchestrator::vcs_poller::repository_of;
 use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
 use crate::foundry::runner::env::SignIn;
+use crate::foundry::runner::installed::InstalledRunner;
 use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
 use crate::foundry::runner::settings::{confirmation_id, confirmed, needs_confirmation};
-use crate::foundry::runner::sidecar::InstalledRunner;
 use crate::foundry::runner::{AgentRunner, STARTED};
 use crate::foundry::store::bootstrap::factory_root;
 use crate::foundry::store::models::*;

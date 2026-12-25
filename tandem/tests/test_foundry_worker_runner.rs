@@ -142,6 +142,7 @@ impl Fixture {
             read_only: false,
             answers: vec![("Which crate?".to_string(), "tandem".to_string())],
             brief: None,
+            review_base: None,
         }
     }
 

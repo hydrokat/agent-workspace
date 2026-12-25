@@ -5,21 +5,19 @@
 //! run. A change anywhere else fails the run and is listed; nothing is reverted, so
 //! the user decides what to keep.
 
-use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use super::contract::ESCALATION_POLICY;
-use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::runner::policy::READ_ONLY_TOOLS;
+use crate::foundry::runner::tree_guard::{Snapshot, changed_outside, snapshot};
 use crate::foundry::runner::{
     AgentHandle, AgentRunRequest, AgentRunner, DEFAULT_DEADLINE, DEFAULT_MAX_TURNS, OutputKind,
     RunEnd, RunStatus, RunnerError, RunnerEvent,
@@ -43,7 +41,6 @@ const MAX_IDEA_CHARS: usize = 8_000;
 const MAX_NOTE_CHARS: usize = 4_000;
 const MAX_TEXT_CHARS: usize = 400;
 const MAX_PHASE_CHARS: usize = 64;
-const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const EVENT_BUFFER: usize = 64;
 
 /// What the planner is asked to do.
@@ -235,7 +232,7 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
 
         apply_end(&mut outcome, &end, timed_out);
         let after = self.status().await?;
-        outcome.outside_roots = changed_outside_roots(&before, &after);
+        outcome.outside_roots = changed_outside(&before, &after, PLANNER_ROOTS);
         if !outcome.outside_roots.is_empty() {
             outcome.status = RunStatus::Failed;
             outcome.failure = Some("outside_roots".into());
@@ -285,6 +282,7 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
         tokio::task::spawn_blocking(move || snapshot(&workspace))
             .await
             .map_err(|e| PlannerError::Git(e.to_string()))?
+            .map_err(PlannerError::Git)
     }
 
     async fn claim_slot(&self, mode: &PlannerMode) -> Result<Option<AgentSlot>, PlannerError> {
@@ -474,69 +472,6 @@ fn phase_id(raw: &str) -> Result<&str, PlannerError> {
     }
 }
 
-/// Each path `git status` reports, with a hash of what is on disk now.
-type Snapshot = BTreeMap<String, Option<String>>;
-
-fn snapshot(workspace: &Path) -> Result<Snapshot, PlannerError> {
-    let out = run_git(
-        AllowedGitSubcommand::Status,
-        &[
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-        ],
-        workspace,
-        GIT_TIMEOUT,
-    )
-    .map_err(|e| PlannerError::Git(e.to_string()))?;
-    Ok(out
-        .split('\0')
-        .filter_map(|entry| entry.get(3..))
-        .filter(|path| !path.is_empty())
-        .map(|path| (path.to_string(), content_hash(&workspace.join(path))))
-        .collect())
-}
-
-fn content_hash(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    let mut hasher = Sha256::new();
-    if meta.file_type().is_symlink() {
-        hasher.update(b"link:");
-        hasher.update(std::fs::read_link(path).ok()?.to_string_lossy().as_bytes());
-    } else if meta.is_file() {
-        let mut file = std::fs::File::open(path).ok()?;
-        io::copy(&mut file, &mut hasher).ok()?;
-    } else {
-        hasher.update(b"other");
-    }
-    Some(format!("{:x}", hasher.finalize()))
-}
-
-/// Paths whose state changed between the snapshots, outside the planner's roots.
-fn changed_outside_roots(before: &Snapshot, after: &Snapshot) -> Vec<String> {
-    let mut changed: Vec<String> = after
-        .iter()
-        .filter(|(path, hash)| before.get(*path) != Some(hash))
-        .map(|(path, _)| path.clone())
-        .chain(
-            before
-                .keys()
-                .filter(|path| !after.contains_key(*path))
-                .cloned(),
-        )
-        .filter(|path| {
-            !PLANNER_ROOTS.iter().any(|root| {
-                path.strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with('/'))
-            })
-        })
-        .collect();
-    changed.sort();
-    changed.dedup();
-    changed
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,7 +504,7 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            changed_outside_roots(&before, &after),
+            changed_outside(&before, &after, PLANNER_ROOTS),
             ["specs.md", "sprintsx/a.md"]
         );
     }
@@ -578,7 +513,7 @@ mod tests {
     fn a_file_the_run_cleaned_up_counts_as_a_change() {
         let before: Snapshot = [("src/a.rs".to_string(), Some("a".into()))].into();
         assert_eq!(
-            changed_outside_roots(&before, &Snapshot::new()),
+            changed_outside(&before, &Snapshot::new(), PLANNER_ROOTS),
             ["src/a.rs"]
         );
     }

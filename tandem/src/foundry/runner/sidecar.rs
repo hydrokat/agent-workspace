@@ -24,18 +24,17 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use crate::factory::redact::{RedactContext, redact};
-use crate::foundry::config::{FactoryConfig, Seed};
-use crate::foundry::store::models::{QuestionSeverity, SlotRole};
+use crate::foundry::store::models::{Actor, ActorKind, QuestionSeverity, SlotRole};
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, guard_symlink, private_dir, private_file};
 
+use super::agy::{self, AgyLaunch, Said};
 use super::antigravity::{KEY_SOURCE, SdkLaunch};
 use super::env::{RUN_PREFIX, SignIn, antigravity_env, sidecar_env};
 use super::events::{CompletionOutput, ReviewOutput, completion_schema, review_schema};
 use super::ledger::{ModelTokens, usage_event, write_ledger, write_run};
 use super::policy::{Decision, READ_ONLY_TOOLS, RolePolicy};
-use super::provider::{Antigravity, Provider, Route, provider_of, record_route, uses_antigravity};
-use super::settings::apply_settings;
+use super::tree_guard::{RunGuard, Snapshot, changed_outside};
 use super::{
     AgentHandle, AgentRunRequest, AgentRunner, HostCommand, OutputKind, RunControl, RunEnd,
     RunnerError, RunnerEvent, valid_run_id,
@@ -210,9 +209,10 @@ impl SidecarConfig {
 
 /// Which agent a runner's sidecar drives.
 #[derive(Debug)]
-enum Launch {
+pub(super) enum Launch {
     Claude,
     Antigravity(SdkLaunch),
+    Agy(AgyLaunch),
 }
 
 pub struct SidecarRunner<D: FoundryDb> {
@@ -227,7 +227,7 @@ impl<D: FoundryDb> SidecarRunner<D> {
         Self::launching(repo, config, Launch::Claude)
     }
 
-    fn launching(repo: Repo<D>, config: SidecarConfig, launch: Launch) -> Self {
+    pub(super) fn launching(repo: Repo<D>, config: SidecarConfig, launch: Launch) -> Self {
         let redaction = RedactContext::from_pairs(
             config
                 .host_env
@@ -354,8 +354,19 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         if !req.cwd.is_absolute() || req.write_roots.iter().any(|r| !r.is_absolute()) {
             return Err(RunnerError::InvalidRequest("paths must be absolute".into()));
         }
-        if let Launch::Antigravity(sdk) = &*self.launch {
-            sdk.prepare(&req)?;
+        let mut args = self.config.command.args.clone();
+        let mut watched = None;
+        match &*self.launch {
+            Launch::Claude => {}
+            Launch::Antigravity(sdk) => sdk.prepare(&req)?,
+            Launch::Agy(launch) => {
+                AgyLaunch::check(&req)?;
+                args.extend(launch.args(&req));
+                watched = Some(Watched {
+                    guard: launch.guard.clone(),
+                    before: look(&launch.guard).await.map_err(RunnerError::Refused)?,
+                });
+            }
         }
         let forge = self.forge_config_dir()?;
         let (log_file, log_path) = self.open_log(&req.run_id)?;
@@ -379,13 +390,17 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
                 antigravity_env(host_env, &forge, &run_env),
                 sdk.request_line(&req),
             ),
+            Launch::Agy(_) => (
+                antigravity_env(host_env, &forge, &run_env),
+                AgyLaunch::input_line(&req),
+            ),
         };
 
         write_run(&self.repo, &req, None, &[], Some(log_path.clone())).await?;
 
         let mut command = Command::new(&self.config.command.program);
         command
-            .args(&self.config.command.args)
+            .args(&args)
             .env_clear()
             .envs(env)
             .current_dir(&req.cwd)
@@ -407,7 +422,8 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         if let Some(pipe) = stdin.as_mut() {
             let mut bytes = serde_json::to_vec(&request).unwrap_or_default();
             bytes.push(b'\n');
-            if pipe.write_all(&bytes).await.is_err() {
+            // `agy` takes one turn per line and ends once its input is closed.
+            if pipe.write_all(&bytes).await.is_err() || matches!(&*self.launch, Launch::Agy(_)) {
                 stdin = None;
             }
         }
@@ -435,6 +451,8 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
             deadline: Instant::now() + req.deadline,
             req,
             policy,
+            watched,
+            pid: child.id(),
             tx: Some(tx),
             stdin,
             log,
@@ -452,153 +470,6 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         };
         tokio::spawn(driver.run(child, out_rx, control));
         Ok(handle)
-    }
-
-    async fn checkpoint_and_stop(&self, handle: &AgentHandle) -> Result<(), RunnerError> {
-        handle.request_stop();
-        handle.wait().await;
-        Ok(())
-    }
-}
-
-/// Starts each run on its model's provider. For Claude that is the sidecar runner when
-/// the agent is installed, or why it is not. Each run reports the reason, so a missing
-/// install never stops the Foundry from opening.
-pub struct InstalledRunner<D: FoundryDb> {
-    repo: Repo<D>,
-    factory_dir: PathBuf,
-    sidecar: Result<SidecarRunner<D>, String>,
-    antigravity: Antigravity,
-}
-
-impl<D: FoundryDb> InstalledRunner<D> {
-    pub fn discover(repo: Repo<D>, factory_dir: PathBuf, sign_in: SignIn) -> Self {
-        let sidecar = SidecarConfig::discover(factory_dir.clone(), sign_in)
-            .map(|config| SidecarRunner::new(repo.clone(), config))
-            .map_err(|error| error.to_string());
-        let antigravity = Antigravity::discover(factory_dir.parent().unwrap_or(&factory_dir));
-        Self {
-            repo,
-            factory_dir,
-            sidecar,
-            antigravity,
-        }
-    }
-
-    pub fn with_antigravity(mut self, antigravity: Antigravity) -> Self {
-        self.antigravity = antigravity;
-        self
-    }
-
-    async fn start_antigravity(
-        &self,
-        req: AgentRunRequest,
-        tx: mpsc::Sender<RunnerEvent>,
-    ) -> Result<AgentHandle, RunnerError> {
-        let antigravity = self
-            .antigravity
-            .ready(|step| {
-                let _ = tx.try_send(RunnerEvent::Heartbeat {
-                    activity: step.to_string(),
-                    file: None,
-                });
-            })
-            .await;
-        let route = antigravity.route().await;
-        let reason = route.reason();
-        record_route(
-            &self.repo,
-            &req,
-            Provider::Antigravity,
-            route.name(),
-            &reason,
-        )
-        .await?;
-        match route {
-            Route::Sdk => self.sdk_runner(&antigravity)?.spawn(req, tx).await,
-            Route::Agy { .. } => Err(RunnerError::NotInstalled(
-                "the Foundry's agy runner is not installed".into(),
-            )),
-            Route::Refused { .. } => Err(RunnerError::Refused(format!(
-                "{} cannot run: {reason}. Set GEMINI_API_KEY, or run `agy login` outside \
-                 the Foundry.",
-                req.model
-            ))),
-        }
-    }
-
-    /// Installs what Gemini roles need, when a role is set to a Gemini model, without
-    /// holding up the caller. Runs of those roles wait for it.
-    pub fn install_in_background(&self) {
-        let Some(installer) = self.antigravity.installer.clone() else {
-            return;
-        };
-        let uses_gemini = FactoryConfig::load(&self.factory_dir, &Seed::default())
-            .is_ok_and(|config| uses_antigravity(&config.models));
-        let needs_sdk = self.antigravity.key().is_some();
-        if uses_gemini && let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { installer.ensure(needs_sdk, |_| {}).await });
-        }
-    }
-
-    fn sdk_runner(&self, antigravity: &Antigravity) -> Result<SidecarRunner<D>, RunnerError> {
-        let missing = |why: &str| {
-            RunnerError::NotInstalled(format!("the Antigravity SDK agent cannot start: {why}"))
-        };
-        let command = antigravity.sdk.clone().map_err(|why| missing(&why))?;
-        let key = antigravity
-            .key()
-            .ok_or_else(|| missing("there is no API key"))?;
-        let launch = SdkLaunch::new(key, &antigravity.state_dir, &self.factory_dir);
-        let config = SidecarConfig {
-            command,
-            claude: PathBuf::new(),
-            factory_dir: self.factory_dir.clone(),
-            sign_in: SignIn::default(),
-            host_env: antigravity.host_env.clone(),
-            timings: antigravity.timings,
-            line_cap: DEFAULT_LINE_CAP,
-            log_cap: DEFAULT_LOG_CAP,
-        };
-        Ok(SidecarRunner::launching(
-            self.repo.clone(),
-            config,
-            Launch::Antigravity(launch),
-        ))
-    }
-}
-
-impl<D: FoundryDb> AgentRunner for InstalledRunner<D> {
-    async fn spawn(
-        &self,
-        mut req: AgentRunRequest,
-        tx: mpsc::Sender<RunnerEvent>,
-    ) -> Result<AgentHandle, RunnerError> {
-        if !valid_run_id(&req.run_id) {
-            return Err(RunnerError::InvalidRequest(format!(
-                "bad run id {:?}",
-                req.run_id
-            )));
-        }
-        apply_settings(&self.repo, &self.factory_dir, &mut req).await?;
-        if provider_of(&req.model) == Provider::Antigravity {
-            return self.start_antigravity(req, tx).await;
-        }
-        match &self.sidecar {
-            Ok(runner) => {
-                let sign_in = req.sign_in.unwrap_or_default().name();
-                record_route(
-                    &self.repo,
-                    &req,
-                    Provider::Claude,
-                    sign_in,
-                    "the role's model is a Claude one",
-                )
-                .await?;
-                runner.spawn(req, tx).await
-            }
-            Err(why) => Err(RunnerError::NotInstalled(why.clone())),
-        }
     }
 
     async fn checkpoint_and_stop(&self, handle: &AgentHandle) -> Result<(), RunnerError> {
@@ -763,6 +634,19 @@ enum Wake {
     Drained,
 }
 
+async fn look(guard: &RunGuard) -> Result<Snapshot, String> {
+    let guard = guard.clone();
+    tokio::task::spawn_blocking(move || guard.take())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// What an `agy` run must not change, and how it was before the run.
+struct Watched {
+    guard: RunGuard,
+    before: Snapshot,
+}
+
 struct Driver<D: FoundryDb> {
     repo: Repo<D>,
     launch: Arc<Launch>,
@@ -770,6 +654,8 @@ struct Driver<D: FoundryDb> {
     redaction: Arc<RedactContext>,
     req: AgentRunRequest,
     policy: RolePolicy,
+    watched: Option<Watched>,
+    pid: Option<u32>,
     tx: Option<mpsc::Sender<RunnerEvent>>,
     stdin: Option<ChildStdin>,
     log: Arc<std::sync::Mutex<RunLog>>,
@@ -858,7 +744,34 @@ impl<D: FoundryDb> Driver<D> {
         self.finish(control).await;
     }
 
+    /// Fails an `agy` run that changed something it must leave alone.
+    async fn check_watched(&mut self) {
+        let Some(watched) = self.watched.take() else {
+            return;
+        };
+        let changed = match look(&watched.guard).await {
+            Ok(after) => changed_outside(&watched.before, &after, &[]),
+            Err(why) => vec![format!("could not look: {why}")],
+        };
+        if changed.is_empty() {
+            return;
+        }
+        self.log_host(&format!("changed during the run: {}", changed.join(", ")));
+        self.preempt = false;
+        self.failure = Some("outside_worktree".to_string());
+        let actor = Actor {
+            kind: ActorKind::System,
+            id: "foundry".to_string(),
+        };
+        let details = json!({ "paths": changed });
+        let (id, action) = (self.req.run_id.clone(), "run.outside_worktree");
+        if let Err(error) = self.repo.audit(actor, action, &id, details).await {
+            self.log_host(&format!("could not record the change: {error}"));
+        }
+    }
+
     async fn finish(mut self, control: RunControl) {
+        self.check_watched().await;
         if self.rows.is_empty() && self.running.total() > 0 {
             self.running.model = self.req.model.clone();
             self.rows = vec![self.running.clone()];
@@ -932,6 +845,12 @@ impl<D: FoundryDb> Driver<D> {
             return;
         }
         let text: String = text.chars().take(MAX_USER_MESSAGE).collect();
+        if matches!(&*self.launch, Launch::Agy(_)) {
+            self.log_host(&format!(
+                "agy takes no notes during a run; not sent: {text}"
+            ));
+            return;
+        }
         self.log_host(&format!("note to the agent: {text}"));
         self.control(json!({"type": "user_message", "text": text}))
             .await;
@@ -948,6 +867,9 @@ impl<D: FoundryDb> Driver<D> {
     async fn begin_stop(&mut self) {
         if self.stopping.is_some() {
             return;
+        }
+        if matches!(&*self.launch, Launch::Agy(_)) {
+            kill_group(self.pid, Signal::Interrupt);
         }
         self.control(json!({"type": "interrupt"})).await;
         self.stopping = Some((
@@ -989,16 +911,33 @@ impl<D: FoundryDb> Driver<D> {
             return;
         };
         let value = Value::Object(map);
+        if !matches!(&*self.launch, Launch::Agy(_)) {
+            return self.on_message(&value).await;
+        }
+        for said in agy::read_line(&value) {
+            match said {
+                Said::Message(message) => self.on_message(&message).await,
+                Said::Note(note) => self.log_host(&note),
+                Said::Failed(code, why) => {
+                    if self.stopping.is_none() {
+                        self.fail(code, &why).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn on_message(&mut self, value: &Value) {
         match value
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default()
         {
-            "system" => self.on_system(&value).await,
-            "assistant" => self.on_assistant(&value).await,
-            "result" => self.on_result(&value).await,
-            "tandem_permission_request" => self.on_permission(&value).await,
-            "tandem_decision" => self.on_decision(&value).await,
+            "system" => self.on_system(value).await,
+            "assistant" => self.on_assistant(value).await,
+            "result" => self.on_result(value).await,
+            "tandem_permission_request" => self.on_permission(value).await,
+            "tandem_decision" => self.on_decision(value).await,
             "tandem_ready"
                 if value.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) =>
             {
@@ -1038,6 +977,7 @@ impl<D: FoundryDb> Driver<D> {
                 sign_in.api_key_sources()
             }
             Launch::Antigravity(_) => &[KEY_SOURCE],
+            Launch::Agy(_) => &[agy::LOGIN],
         };
         if !expected.contains(&source) {
             let why = format!("the agent signed in with {source:?}, not one of {expected:?}");
@@ -1230,6 +1170,7 @@ impl<D: FoundryDb> Driver<D> {
             match &*self.launch {
                 Launch::Claude => self.policy.decide(tool, &input),
                 Launch::Antigravity(_) => self.policy.decide_antigravity(tool, &input),
+                Launch::Agy(_) => Decision::Deny("agy decides by its own rules".into()),
             }
         };
         let reply = match &decision {
@@ -1334,6 +1275,7 @@ fn result_usage(value: &Value, model: &str) -> Vec<ModelTokens> {
 
 #[derive(Clone, Copy)]
 enum Signal {
+    Interrupt,
     Term,
     Kill,
 }
@@ -1344,6 +1286,7 @@ fn kill_group(pid: Option<u32>, signal: Signal) {
     if let Some(pgid) = pid.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1) {
         use nix::sys::signal::{Signal as Sig, killpg};
         let sig = match signal {
+            Signal::Interrupt => Sig::SIGINT,
             Signal::Term => Sig::SIGTERM,
             Signal::Kill => Sig::SIGKILL,
         };

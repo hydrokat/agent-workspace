@@ -1342,6 +1342,11 @@ fn collect_files_with_ext(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     files
 }
 
+/// Google's terms allow running the unmodified `agy` on whole tasks from another tool, so
+/// the Foundry's `agy` runner, and nothing else, may ask it for machine-readable output
+/// (`knowledgebase/architecture-decisions/factory-provider-terms.md`, 2026-12-25).
+const AGY_RUNNER: &str = "foundry/runner/agy.rs";
+
 pub fn check_no_noninteractive_ai_argv(src_dir: &Path) -> Vec<String> {
     let mut violations = Vec::new();
     let flag_tokens = [
@@ -1356,9 +1361,13 @@ pub fn check_no_noninteractive_ai_argv(src_dir: &Path) -> Vec<String> {
         if rel.to_string_lossy().replace('\\', "/") == "factory/sdk/claude_sdk.rs" {
             continue;
         }
+        let agy_runner = rel.to_string_lossy().replace('\\', "/") == AGY_RUNNER;
         let content = fs::read_to_string(&file).unwrap_or_default();
         for (line_no, line) in content.lines().enumerate() {
             for token in flag_tokens {
+                if agy_runner && ["\"--output-format\"", "\"stream-json\""].contains(&token) {
+                    continue;
+                }
                 if line.contains(token) {
                     violations.push(format!(
                         "{}:{}: non-interactive AI CLI flag {token}",
@@ -1434,6 +1443,69 @@ pub fn check_no_headless_symbols(roots: &[(&Path, &[&str])]) -> Vec<String> {
         }
     }
     violations
+}
+
+/// `agy` alone may use its login: the Foundry never names the files or keychain entries
+/// that hold it.
+pub fn check_no_agy_credentials(src_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    for file in collect_rs_files(src_dir) {
+        let rel = file.strip_prefix(src_dir).unwrap_or(&file).to_path_buf();
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if !rel_str.starts_with("foundry/") && rel_str != "antigravity_setup.rs" {
+            continue;
+        }
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            let line = line.to_ascii_lowercase();
+            for token in [
+                ".gemini",
+                "oauth_creds",
+                "google_accounts",
+                "find-generic-password",
+            ] {
+                if line.contains(token) {
+                    violations.push(format!(
+                        "{}:{}: refers to agy's login ({token})",
+                        rel.display(),
+                        line_no + 1
+                    ));
+                }
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn the_foundry_never_refers_to_agys_login() {
+    let src = manifest_dir().join("src");
+    assert_eq!(check_no_agy_credentials(&src), Vec::<String>::new());
+
+    let tmp = std::env::temp_dir().join(format!("tos_guard_creds_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(tmp.join("foundry")).unwrap();
+    fs::write(
+        tmp.join("foundry/a.rs"),
+        "fn x() { read(home.join(\".gemini/oauth_creds.json\")); }",
+    )
+    .unwrap();
+    assert_eq!(check_no_agy_credentials(&tmp).len(), 2);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn only_the_agy_runner_may_ask_for_machine_readable_output() {
+    let tmp = std::env::temp_dir().join(format!("tos_guard_stream_{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(tmp.join("foundry/runner")).unwrap();
+    let flags = "const A: [&str; 2] = [\"--output-format\", \"stream-json\"];";
+    fs::write(tmp.join(AGY_RUNNER), flags).unwrap();
+    assert_eq!(check_no_noninteractive_ai_argv(&tmp), Vec::<String>::new());
+    fs::write(tmp.join("foundry/runner/other.rs"), flags).unwrap();
+    assert_eq!(check_no_noninteractive_ai_argv(&tmp).len(), 2);
+    fs::remove_file(tmp.join("foundry/runner/other.rs")).unwrap();
+    fs::write(tmp.join(AGY_RUNNER), "const A: &str = \"--print\";").unwrap();
+    assert_eq!(check_no_noninteractive_ai_argv(&tmp).len(), 1);
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]

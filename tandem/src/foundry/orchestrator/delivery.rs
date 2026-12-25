@@ -1008,6 +1008,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             read_only: role == SlotRole::Reviewer,
             answers,
             brief: Some(brief),
+            review_base: (role == SlotRole::Reviewer).then(|| self.config.base_branch.clone()),
         };
         match self.workers.run_worker(spec).await {
             Ok(outcome) => Ok(Ok((slot, outcome))),

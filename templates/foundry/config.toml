@@ -10,6 +10,11 @@
 # first). Credentials stay in your environment.
 sign_in = "api_key"
 
+# What agy (Gemini roles on your Google login) may do without asking:
+# "sandboxed" edits its own worktree only. "auto" and "skip" can change files
+# outside it, and count as "sandboxed" until you confirm them in /settings.
+agy_permissions = "sandboxed"
+
 # How many agents may work at once, the integrator included (1 to 16).
 max_workers = {max_workers}
 

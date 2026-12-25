@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use common::TempDir;
 use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, MODELS, Seed};
 use tandem::foundry::runner::env::{SignIn, antigravity_env, sidecar_env};
+use tandem::foundry::runner::installed::InstalledRunner;
 use tandem::foundry::runner::provider::{
     AgyStatus, Antigravity, Provider, Route, agy_status, find_agy, provider_of, route, route_id,
 };
-use tandem::foundry::runner::sidecar::{InstalledRunner, StopTimings};
+use tandem::foundry::runner::sidecar::StopTimings;
 use tandem::foundry::runner::{AgentRunRequest, AgentRunner, RunnerError};
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::models::{ActorKind, AuditRecord, SlotRole};
@@ -360,7 +361,10 @@ async fn no_key_routes_to_the_agy_login_and_says_why() {
     let error = desk
         .spawn("run-1", antigravity(&[("GOOGLE_API_KEY", KEY)], Some(agy)))
         .await;
-    assert!(matches!(error, RunnerError::NotInstalled(_)), "{error}");
+    assert!(
+        error.to_string().contains("not a git repository"),
+        "{error}"
+    );
     let record = desk.recorded("run-1").await.unwrap();
     assert_eq!(record.details["route"], "agy");
     let reason = record.details["reason"].as_str().unwrap();

@@ -116,6 +116,8 @@ pub struct WorkerSpec {
     /// What this run is for beyond the task: the request to review, or the review
     /// findings or CI log to fix. It is quoted to the agent as data.
     pub brief: Option<String>,
+    /// The branch a review compares its checkout with.
+    pub review_base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -358,6 +360,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         } else {
             OutputKind::Completion
         };
+        req.review_base = spec.review_base.clone();
         req.deadline = self.config.job_timeout;
         req.max_turns = self.config.max_turns;
         req.run_env = vec![
