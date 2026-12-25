@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use super::env::SignIn;
+use super::provider::{Provider, provider_of};
 use super::{AgentRunRequest, RunnerError};
 use crate::factory::broker::terms::{AuthType, lookup};
 use crate::foundry::config::{FactoryConfig, Seed};
@@ -31,7 +32,7 @@ pub async fn confirmed<D: FoundryDb>(repo: &Repo<D>, sign_in: SignIn) -> Result<
     Ok(record.is_some())
 }
 
-/// Sets the run's sign-in and model, or refuses the run.
+/// Sets the run's model, and for Claude its sign-in, or refuses the run.
 pub async fn apply_settings<D: FoundryDb>(
     repo: &Repo<D>,
     factory_dir: &Path,
@@ -39,15 +40,19 @@ pub async fn apply_settings<D: FoundryDb>(
 ) -> Result<(), RunnerError> {
     let config = FactoryConfig::load(factory_dir, &Seed::default())
         .map_err(|e| RunnerError::Refused(e.to_string()))?;
+    if let Some(model) = config.models.for_role(req.role) {
+        req.model = model.to_string();
+    }
+    if provider_of(&req.model) == Provider::Antigravity {
+        req.sign_in = None;
+        return Ok(());
+    }
     if needs_confirmation(config.sign_in) && !confirmed(repo, config.sign_in).await? {
         return Err(RunnerError::Refused(
             "Claude's terms do not allow this sign-in for agents. Confirm it in /settings, \
              or choose another."
                 .to_string(),
         ));
-    }
-    if let Some(model) = config.models.for_role(req.role) {
-        req.model = model.to_string();
     }
     req.sign_in = Some(config.sign_in);
     Ok(())

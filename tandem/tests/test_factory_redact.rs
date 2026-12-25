@@ -66,6 +66,14 @@ fn user_actor() -> Actor {
 }
 
 #[test]
+fn keeps_words_that_only_look_like_a_gemini_key() {
+    let ctx = RedactContext::new();
+    for text in ["see FAQ.md", "AQ.txt", "AQ. Next sentence"] {
+        assert_eq!(redact(text, &ctx).as_str(), text);
+    }
+}
+
+#[test]
 fn redacts_fixed_token_formats() {
     let ctx = RedactContext::new();
     let cases = [
@@ -75,6 +83,7 @@ fn redacts_fixed_token_formats() {
         ("github_pat", "pat=github_pat_11ABCDEF0123456789_xyz"),
         ("slack", "bot=xoxb-1234567890-1234567890-abcdef"),
         ("aws", "aws_id=AKIAIOSFODNN7EXAMPLE"),
+        ("gemini", "key=AQ.TestOnly_TestOnly-TestOnly"),
         (
             "bearer",
             "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",

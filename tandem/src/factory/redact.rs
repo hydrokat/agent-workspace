@@ -301,6 +301,8 @@ fn scan_fixed_tokens(text: &str, spans: &mut Vec<Span>) {
                 }
                 let min_suffix = if text[i..].starts_with("AKIA") {
                     12
+                } else if text[i..].starts_with("AQ.") {
+                    20
                 } else if text[i..].starts_with("sk-") {
                     8
                 } else {
@@ -356,6 +358,7 @@ fn match_token_prefix(rest: &str) -> Option<usize> {
         "glpat-",
         "AKIA",
         "AIza",
+        "AQ.",
         "sk-",
     ];
     PREFIXES

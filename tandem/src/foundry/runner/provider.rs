@@ -1,0 +1,245 @@
+//! Picks what a run is started with: Claude, or for a Gemini model the Antigravity SDK
+//! or the user's own `agy` login.
+//!
+//! The choice is made before each run and recorded with it. `agy` is asked only
+//! whether it is signed in: its exit code is read, never its output or its files.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::process::{Child, Command};
+
+use crate::foundry::store::models::{Actor, ActorKind, AuditRecord};
+use crate::foundry::store::repo::Repo;
+use crate::foundry::store::{FoundryDb, FoundryDbError};
+
+use super::AgentRunRequest;
+use super::env::login_env;
+
+/// The variable that holds the user's Gemini API key.
+pub const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Claude,
+    Antigravity,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+pub fn provider_of(model: &str) -> Provider {
+    if model.starts_with("gemini-") {
+        Provider::Antigravity
+    } else {
+        Provider::Claude
+    }
+}
+
+/// Whether `agy` can run on the user's own login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgyStatus {
+    SignedIn,
+    SignedOut,
+    /// `agy login --status` did not answer in time.
+    TimedOut,
+    /// There is no `agy` that may be used, or it did not start.
+    Missing,
+}
+
+/// How an Antigravity run is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    Sdk,
+    Agy { reason: String },
+    Refused { reasons: Vec<String> },
+}
+
+impl Route {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Sdk => "sdk",
+            Self::Agy { .. } => "agy",
+            Self::Refused { .. } => "refused",
+        }
+    }
+
+    /// Why this route was taken.
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Sdk => format!("{GEMINI_KEY_VAR} is set"),
+            Self::Agy { reason } => reason.clone(),
+            Self::Refused { reasons } => reasons.join(", and "),
+        }
+    }
+}
+
+fn key_present(host_env: &[(String, String)]) -> bool {
+    host_env
+        .iter()
+        .any(|(name, value)| name == GEMINI_KEY_VAR && !value.trim().is_empty())
+}
+
+pub fn route(host_env: &[(String, String)], agy: AgyStatus) -> Route {
+    if key_present(host_env) {
+        return Route::Sdk;
+    }
+    let no_key = format!("{GEMINI_KEY_VAR} is not set");
+    let why = match agy {
+        AgyStatus::SignedIn => return Route::Agy { reason: no_key },
+        AgyStatus::SignedOut => "agy is not signed in",
+        AgyStatus::TimedOut => "agy did not say in time whether it is signed in",
+        AgyStatus::Missing => "agy is not installed",
+    };
+    Route::Refused {
+        reasons: vec![no_key, why.to_string()],
+    }
+}
+
+/// The first `agy` on `path_var` or in `extra_dirs` that is not part of the workspace,
+/// so a repository cannot supply its own.
+pub fn find_agy(path_var: &str, extra_dirs: &[PathBuf], workspace: &Path) -> Option<PathBuf> {
+    let workspace = workspace.canonicalize().ok()?;
+    std::env::split_paths(path_var)
+        .chain(extra_dirs.iter().cloned())
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("agy"))
+        .filter(|found| crate::web_deps::is_executable(found))
+        .filter_map(|found| found.canonicalize().ok())
+        .find(|found| !found.starts_with(&workspace))
+}
+
+/// Asks `agy` whether the user is signed in, stopping it and its children at `timeout`.
+pub async fn agy_status(
+    agy: Option<&Path>,
+    host_env: &[(String, String)],
+    timeout: Duration,
+) -> AgyStatus {
+    let Some(agy) = agy else {
+        return AgyStatus::Missing;
+    };
+    let mut command = Command::new(agy);
+    command
+        .args(["login", "--status"])
+        .env_clear()
+        .envs(login_env(host_env))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let Ok(child) = command.spawn() else {
+        return AgyStatus::Missing;
+    };
+    wait_for_status(child, timeout).await
+}
+
+async fn wait_for_status(mut child: Child, timeout: Duration) -> AgyStatus {
+    #[cfg(unix)]
+    let group = child.id().and_then(|id| i32::try_from(id).ok());
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) if status.success() => AgyStatus::SignedIn,
+        Ok(_) => AgyStatus::SignedOut,
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(group) = group {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(group),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            let _ = child.kill().await;
+            AgyStatus::TimedOut
+        }
+    }
+}
+
+/// What an Antigravity run is chosen from.
+#[derive(Clone)]
+pub struct Antigravity {
+    pub host_env: Vec<(String, String)>,
+    pub agy: Option<PathBuf>,
+    pub status_timeout: Duration,
+}
+
+impl fmt::Debug for Antigravity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Antigravity")
+            .field("agy", &self.agy)
+            .field("status_timeout", &self.status_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Antigravity {
+    pub fn discover(workspace: &Path) -> Self {
+        let host_env: Vec<(String, String)> = std::env::vars().collect();
+        let var = |name: &str| {
+            host_env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        let local: Vec<PathBuf> = var("HOME")
+            .map(|home| Path::new(&home).join(".local/bin"))
+            .into_iter()
+            .collect();
+        Self {
+            agy: find_agy(&var("PATH").unwrap_or_default(), &local, workspace),
+            host_env,
+            status_timeout: STATUS_TIMEOUT,
+        }
+    }
+
+    /// The route for the next run. `agy` is asked only when there is no key.
+    pub async fn route(&self) -> Route {
+        if key_present(&self.host_env) {
+            return Route::Sdk;
+        }
+        let status = agy_status(self.agy.as_deref(), &self.host_env, self.status_timeout).await;
+        route(&self.host_env, status)
+    }
+}
+
+/// The id of the audit record that holds a run's route.
+pub fn route_id(run_id: &str) -> String {
+    format!("route:{run_id}")
+}
+
+/// Records what a run is about to be started with. The run must not start if this fails.
+pub async fn record_route<D: FoundryDb>(
+    repo: &Repo<D>,
+    req: &AgentRunRequest,
+    provider: Provider,
+    route: &str,
+    reason: &str,
+) -> Result<(), FoundryDbError> {
+    repo.put(AuditRecord {
+        id: route_id(&req.run_id),
+        at: repo.now(),
+        actor: Actor {
+            kind: ActorKind::System,
+            id: "foundry".to_string(),
+        },
+        action: "run.route".to_string(),
+        subject: req.run_id.clone(),
+        details: json!({
+            "provider": provider.name(),
+            "route": route,
+            "reason": reason,
+            "model": req.model,
+        }),
+    })
+    .await
+}

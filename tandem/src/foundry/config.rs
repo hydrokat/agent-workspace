@@ -30,7 +30,7 @@ const DEFAULT_STAGING_TIMEOUT: u64 = 120;
 const MAX_TEXT_LEN: usize = 200;
 
 /// The models a role can be set to.
-pub const MODELS: [&str; 7] = [
+pub const MODELS: [&str; 11] = [
     "claude-fable-5-2",
     "claude-opus-5-6",
     "claude-opus-5-5",
@@ -38,6 +38,10 @@ pub const MODELS: [&str; 7] = [
     "claude-sonnet-5-6",
     "claude-sonnet-4-6",
     "claude-haiku-5-5",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-helium",
 ];
 /// What a role is set to when it uses the Foundry's own default.
 pub const DEFAULT_MODEL_CHOICE: &str = "default";
@@ -411,9 +415,10 @@ fn edited(source: &str, table: Option<&str>, name: &str, value: Option<&str>) ->
 }
 
 fn key_shaped(value: &str) -> bool {
-    ["sk-", "AKIA", "ghp_", "AIza"]
-        .iter()
-        .any(|prefix| value.contains(prefix))
+    value.starts_with("AQ.")
+        || ["sk-", "AKIA", "ghp_", "AIza"]
+            .iter()
+            .any(|prefix| value.contains(prefix))
 }
 
 fn forge(table: &Table) -> Result<Forge, ConfigError> {

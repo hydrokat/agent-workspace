@@ -32,6 +32,7 @@ use super::env::{RUN_PREFIX, SignIn, sidecar_env};
 use super::events::{CompletionOutput, ReviewOutput, completion_schema, review_schema};
 use super::ledger::{ModelTokens, usage_event, write_ledger, write_run};
 use super::policy::{Decision, READ_ONLY_TOOLS, RolePolicy};
+use super::provider::{Antigravity, Provider, Route, provider_of, record_route};
 use super::settings::apply_settings;
 use super::{
     AgentHandle, AgentRunRequest, AgentRunner, HostCommand, OutputKind, RunControl, RunEnd,
@@ -431,12 +432,14 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
     }
 }
 
-/// The sidecar runner when the agent is installed, or why it is not. Each run
-/// reports the reason, so a missing install never stops the Foundry from opening.
+/// Starts each run on its model's provider. For Claude that is the sidecar runner when
+/// the agent is installed, or why it is not. Each run reports the reason, so a missing
+/// install never stops the Foundry from opening.
 pub struct InstalledRunner<D: FoundryDb> {
     repo: Repo<D>,
     factory_dir: PathBuf,
     sidecar: Result<SidecarRunner<D>, String>,
+    antigravity: Antigravity,
 }
 
 impl<D: FoundryDb> InstalledRunner<D> {
@@ -444,11 +447,44 @@ impl<D: FoundryDb> InstalledRunner<D> {
         let sidecar = SidecarConfig::discover(factory_dir.clone(), sign_in)
             .map(|config| SidecarRunner::new(repo.clone(), config))
             .map_err(|error| error.to_string());
+        let antigravity = Antigravity::discover(factory_dir.parent().unwrap_or(&factory_dir));
         Self {
             repo,
             factory_dir,
             sidecar,
+            antigravity,
         }
+    }
+
+    pub fn with_antigravity(mut self, antigravity: Antigravity) -> Self {
+        self.antigravity = antigravity;
+        self
+    }
+
+    async fn start_antigravity(&self, req: &AgentRunRequest) -> Result<AgentHandle, RunnerError> {
+        let route = self.antigravity.route().await;
+        let reason = route.reason();
+        record_route(
+            &self.repo,
+            req,
+            Provider::Antigravity,
+            route.name(),
+            &reason,
+        )
+        .await?;
+        Err(match route {
+            Route::Sdk => {
+                RunnerError::NotInstalled("the Antigravity SDK agent is not installed".into())
+            }
+            Route::Agy { .. } => {
+                RunnerError::NotInstalled("the Foundry's agy runner is not installed".into())
+            }
+            Route::Refused { .. } => RunnerError::Refused(format!(
+                "{} cannot run: {reason}. Set GEMINI_API_KEY, or run `agy login` outside \
+                 the Foundry.",
+                req.model
+            )),
+        })
     }
 }
 
@@ -458,9 +494,29 @@ impl<D: FoundryDb> AgentRunner for InstalledRunner<D> {
         mut req: AgentRunRequest,
         tx: mpsc::Sender<RunnerEvent>,
     ) -> Result<AgentHandle, RunnerError> {
+        if !valid_run_id(&req.run_id) {
+            return Err(RunnerError::InvalidRequest(format!(
+                "bad run id {:?}",
+                req.run_id
+            )));
+        }
         apply_settings(&self.repo, &self.factory_dir, &mut req).await?;
+        if provider_of(&req.model) == Provider::Antigravity {
+            return self.start_antigravity(&req).await;
+        }
         match &self.sidecar {
-            Ok(runner) => runner.spawn(req, tx).await,
+            Ok(runner) => {
+                let sign_in = req.sign_in.unwrap_or_default().name();
+                record_route(
+                    &self.repo,
+                    &req,
+                    Provider::Claude,
+                    sign_in,
+                    "the role's model is a Claude one",
+                )
+                .await?;
+                runner.spawn(req, tx).await
+            }
             Err(why) => Err(RunnerError::NotInstalled(why.clone())),
         }
     }

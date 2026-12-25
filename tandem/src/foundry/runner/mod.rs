@@ -10,6 +10,7 @@ pub mod events;
 pub mod ledger;
 pub mod mock;
 pub mod policy;
+pub mod provider;
 pub mod session;
 pub mod settings;
 pub mod sidecar;
