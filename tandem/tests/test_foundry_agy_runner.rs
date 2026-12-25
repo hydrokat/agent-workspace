@@ -13,11 +13,13 @@ use std::time::Duration;
 use common::TempDir;
 use serde_json::{Value, json};
 use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, Seed};
-use tandem::foundry::runner::agy::{AgyPermissions, confirmation_id};
+use tandem::foundry::runner::agy::AgyPermissions;
 use tandem::foundry::runner::env::SignIn;
 use tandem::foundry::runner::events::RunnerEvent;
+use tandem::foundry::runner::gemini_key::NoKeyStore;
 use tandem::foundry::runner::installed::InstalledRunner;
 use tandem::foundry::runner::provider::{Antigravity, route_id};
+use tandem::foundry::runner::settings::Confirmation;
 use tandem::foundry::runner::sidecar::{SidecarCommand, StopTimings};
 use tandem::foundry::runner::{
     AgentHandle, AgentRunRequest, AgentRunner, OutputKind, RunEnd, RunStatus, RunnerError,
@@ -145,6 +147,8 @@ impl Desk {
                 status_timeout: Duration::from_secs(10),
                 sdk: Ok(sdk),
                 installer: None,
+                keys: Arc::new(NoKeyStore),
+                saved_key: Ok(None),
                 state_dir: self.dir.path().join("state"),
                 timings: StopTimings {
                     after_interrupt: quick,
@@ -196,7 +200,7 @@ impl Desk {
 
     async fn confirm(&self, mode: AgyPermissions) {
         let record = AuditRecord {
-            id: confirmation_id(mode),
+            id: Confirmation::AgyPermissions(mode).id(),
             at: self.repo.now(),
             actor: Actor {
                 kind: ActorKind::User,
@@ -318,6 +322,7 @@ async fn a_run_is_sandboxed_and_keeps_the_prompt_and_secrets_out_of_sight() {
         "command(git push)".to_string(),
         "command(gh)".into(),
         "command(glab)".into(),
+        "command(security)".into(),
         format!("write_file({}/.git)", main.display()),
         format!("write_file({}/.factory/config.toml)", main.display()),
         format!("write_file({}/.agents)", tree.display()),
@@ -335,7 +340,7 @@ async fn a_run_is_sandboxed_and_keeps_the_prompt_and_secrets_out_of_sight() {
     let (route, reason) = desk.route().await;
     assert_eq!(route, "agy");
     assert!(
-        reason.contains("not set") && reason.contains("sandboxed"),
+        reason.contains("no Gemini API key") && reason.contains("sandboxed"),
         "{reason}"
     );
 }
@@ -657,6 +662,7 @@ async fn live_a_coder_and_a_reviewer_finish_on_the_real_agy() {
         .retain(|(name, _)| name != "GEMINI_API_KEY");
     antigravity.agy = Some(agy);
     antigravity.installer = None;
+    antigravity.keys = Arc::new(NoKeyStore);
     let runner = InstalledRunner::discover(desk.repo.clone(), desk.factory(), SignIn::ApiKey)
         .with_antigravity(antigravity);
 

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::TempDir;
 use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, MODELS, Seed};
 use tandem::foundry::runner::env::{SignIn, antigravity_env, sidecar_env};
+use tandem::foundry::runner::gemini_key::NoKeyStore;
 use tandem::foundry::runner::installed::InstalledRunner;
 use tandem::foundry::runner::provider::{
     AgyStatus, Antigravity, Provider, Route, agy_status, find_agy, provider_of, route, route_id,
@@ -326,6 +327,8 @@ fn antigravity(env: &[(&str, &str)], agy: Option<PathBuf>) -> Antigravity {
         status_timeout: Duration::from_secs(10),
         sdk: Err("it is not installed".into()),
         installer: None,
+        keys: Arc::new(NoKeyStore),
+        saved_key: Ok(None),
         state_dir: "/nonexistent".into(),
         timings: StopTimings::default(),
     }

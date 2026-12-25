@@ -25,7 +25,8 @@ const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 /// Directories and files an agent may never write, even inside a write root.
 const PROTECTED_DIRS: &[&str] = &[".claude", ".git", ".factory"];
 const PROTECTED_FILES: &[&str] = &[".mcp.json"];
-const FORGE_PROGRAMS: &[&str] = &["gh", "glab"];
+/// The forge tools, and the one that reads the keychain, where the Gemini key is saved.
+const FORGE_PROGRAMS: &[&str] = &["gh", "glab", "security"];
 const FORGE_GIT_COMMANDS: &[&str] = &["push", "remote", "send-email", "credential"];
 const PREFIXES: &[&str] = &[
     "sudo", "env", "command", "exec", "nohup", "time", "xargs", "nice", "timeout", "builtin",

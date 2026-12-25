@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{AuditRecord, SlotRole};
+use crate::foundry::store::models::SlotRole;
 use crate::foundry::store::repo::Repo;
 
+use super::settings::Confirmation;
 use super::sidecar::output_schema;
 use super::tree_guard::RunGuard;
 use super::{AgentRunRequest, OutputKind, RunnerError};
@@ -55,26 +56,17 @@ impl AgyPermissions {
     }
 }
 
-/// The id of the audit record that holds the user's confirmation of a mode.
-pub fn confirmation_id(mode: AgyPermissions) -> String {
-    format!("confirm:agy-permissions:{}", mode.name())
-}
-
 /// The mode for the next run: the one asked for if the user confirmed it, or else
 /// [`AgyPermissions::Sandboxed`].
 pub async fn allowed_permissions<D: FoundryDb>(
     repo: &Repo<D>,
     asked: AgyPermissions,
 ) -> Result<AgyPermissions, RunnerError> {
-    if asked == AgyPermissions::Sandboxed
-        || repo
-            .get::<AuditRecord>(&confirmation_id(asked))
-            .await?
-            .is_some()
-    {
-        return Ok(asked);
+    if Confirmation::AgyPermissions(asked).holds(repo).await? {
+        Ok(asked)
+    } else {
+        Ok(AgyPermissions::Sandboxed)
     }
-    Ok(AgyPermissions::Sandboxed)
 }
 
 /// Everything a run with `agy` needs besides its request.
@@ -136,7 +128,7 @@ impl AgyLaunch {
 
     /// Every strict setting is sent each time: one that is left out keeps the user's value.
     fn settings(&self, req: &AgentRunRequest) -> Value {
-        let mut deny: Vec<String> = ["git push", "gh", "glab"]
+        let mut deny: Vec<String> = ["git push", "gh", "glab", "security"]
             .iter()
             .map(|command| format!("command({command})"))
             .collect();

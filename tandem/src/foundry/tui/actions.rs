@@ -28,10 +28,14 @@ use crate::foundry::orchestrator::scheduler::TaskScheduler;
 use crate::foundry::orchestrator::state_machine::{OrchestratorError, TransitionCommand};
 use crate::foundry::orchestrator::vcs_poller::repository_of;
 use crate::foundry::orchestrator::{Orchestrator, TransitionRequest};
+use crate::foundry::runner::agy::AgyPermissions;
+use crate::foundry::runner::antigravity_status::{AntigravityStatus, antigravity_status};
 use crate::foundry::runner::env::SignIn;
+use crate::foundry::runner::gemini_key::GeminiKey;
 use crate::foundry::runner::installed::InstalledRunner;
+use crate::foundry::runner::provider::{Antigravity, KEY_CHANGED};
 use crate::foundry::runner::session::{RunnerConfig, WorkerRunner};
-use crate::foundry::runner::settings::{confirmation_id, confirmed, needs_confirmation};
+use crate::foundry::runner::settings::Confirmation;
 use crate::foundry::runner::{AgentRunner, STARTED};
 use crate::foundry::store::bootstrap::factory_root;
 use crate::foundry::store::models::*;
@@ -105,19 +109,32 @@ pub enum Action {
         key: String,
         value: String,
     },
-    /// The user typed CONFIRM for a sign-in the provider's terms make risky.
-    ConfirmSignIn,
+    /// The user typed CONFIRM for a setting that needs it.
+    Confirm(Confirmation),
+    SaveGeminiKey(GeminiKey),
+    RemoveGeminiKey,
+    /// How the next run of a Gemini role starts, asked while the settings are open.
+    AntigravityStatus,
+    /// Enter on the Antigravity row: install what is missing.
+    InstallAntigravity,
     /// The Activity panel is open: what are the agents and the host doing?
     Activity,
+}
+
+/// Which of the chosen settings may take effect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Confirmed {
+    pub sign_in: bool,
+    pub agy_permissions: bool,
 }
 
 #[derive(Debug)]
 pub enum Reply {
     Settings {
         config: Box<FactoryConfig>,
-        /// Whether the chosen sign-in may start agents.
-        confirmed: bool,
+        confirmed: Confirmed,
     },
+    Antigravity(AntigravityStatus),
     Said(String),
     Failed(String),
     ConfirmForceMerge {
@@ -284,14 +301,16 @@ pub struct Executor<D: FoundryDb, R: AgentRunner + 'static = InstalledRunner<D>>
     merge_runners: MergeRunners,
     probes: Probes,
     ci_fix_cap: u32,
+    antigravity: Option<Antigravity>,
 }
 
 impl<D: FoundryDb> Executor<D> {
     pub fn new(repo: Repo<D>, sync: Arc<MarkdownSync<D>>, workspace: PathBuf) -> Self {
         let factory_dir = factory_root(&workspace);
-        let agents = InstalledRunner::discover(repo.clone(), factory_dir, SignIn::ApiKey);
-        agents.install_in_background();
-        Self::with_agents(repo, sync, workspace, Arc::new(agents))
+        let agents = InstalledRunner::discover(repo.clone(), factory_dir.clone(), SignIn::ApiKey);
+        let antigravity = agents.antigravity().clone();
+        antigravity.install_in_background(&factory_dir);
+        Self::with_agents(repo, sync, workspace, Arc::new(agents)).with_antigravity(antigravity)
     }
 }
 
@@ -353,7 +372,14 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             merge_runners: Arc::new(gated_merge::default_merge_runner),
             probes: Arc::new(system_probe),
             ci_fix_cap: FactoryConfig::default().ci_fix_cap,
+            antigravity: None,
         }
+    }
+
+    /// What the settings show and change for Gemini roles.
+    pub fn with_antigravity(mut self, antigravity: Antigravity) -> Self {
+        self.antigravity = Some(antigravity);
+        self
     }
 
     /// How plans are linted; `specs.py lint` unless a test says otherwise.
@@ -524,7 +550,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
     async fn record_refused_setting(&self, action: &Action) {
         let subject = match action {
             Action::SetSetting { key, .. } => key.chars().take(64).collect(),
-            Action::ConfirmSignIn => "sign_in".to_string(),
+            Action::Confirm(confirmation) => confirmation.setting().to_string(),
+            Action::SaveGeminiKey(_) | Action::RemoveGeminiKey => "gemini_key".to_string(),
             _ => return,
         };
         let agent = Actor {
@@ -537,42 +564,97 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             .await;
     }
 
+    fn config(&self) -> Result<FactoryConfig, String> {
+        FactoryConfig::load(&factory_root(&self.workspace), &Seed::default()).map_err(text)
+    }
+
     async fn settings_reply(&self) -> Result<Reply, String> {
-        let config =
-            FactoryConfig::load(&factory_root(&self.workspace), &Seed::default()).map_err(text)?;
-        let confirmed = !needs_confirmation(config.sign_in)
-            || confirmed(&self.repo, config.sign_in).await.map_err(text)?;
+        let config = self.config()?;
+        let holds = async |setting: Confirmation| setting.holds(&self.repo).await.map_err(text);
         Ok(Reply::Settings {
+            confirmed: Confirmed {
+                sign_in: holds(Confirmation::SignIn(config.sign_in)).await?,
+                agy_permissions: holds(Confirmation::AgyPermissions(config.agy_permissions))
+                    .await?,
+            },
             config: Box::new(config),
-            confirmed,
         })
     }
 
     async fn set_setting(&self, key: &str, value: &str) -> Result<Reply, String> {
-        FactoryConfig::set(&factory_root(&self.workspace), key, value).map_err(text)?;
+        let factory_dir = factory_root(&self.workspace);
+        if key == "agy_permissions" && value == AgyPermissions::Sandboxed.name() {
+            for mode in [AgyPermissions::Auto, AgyPermissions::Skip] {
+                let id = Confirmation::AgyPermissions(mode).id();
+                self.repo.delete::<AuditRecord>(&id).await.map_err(text)?;
+            }
+        }
+        FactoryConfig::set(&factory_dir, key, value).map_err(text)?;
         self.repo
             .audit(user(), "settings.changed", key, json!({ "value": value }))
             .await
             .map_err(text)?;
+        if key.starts_with("models.")
+            && let Some(antigravity) = &self.antigravity
+        {
+            antigravity.install_in_background(&factory_dir);
+        }
         self.settings_reply().await
     }
 
-    async fn confirm_sign_in(&self) -> Result<Reply, String> {
-        let config =
-            FactoryConfig::load(&factory_root(&self.workspace), &Seed::default()).map_err(text)?;
-        if needs_confirmation(config.sign_in) {
+    async fn confirm(&self, setting: Confirmation) -> Result<Reply, String> {
+        if setting.needed() {
             self.repo
                 .put(AuditRecord {
-                    id: confirmation_id(config.sign_in),
+                    id: setting.id(),
                     at: self.repo.now(),
                     actor: user(),
-                    action: "settings.confirm_sign_in".to_string(),
-                    subject: config.sign_in.name().to_string(),
+                    action: format!("settings.confirm_{}", setting.setting()),
+                    subject: setting.value().to_string(),
                     details: json!({}),
                 })
                 .await
                 .map_err(text)?;
         }
+        self.settings_reply().await
+    }
+
+    fn antigravity(&self) -> Result<&Antigravity, String> {
+        self.antigravity
+            .as_ref()
+            .ok_or_else(|| "Antigravity is not set up here.".to_string())
+    }
+
+    async fn antigravity_status(&self) -> Result<Reply, String> {
+        let models = self.config()?.models;
+        antigravity_status(self.antigravity()?, &self.repo, &models)
+            .await
+            .map(Reply::Antigravity)
+            .map_err(text)
+    }
+
+    /// Saves the key, or removes it. The record says only which of the two.
+    async fn change_gemini_key(&self, key: Option<GeminiKey>) -> Result<Reply, String> {
+        let antigravity = self.antigravity()?;
+        let keys = antigravity.keys.clone();
+        let done = if key.is_some() { "saved" } else { "removed" };
+        tokio::task::spawn_blocking(move || match &key {
+            Some(key) => keys.save(key),
+            None => keys.remove(),
+        })
+        .await
+        .map_err(text)??;
+        self.repo
+            .audit(user(), KEY_CHANGED, done, json!({}))
+            .await
+            .map_err(text)?;
+        antigravity.install_in_background(&factory_root(&self.workspace));
+        self.settings_reply().await
+    }
+
+    async fn install_antigravity(&self) -> Result<Reply, String> {
+        self.antigravity()?
+            .install_in_background(&factory_root(&self.workspace));
         self.settings_reply().await
     }
 
@@ -608,7 +690,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Abort => self.abort().await,
             Action::OpenSettings => self.settings_reply().await,
             Action::SetSetting { key, value } => self.set_setting(&key, &value).await,
-            Action::ConfirmSignIn => self.confirm_sign_in().await,
+            Action::Confirm(setting) => self.confirm(setting).await,
+            Action::SaveGeminiKey(key) => self.change_gemini_key(Some(key)).await,
+            Action::RemoveGeminiKey => self.change_gemini_key(None).await,
+            Action::AntigravityStatus => self.antigravity_status().await,
+            Action::InstallAntigravity => self.install_antigravity().await,
             Action::Inspect { slot } => self
                 .tail(slot)
                 .await

@@ -7,8 +7,10 @@
 
 pub mod agy;
 pub mod antigravity;
+pub mod antigravity_status;
 pub mod env;
 pub mod events;
+pub mod gemini_key;
 pub mod installed;
 pub mod ledger;
 pub mod mock;

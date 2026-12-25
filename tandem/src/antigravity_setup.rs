@@ -650,6 +650,11 @@ impl Installer {
         self.status.subscribe()
     }
 
+    /// What the last install gave, unless one is running.
+    pub fn installed(&self) -> Option<Installed> {
+        self.last.try_lock().ok()?.clone()
+    }
+
     /// Waits until the SDK, or else `agy`, is there or has failed to install, and passes
     /// each step to `see`.
     pub async fn ensure(&self, needs_sdk: bool, see: impl Fn(&str)) -> Installed {

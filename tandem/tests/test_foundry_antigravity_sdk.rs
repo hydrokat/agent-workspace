@@ -15,6 +15,7 @@ use tandem::antigravity_setup::{Installed, Installer};
 use tandem::foundry::config::{CONFIG_FILE, FactoryConfig, Seed};
 use tandem::foundry::runner::env::SignIn;
 use tandem::foundry::runner::events::RunnerEvent;
+use tandem::foundry::runner::gemini_key::NoKeyStore;
 use tandem::foundry::runner::installed::InstalledRunner;
 use tandem::foundry::runner::policy::{Decision, RolePolicy};
 use tandem::foundry::runner::provider::{Antigravity, route_id};
@@ -340,6 +341,8 @@ impl Desk {
             status_timeout: Duration::from_secs(5),
             sdk,
             installer: None,
+            keys: Arc::new(NoKeyStore),
+            saved_key: Ok(None),
             state_dir: self.dir.path().join("state"),
             timings: StopTimings {
                 after_interrupt: Duration::from_millis(300),

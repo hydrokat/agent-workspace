@@ -10,6 +10,9 @@
 # first). Credentials stay in your environment.
 sign_in = "api_key"
 
+# Gemini roles use the API key you save in /settings (kept in the macOS keychain),
+# then GEMINI_API_KEY, then agy on your Google login.
+#
 # What agy (Gemini roles on your Google login) may do without asking:
 # "sandboxed" edits its own worktree only. "auto" and "skip" can change files
 # outside it, and count as "sandboxed" until you confirm them in /settings.

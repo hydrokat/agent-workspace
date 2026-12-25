@@ -16,7 +16,7 @@ use super::agy::{self, AgyLaunch};
 use super::antigravity::SdkLaunch;
 use super::env::SignIn;
 use super::provider::{
-    AgyStatus, Antigravity, Provider, Route, provider_of, record_route, uses_antigravity,
+    AgyStatus, Antigravity, KEY_REJECTED, Provider, Route, provider_of, record_route,
 };
 use super::settings::apply_settings;
 use super::sidecar::{
@@ -74,6 +74,12 @@ impl<D: FoundryDb> InstalledRunner<D> {
                 });
             })
             .await;
+        if let Err(why) = &antigravity.saved_key {
+            return Err(RunnerError::Refused(format!(
+                "The Gemini API key saved in /settings could not be read: {why}. Unlock the \
+                 keychain, or save the key again."
+            )));
+        }
         let route = antigravity.route().await;
         let reason = route.reason();
         record_route(
@@ -88,8 +94,8 @@ impl<D: FoundryDb> InstalledRunner<D> {
             Route::Sdk => self.start_sdk(antigravity, req, tx).await,
             Route::Agy { .. } => self.agy(&antigravity).spawn(req, tx, &reason).await,
             Route::Refused { .. } => Err(RunnerError::Refused(format!(
-                "{} cannot run: {reason}. Set GEMINI_API_KEY, or run `agy login` outside \
-                 the Foundry.",
+                "{} cannot run: {reason}. Set the key in /settings, or run `agy login` \
+                 outside the Foundry.",
                 req.model
             ))),
         }
@@ -135,18 +141,8 @@ impl<D: FoundryDb> InstalledRunner<D> {
         Ok(handle)
     }
 
-    /// Installs what Gemini roles need, when a role is set to a Gemini model, without
-    /// holding up the caller. Runs of those roles wait for it.
-    pub fn install_in_background(&self) {
-        let Some(installer) = self.antigravity.installer.clone() else {
-            return;
-        };
-        let uses_gemini = FactoryConfig::load(&self.factory_dir, &Seed::default())
-            .is_ok_and(|config| uses_antigravity(&config.models));
-        let needs_sdk = self.antigravity.key().is_some();
-        if uses_gemini && let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { installer.ensure(needs_sdk, |_| {}).await });
-        }
+    pub fn antigravity(&self) -> &Antigravity {
+        &self.antigravity
     }
 
     fn sdk_runner(&self, antigravity: &Antigravity) -> Result<SidecarRunner<D>, RunnerError> {
@@ -303,7 +299,7 @@ async fn sdk_then_agy<D: FoundryDb>(
     let why_not = match status {
         AgyStatus::SignedIn => {
             let (tx, events) = mpsc::channel(64);
-            match agy.spawn(req.clone(), tx, "the API key was rejected").await {
+            match agy.spawn(req.clone(), tx, KEY_REJECTED).await {
                 Ok(run) => {
                     let mut end = relay.follow(&run, events).await;
                     end.failure = end.failure.map(|why| format!("key_rejected, then {why}"));
@@ -316,7 +312,7 @@ async fn sdk_then_agy<D: FoundryDb>(
         AgyStatus::TimedOut => "agy did not say in time whether it is signed in".to_string(),
         AgyStatus::Missing => "agy is not installed".to_string(),
     };
-    let reason = format!("the API key was rejected, and {why_not}");
+    let reason = format!("{KEY_REJECTED}, and {why_not}");
     let failure =
         match record_route(&agy.repo, &req, Provider::Antigravity, "refused", &reason).await {
             Ok(()) => reason,

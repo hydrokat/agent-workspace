@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::process::{Child, Command};
 
 use crate::antigravity_setup::Installer;
-use crate::foundry::config::RoleModels;
+use crate::foundry::config::{FactoryConfig, RoleModels, Seed};
 use crate::foundry::store::models::{Actor, ActorKind, AuditRecord, SlotRole};
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
@@ -22,10 +22,15 @@ use crate::foundry::store::{FoundryDb, FoundryDbError};
 use super::AgentRunRequest;
 use super::antigravity::locate_sdk;
 use super::env::login_env;
+use super::gemini_key::{GeminiKey, KeySource, KeyStore, system_store};
 use super::sidecar::{SidecarCommand, StopTimings};
 
 /// The variable that holds the user's Gemini API key.
 pub const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
+/// How the reason of a run that fell back to `agy` starts.
+pub const KEY_REJECTED: &str = "the API key was rejected";
+/// The audit action for saving or removing the key in `/settings`.
+pub const KEY_CHANGED: &str = "settings.antigravity_key";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +101,7 @@ impl Route {
     /// Why this route was taken.
     pub fn reason(&self) -> String {
         match self {
-            Self::Sdk => format!("{GEMINI_KEY_VAR} is set"),
+            Self::Sdk => "a Gemini API key is set".to_string(),
             Self::Agy { reason } => reason.clone(),
             Self::Refused { reasons } => reasons.join(", and "),
         }
@@ -114,7 +119,7 @@ pub fn route(host_env: &[(String, String)], agy: AgyStatus) -> Route {
     if key_in(host_env).is_some() {
         return Route::Sdk;
     }
-    let no_key = format!("{GEMINI_KEY_VAR} is not set");
+    let no_key = format!("no Gemini API key is set in /settings or {GEMINI_KEY_VAR}");
     let why = match agy {
         AgyStatus::SignedIn => return Route::Agy { reason: no_key },
         AgyStatus::SignedOut => "agy is not signed in",
@@ -203,6 +208,9 @@ async fn wait_for_status(mut child: Child, timeout: Duration) -> AgyStatus {
 #[derive(Clone)]
 pub struct Antigravity {
     pub host_env: Vec<(String, String)>,
+    pub keys: Arc<dyn KeyStore>,
+    /// The key in `keys`, once it has been read.
+    pub saved_key: Result<Option<GeminiKey>, String>,
     pub agy: Option<PathBuf>,
     pub status_timeout: Duration,
     /// How the SDK sidecar is started, or why it cannot be.
@@ -241,6 +249,8 @@ impl Antigravity {
             agy: find_agy(&var("PATH").unwrap_or_default(), &local, workspace),
             installer: Installer::for_workspace(workspace, &host_env).map(Arc::new),
             host_env,
+            keys: system_store(),
+            saved_key: Ok(None),
             status_timeout: STATUS_TIMEOUT,
             sdk: locate_sdk().ok_or_else(|| "it is not installed".to_string()),
             state_dir: crate::registry::resolve_state_dir().join("foundry-antigravity"),
@@ -250,18 +260,60 @@ impl Antigravity {
 
     /// Waits for what the next run needs to be installed, passing on each step.
     pub async fn ready(&self, see: impl Fn(&str)) -> Self {
-        let mut ready = self.clone();
+        let mut ready = self.with_saved_key().await;
         if let Some(installer) = &self.installer {
-            let installed = installer.ensure(self.key().is_some(), see).await;
+            let installed = installer.ensure(ready.key().is_some(), see).await;
             ready.sdk = installed.sdk;
             ready.agy = installed.agy.ok().or(ready.agy);
         }
         ready
     }
 
-    /// The user's Gemini API key.
+    /// The same, with the key read from the keychain and what is installed by now.
+    pub async fn with_saved_key(&self) -> Self {
+        let keys = self.keys.clone();
+        let mut now = self.clone();
+        now.saved_key = tokio::task::spawn_blocking(move || keys.read())
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Some(installed) = self.installer.as_ref().and_then(|i| i.installed()) {
+            now.sdk = installed.sdk;
+            now.agy = installed.agy.ok().or(now.agy);
+        }
+        now
+    }
+
+    /// Installs what Gemini roles need, when a role is set to a Gemini model, without
+    /// holding up the caller. Runs of those roles wait for it.
+    pub fn install_in_background(&self, factory_dir: &Path) {
+        let Some(installer) = self.installer.clone() else {
+            return;
+        };
+        let uses_gemini = FactoryConfig::load(factory_dir, &Seed::default())
+            .is_ok_and(|config| uses_antigravity(&config.models));
+        if uses_gemini && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let antigravity = self.clone();
+            runtime.spawn(async move {
+                let needs_sdk = antigravity.with_saved_key().await.key().is_some();
+                installer.ensure(needs_sdk, |_| {}).await
+            });
+        }
+    }
+
+    /// The user's Gemini API key: the one saved in `/settings`, or else the environment's.
     pub fn key(&self) -> Option<&str> {
-        key_in(&self.host_env)
+        match &self.saved_key {
+            Ok(Some(key)) => Some(key.expose()),
+            _ => key_in(&self.host_env),
+        }
+    }
+
+    pub fn key_source(&self) -> KeySource {
+        match &self.saved_key {
+            Ok(Some(_)) => KeySource::Saved,
+            _ if self.key().is_some() => KeySource::Environment,
+            _ => KeySource::NotSet,
+        }
     }
 
     /// The route for the next run. `agy` is asked only when there is no key.

@@ -274,7 +274,12 @@ describe('repo-level runtime reference guard', () => {
               line.includes('"python3"'));
           const isSdkEnvDenylist =
             rel === 'tandem/src/factory/sdk/session.rs' && line.trim() === '"PYTHONPATH",';
-          if (!isFactoryTargetSkillOrLockfile && !isSdkEnvDenylist) {
+          // Google ships the Antigravity SDK for Python only, so the Foundry installs a
+          // Python of its own for it. tandem itself still needs none.
+          const isAntigravitySdk =
+            ['tandem/src/antigravity_setup.rs', 'tandem/src/foundry/runner/antigravity.rs'].includes(rel) ||
+            (rel.startsWith('tandem/src/') && /Antigravity SDK|sidecar-antigravity/.test(line));
+          if (!isFactoryTargetSkillOrLockfile && !isSdkEnvDenylist && !isAntigravitySdk) {
             violations.push(`${rel}:${idx + 1}: ${line.trim()}`);
           }
         }

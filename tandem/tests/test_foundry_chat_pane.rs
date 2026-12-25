@@ -652,6 +652,7 @@ fn said(replies: &[Reply]) -> String {
             Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),
             Reply::Settings { .. } => "settings".to_string(),
+            Reply::Antigravity(_) => "antigravity".to_string(),
             Reply::PrStatuses(_) | Reply::Activity { .. } => String::new(),
         })
         .collect::<Vec<_>>()
