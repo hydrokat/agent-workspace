@@ -232,6 +232,69 @@ fn newer_models_are_only_reported_within_the_same_family() {
 }
 
 #[test]
+fn a_missing_model_is_replaced_by_the_default_then_by_the_same_vendor() {
+    let ws = TempWs::new("missing");
+    let store = FactoryStore::new(&ws.root);
+    store.ensure().unwrap();
+    let mut settings = FactorySettings::default();
+    let tiers = settings.model_tiers.get_mut("agy").unwrap();
+    tiers.economy = "gemini-2.0-flash-lite".to_string();
+
+    let recommended = |ids: &[&str]| {
+        let catalog: Vec<Model> = ids.iter().map(|id| model(id)).collect();
+        let runner = |_: &str| -> Result<Vec<Model>, AdapterError> { Ok(catalog.clone()) };
+        verify_configured_models(&["agy"], &settings, &store.root, true, &runner)
+            .items
+            .iter()
+            .find(|i| i.tier == ModelTier::Economy)
+            .and_then(|i| i.recommended_model())
+            .map(str::to_string)
+    };
+
+    assert_eq!(
+        recommended(&[
+            "claude-opus-5-5-low",
+            "gemini-4-carbon-low",
+            "gemini-helium-low",
+        ])
+        .as_deref(),
+        Some("gemini-helium-low")
+    );
+    assert_eq!(
+        recommended(&["claude-opus-5-5-low", "gemini-5-neon-low"]).as_deref(),
+        Some("gemini-5-neon-low")
+    );
+    assert_eq!(
+        recommended(&["claude-opus-5-5-low"]).as_deref(),
+        Some("claude-opus-5-5-low")
+    );
+}
+
+#[test]
+fn an_older_model_is_pointed_at_the_newest_version_not_the_default() {
+    let ws = TempWs::new("newest");
+    let store = FactoryStore::new(&ws.root);
+    store.ensure().unwrap();
+    let mut settings = FactorySettings::default();
+    settings.model_tiers.get_mut("claude").unwrap().standard = "claude-sonnet-4-6".to_string();
+    let runner = |_: &str| -> Result<Vec<Model>, AdapterError> {
+        Ok(vec![
+            model("claude-sonnet-4-6"),
+            model("claude-sonnet-5-6"),
+            model("claude-sonnet-6"),
+        ])
+    };
+
+    let report = verify_configured_models(&["claude"], &settings, &store.root, true, &runner);
+    let standard = report
+        .items
+        .iter()
+        .find(|i| i.tier == ModelTier::Standard)
+        .unwrap();
+    assert_eq!(standard.recommended_model(), Some("claude-sonnet-6"));
+}
+
+#[test]
 fn claude_alias_only_catalog_covers_default_pinned_families_without_false_drift() {
     let ws = TempWs::new("aliases");
     let store = FactoryStore::new(&ws.root);
