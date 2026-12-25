@@ -275,6 +275,23 @@ fn extract_version_tuple(id: &str) -> Vec<u64> {
     nums
 }
 
+/// The model's name without its version or effort level: `gemini-carbon` for
+/// `gemini-4-carbon-high`.
+fn model_family(id: &str) -> String {
+    let lower = name_part(id).to_ascii_lowercase();
+    lower
+        .split(['-', '_', '.', ':'])
+        .filter(|part| !part.starts_with(|c: char| c.is_ascii_digit()))
+        .filter(|part| !matches!(*part, "low" | "medium" | "high" | "xhigh"))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn model_vendor(id: &str) -> String {
+    let family = model_family(id);
+    family.split('-').next().unwrap_or_default().to_string()
+}
+
 fn is_claude_alias_only(catalog: &[CatalogModel]) -> bool {
     !catalog.is_empty()
         && catalog
@@ -377,7 +394,7 @@ pub fn verify_configured_models(
                 continue;
             }
 
-            let candidates = ordered_candidates_for_tier(&catalog, tier);
+            let mut candidates = ordered_candidates_for_tier(&catalog, tier);
             let status = if alias_only {
                 if claude_alias_covers(configured, &catalog) {
                     ModelFreshnessStatus::Current
@@ -392,6 +409,7 @@ pub fn verify_configured_models(
                     let configured_ver = extract_version_tuple(configured);
                     let newer = candidates.iter().find(|c| {
                         c.id != configured
+                            && model_family(&c.id) == model_family(configured)
                             && classify_tier(&c.id, None).0 == tier
                             && extract_version_tuple(&c.id) > configured_ver
                     });
@@ -404,6 +422,17 @@ pub fn verify_configured_models(
                     }
                 }
             };
+
+            if status == ModelFreshnessStatus::MissingFromCatalog {
+                let default_model = default_tiers.get(cli).map(|t| t.for_tier(tier));
+                let vendor = model_vendor(configured);
+                candidates.sort_by_key(|c| {
+                    (
+                        Some(c.id.as_str()) != default_model,
+                        model_vendor(&c.id) != vendor,
+                    )
+                });
+            }
 
             let actionable = !matches!(status, ModelFreshnessStatus::Current);
             let suppressed = settings

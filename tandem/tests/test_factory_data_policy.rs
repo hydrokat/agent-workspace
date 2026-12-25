@@ -340,7 +340,7 @@ fn test_routing_filters_allowed_models_and_blocks_when_none_left() {
     let mut settings = FactorySettings::default();
     settings
         .allowed_models
-        .insert("claude".to_string(), vec!["claude-opus-4-7".to_string()]);
+        .insert("claude".to_string(), vec!["claude-opus-5-6".to_string()]);
 
     let routed = route(
         develop,
@@ -351,8 +351,8 @@ fn test_routing_filters_allowed_models_and_blocks_when_none_left() {
         1,
         &RoutingContext::default(),
     )
-    .expect("should fall back to allowed model claude-opus-4-7");
-    assert_eq!(routed.model, "claude-opus-4-7");
+    .expect("should fall back to allowed model claude-opus-5-6");
+    assert_eq!(routed.model, "claude-opus-5-6");
 
     settings.allowed_models.insert("claude".to_string(), vec![]);
     let blocked = route(

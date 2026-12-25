@@ -191,6 +191,20 @@ describe('opencode: shipped templates', () => {
     }
   });
 
+  it('model table matches models.json for the other providers', () => {
+    const displayName = (id) => {
+      const [, line, major, minor] = id.match(/^claude-([a-z]+)-(\d+)-(\d+)$/);
+      return `${line[0].toUpperCase()}${line.slice(1)} ${major}.${minor}`;
+    };
+    for (const agent of agents()) {
+      const cells = rows.find((r) => r.includes(`\`${agent}\``)).split('|').slice(1, -1).map((c) => c.trim());
+      const cell = (name) => cells[header.findIndex((c) => c.startsWith(name))];
+      assert.equal(cell('Claude'), displayName(resolve(agent, 'claude')), agent);
+      assert.equal(cell('Antigravity'), `\`${resolve(agent, 'antigravity')}\``, agent);
+      assert.equal(cell('Codex'), `\`${resolve(agent, 'codex')}\``, agent);
+    }
+  });
+
   it('keeps the table inside the managed block so update refreshes it', () => {
     const start = template.indexOf('<!-- managed:start -->');
     const end = template.indexOf('<!-- managed:end -->');

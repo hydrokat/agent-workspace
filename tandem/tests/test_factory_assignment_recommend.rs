@@ -225,7 +225,7 @@ fn a_cli_missing_from_the_catalog_falls_back_to_static_tiers() {
     let (route, _) = pick("develop", &c, 1);
     assert_eq!(
         (route.provider.as_str(), route.model.as_str()),
-        ("claude", "claude-sonnet-4-6")
+        ("claude", "claude-sonnet-5-6")
     );
 }
 
@@ -610,9 +610,9 @@ mod pinned {
         ];
         let merged = with_pinned("claude", live, &FactorySettings::default());
         let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
-        assert!(ids.contains(&"claude-haiku-4-5") && ids.contains(&"sonnet"));
-        assert_eq!(ids.iter().filter(|&&i| i == "claude-sonnet-4-6").count(), 1);
-        let haiku = merged.iter().find(|m| m.id == "claude-haiku-4-5").unwrap();
+        assert!(ids.contains(&"claude-haiku-5-5") && ids.contains(&"sonnet"));
+        assert_eq!(ids.iter().filter(|&&i| i == "claude-sonnet-5-6").count(), 1);
+        let haiku = merged.iter().find(|m| m.id == "claude-haiku-5-5").unwrap();
         assert_eq!(
             (haiku.tier, haiku.source),
             (ModelTier::Economy, ModelSource::Fallback)

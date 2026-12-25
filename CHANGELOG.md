@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.36.0] — 2026-12-25
+
+Every packaged agent and default moves to a current model. **Version impact: Minor.**
+
+### Changed
+
+- **Current models for every packaged agent (Version impact: Minor)**: Claude and opencode agents move to Opus 5.6, Sonnet 5.6 and Haiku 5.5, and Codex agents to `gpt-6.2-sol`, `gpt-6.1-terra` (needs Codex CLI 0.159.0 or later) and `gpt-6-luna`. Antigravity agents get the `pro` or `flash` tier instead of a model id. `code-reviewer` moves up to Opus. Run `update` to get them; files you edited keep a `.bak`. Claude Opus 5.6 has data retention requirements, so an organization with zero data retention may need Opus 5.5.
+- **Current default models in Factory Mode and the Foundry (Version impact: Minor)**: the Foundry plans with Opus 5.6 and codes with Sonnet 5.6. Factory Mode uses Haiku 5.5, Sonnet 5.6 and Opus 5.6 for Claude, and Gemini Helium and Gemini Carbon (paid Google plans) for Antigravity. Models set in `.factory/config.toml` are kept. A workspace with saved Factory settings keeps every model in them, the old defaults included; change one with, for example, `tandem factory models choose --cli claude --tier standard --model claude-sonnet-5-6`.
+
+### Fixed
+
+- **Factory Mode model check (Version impact: Patch)**: a model from another family is no longer reported as a newer version, such as Claude Opus for Gemini Helium. When a saved model no longer exists, the check now recommends the current default, then a model from the same vendor.
+
 ## [1.35.0] — 2026-12-25
 
 The Foundry takes an idea to a merged, verified pull request. **Version impact: Minor.**

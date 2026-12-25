@@ -110,7 +110,7 @@ fn sample_drift() -> Vec<ModelDriftItem> {
         ModelDriftItem {
             cli: "agy".to_string(),
             tier: ModelTier::Standard,
-            configured: "gemini-2.0-flash".to_string(),
+            configured: "gemini-helium-medium".to_string(),
             status: ModelFreshnessStatus::MissingFromCatalog,
             available_models: candidates.clone(),
             available_signature: "sig-v1".to_string(),
@@ -120,7 +120,7 @@ fn sample_drift() -> Vec<ModelDriftItem> {
         ModelDriftItem {
             cli: "agy".to_string(),
             tier: ModelTier::Premium,
-            configured: "gemini-2.5-pro".to_string(),
+            configured: "gemini-4-carbon-high".to_string(),
             status: ModelFreshnessStatus::MissingFromCatalog,
             available_models: vec![candidates[1].clone(), candidates[0].clone()],
             available_signature: "sig-v1".to_string(),
@@ -145,7 +145,7 @@ fn model_picker_renders_desktop_and_narrow_and_persists_keyboard_choices() {
     assert!(wide_txt.contains("agy · standard"), "{wide_txt}");
     assert!(wide_txt.contains("gemini-3-flash"), "{wide_txt}");
     assert!(
-        wide_txt.contains("Keep current (gemini-2.0-flash)"),
+        wide_txt.contains("Keep current (gemini-helium-medium)"),
         "{wide_txt}"
     );
     assert!(wide_txt.contains("recommended"), "{wide_txt}");
@@ -163,7 +163,7 @@ fn model_picker_renders_desktop_and_narrow_and_persists_keyboard_choices() {
         ModelPickerOutcome::Pending
     );
     assert_eq!(picker.current_idx, 1);
-    // Item 2/2: press `s` to keep current (`gemini-2.5-pro`)
+    // Item 2/2: press `s` to keep current (`gemini-4-carbon-high`)
     let done = picker.handle_key(&ch('s'));
     assert!(matches!(
         done,
@@ -176,7 +176,7 @@ fn model_picker_renders_desktop_and_narrow_and_persists_keyboard_choices() {
         saved.model_decisions["agy"]["standard"].action,
         ModelDecisionAction::Updated
     );
-    assert_eq!(saved.model_tiers["agy"].premium, "gemini-2.5-pro");
+    assert_eq!(saved.model_tiers["agy"].premium, "gemini-4-carbon-high");
     assert_eq!(
         saved.model_decisions["agy"]["premium"].action,
         ModelDecisionAction::Kept
@@ -241,8 +241,8 @@ fn status_app_banner_opens_picker_clears_after_update_and_settings_shows_badges(
         if cli == "agy" {
             Ok(vec![
                 Model {
-                    id: "gemini-2.0-flash-lite".to_string(),
-                    label: "Gemini 2.0 Flash Lite".to_string(),
+                    id: "gemini-helium-low".to_string(),
+                    label: "Gemini Helium (Low)".to_string(),
                 },
                 Model {
                     id: "gemini-3-flash".to_string(),

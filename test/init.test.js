@@ -52,7 +52,7 @@ describe('init', () => {
   it('model injected in generated claude agent', async () => {
     const content = readFile(dir, '.claude/agents/tech-lead-orchestrator.md');
     assert.ok(content.includes('model:'), 'model field present');
-    assert.ok(content.includes('claude-opus-4-7') || content.includes('opus'), 'correct model injected');
+    assert.match(content, /^model: claude-opus-5-6$/m, 'correct model injected');
   });
 
   it('claude agent has no tools field', async () => {

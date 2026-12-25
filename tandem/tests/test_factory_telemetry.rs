@@ -331,7 +331,7 @@ fn runner_records_job_usage_event_after_each_job() {
         .expect("expected job.usage event");
     assert_eq!(usage_ev.data["stage"], "plan");
     assert_eq!(usage_ev.data["provider"], "claude");
-    assert_eq!(usage_ev.data["model"], "claude-sonnet-4-6");
+    assert_eq!(usage_ev.data["model"], "claude-sonnet-5-6");
     assert_eq!(usage_ev.data["tier"], "standard");
     assert!(usage_ev.data["duration_secs"].as_f64().is_some());
     assert_eq!(usage_ev.data["input_tokens"], 1200);

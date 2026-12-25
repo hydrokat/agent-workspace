@@ -122,29 +122,31 @@ When `TANDEM_ROLE` is `orchestrator`, load the `factory-orchestrator` skill befo
 ## Agent Model Recommendations
 
 Suggested models per agent across supported providers. Pick based on available access and task complexity.
-For Codex/OpenAI, prefer `gpt-5.5` for orchestration and reasoning-heavy work, `gpt-5.3-codex` for hands-on agentic coding, `gpt-5.4` for balanced professional tasks, and `gpt-5.4-mini` for fast, high-volume subagents.
-For opencode, model ids are `provider/model` (for example `anthropic/claude-sonnet-4-6`). The defaults mirror the Claude column under the `anthropic/` provider; run `opencode models` to see what you can use after logging in, and to use another model, edit `model:` in the agent's file under `.opencode/agents/`. `update` regenerates those files from the shipped defaults and keeps a `.bak` of your edit.
+For Codex/OpenAI, prefer `gpt-6.2-sol` for orchestration, reasoning-heavy work and agentic coding, `gpt-6.1-terra` (Codex CLI 0.159.0 or later) for balanced professional tasks, and `gpt-6-luna` for fast, high-volume subagents. If `gpt-6.3-astra` appears in your model picker, it suits the hardest work.
+For Antigravity, subagents take a model tier (`pro` or `flash`), not a model id.
+Claude Opus 5.6 has data retention requirements; an organization with zero data retention may need Opus 5.5.
+For opencode, model ids are `provider/model` (for example `anthropic/claude-sonnet-5-6`). The defaults mirror the Claude column under the `anthropic/` provider; run `opencode models` to see what you can use after logging in, and to use another model, edit `model:` in the agent's file under `.opencode/agents/`. `update` regenerates those files from the shipped defaults and keeps a `.bak` of your edit.
 
 | Agent | Claude | Antigravity | Codex (OpenAI) | opencode | Notes |
 |---|---|---|---|---|---|
-| `tech-lead-orchestrator` | Opus 4.7 | 2.5 Pro | `gpt-5.5` | `anthropic/claude-opus-4-7` | Orchestration + architecture; top reasoning tier |
-| `codebase_investigator` | Opus 4.7 | 2.5 Pro | `gpt-5.5` | `anthropic/claude-opus-4-7` | System-wide investigation; deep reasoning + long context |
-| `security-auditor` | Opus 4.7 | 2.5 Pro | `gpt-5.5` | `anthropic/claude-opus-4-7` | Threat analysis; strongest reasoning required |
-| `api-pentester` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Targeted security tests; balanced speed + tool-heavy analysis |
-| `code-reviewer` | Sonnet 4.6 | 2.5 Pro | `gpt-5.5` | `anthropic/claude-sonnet-4-6` | Broad diffs; high-context reasoning and review quality |
-| `senior-backend-dev` | Sonnet 4.6 | 2.0 Flash | `gpt-5.3-codex` | `anthropic/claude-sonnet-4-6` | Implementation; agentic coding and tool use |
-| `frontend-dev` | Sonnet 4.6 | 2.0 Flash | `gpt-5.3-codex` | `anthropic/claude-sonnet-4-6` | Component + UI work; hands-on coding in Codex |
-| `qa-engineer` | Sonnet 4.6 | 2.0 Flash | `gpt-5.3-codex` | `anthropic/claude-sonnet-4-6` | Test generation, debugging, and validation workflows |
-| `business-analyst` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Requirements, specs, and structured documentation |
-| `project-manager` | Sonnet 4.6 | 2.5 Pro | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Sprint governance, 2-week capacity planning, RICE/MoSCoW |
-| `generalist` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4-mini` | `anthropic/claude-sonnet-4-6` | Batch/broad tasks; speed matters |
-| `technical-writer` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Writing quality; balanced polish and cost |
-| `terminal-agent` | Haiku 4.5 | 2.0 Flash Lite | `gpt-5.4-mini` | `anthropic/claude-haiku-4-5` | Fast shell execution; lightweight subagent fit |
-| `devops-engineer` | Sonnet 4.6 | 2.0 Flash | `gpt-5.3-codex` | `anthropic/claude-sonnet-4-6` | CI/CD pipelines, runners, caching, and build reliability |
-| `marketing-executive` | Sonnet 4.6 | 2.5 Pro | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | Marketing strategy, positioning, pricing, offers, and GTM |
-| `design-executive` | Opus 4.7 | 2.5 Pro | `gpt-5.5` | `anthropic/claude-opus-4-7` | Creative direction, UX architecture, and design systems |
-| `research-agent` | Opus 4.7 | 2.5 Pro | `gpt-5.5` | `anthropic/claude-opus-4-7` | Deep internal and external research with verifiable citations |
-| `customer-support` | Sonnet 4.6 | 2.0 Flash | `gpt-5.4` | `anthropic/claude-sonnet-4-6` | User-perspective issue reproduction, workarounds, and guides |
+| `tech-lead-orchestrator` | Opus 5.6 | `pro` | `gpt-6.2-sol` | `anthropic/claude-opus-5-6` | Orchestration + architecture; top reasoning tier |
+| `codebase_investigator` | Opus 5.6 | `pro` | `gpt-6.2-sol` | `anthropic/claude-opus-5-6` | System-wide investigation; deep reasoning + long context |
+| `security-auditor` | Opus 5.6 | `pro` | `gpt-6.2-sol` | `anthropic/claude-opus-5-6` | Threat analysis; strongest reasoning required |
+| `api-pentester` | Sonnet 5.6 | `flash` | `gpt-6.1-terra` | `anthropic/claude-sonnet-5-6` | Targeted security tests; balanced speed + tool-heavy analysis |
+| `code-reviewer` | Opus 5.6 | `pro` | `gpt-6.2-sol` | `anthropic/claude-opus-5-6` | Broad diffs; high-context reasoning and review quality |
+| `senior-backend-dev` | Sonnet 5.6 | `flash` | `gpt-6.2-sol` | `anthropic/claude-sonnet-5-6` | Implementation; agentic coding and tool use |
+| `frontend-dev` | Sonnet 5.6 | `flash` | `gpt-6.2-sol` | `anthropic/claude-sonnet-5-6` | Component + UI work; hands-on coding in Codex |
+| `qa-engineer` | Sonnet 5.6 | `flash` | `gpt-6.2-sol` | `anthropic/claude-sonnet-5-6` | Test generation, debugging, and validation workflows |
+| `business-analyst` | Sonnet 5.6 | `flash` | `gpt-6.1-terra` | `anthropic/claude-sonnet-5-6` | Requirements, specs, and structured documentation |
+| `project-manager` | Sonnet 5.6 | `pro` | `gpt-6.1-terra` | `anthropic/claude-sonnet-5-6` | Sprint governance, 2-week capacity planning, RICE/MoSCoW |
+| `generalist` | Sonnet 5.6 | `flash` | `gpt-6-luna` | `anthropic/claude-sonnet-5-6` | Batch/broad tasks; speed matters |
+| `technical-writer` | Sonnet 5.6 | `flash` | `gpt-6.1-terra` | `anthropic/claude-sonnet-5-6` | Writing quality; balanced polish and cost |
+| `terminal-agent` | Haiku 5.5 | `flash` | `gpt-6-luna` | `anthropic/claude-haiku-5-5` | Fast shell execution; lightweight subagent fit |
+| `devops-engineer` | Sonnet 5.6 | `flash` | `gpt-6.2-sol` | `anthropic/claude-sonnet-5-6` | CI/CD pipelines, runners, caching, and build reliability |
+| `marketing-executive` | Sonnet 5.6 | `pro` | `gpt-6.1-terra` | `anthropic/claude-sonnet-5-6` | Marketing strategy, positioning, pricing, offers, and GTM |
+| `design-executive` | Opus 5.6 | `pro` | `gpt-6.2-sol` | `anthropic/claude-opus-5-6` | Creative direction, UX architecture, and design systems |
+| `research-agent` | Opus 5.6 | `pro` | `gpt-6.2-sol` | `anthropic/claude-opus-5-6` | Deep internal and external research with verifiable citations |
+| `customer-support` | Sonnet 5.6 | `flash` | `gpt-6.1-terra` | `anthropic/claude-sonnet-5-6` | User-perspective issue reproduction, workarounds, and guides |
 <!-- managed:end -->
 
 ---
