@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::adapters::{AgentSpec, adapter_for, session_env, session_id};
-use crate::config::Config;
+use crate::config::{Config, LaunchMode};
 use crate::conversations;
 use crate::coordination::schema::STALE_SECONDS;
 use crate::coordination::store::CoordStore;
@@ -22,12 +22,13 @@ use crate::versions;
 
 pub const CLOSING: &str = "@tandem_closing";
 
-pub fn with_factory_env(mut launch: Launch, factory: bool) -> Launch {
-    if factory {
-        launch
-            .env
-            .insert("TANDEM_FACTORY".to_string(), "1".to_string());
-    }
+pub fn with_factory_env(mut launch: Launch, mode: impl Into<LaunchMode>) -> Launch {
+    let marker = match mode.into() {
+        LaunchMode::Tandem => return launch,
+        LaunchMode::Factory => "TANDEM_FACTORY",
+        LaunchMode::Foundry => "TANDEM_FOUNDRY",
+    };
+    launch.env.insert(marker.to_string(), "1".to_string());
     launch
 }
 
@@ -38,40 +39,70 @@ pub enum ModeConflictChoice {
     Cancel,
 }
 
-pub fn mode_label(factory: bool) -> &'static str {
-    if factory { "Factory Mode" } else { "tandem" }
+pub fn mode_label(mode: impl Into<LaunchMode>) -> &'static str {
+    match mode.into() {
+        LaunchMode::Tandem => "tandem",
+        LaunchMode::Factory => "Factory Mode",
+        LaunchMode::Foundry => "the Foundry",
+    }
 }
 
 pub fn mode_mismatch_message(
-    requested_factory: bool,
-    running_factory: bool,
+    requested: impl Into<LaunchMode>,
+    running: impl Into<LaunchMode>,
 ) -> Option<&'static str> {
-    match (requested_factory, running_factory) {
-        (true, false) => Some(
+    use LaunchMode::{Factory, Foundry, Tandem};
+    match (requested.into(), running.into()) {
+        (Factory, Tandem) => Some(
             "A normal tandem session is running in this workspace. Quit it first (Settings → Quit), then run ./run.sh --factory.",
         ),
-        (false, true) => Some(
+        (Tandem, Factory) => Some(
             "A Factory Mode session is running in this workspace. Quit it first, or run ./run.sh --factory to attach.",
+        ),
+        (Foundry, Tandem) => Some(
+            "A normal tandem session is running in this workspace. Quit it first (Settings → Quit), then run ./run.sh --foundry.",
+        ),
+        (Foundry, Factory) => Some(
+            "A Factory Mode session is running in this workspace. Quit it first, then run ./run.sh --foundry.",
+        ),
+        (Tandem | Factory, Foundry) => Some(
+            "A Foundry session is running in this workspace. Quit it first, or run ./run.sh --foundry to attach.",
         ),
         _ => None,
     }
 }
 
-pub fn mode_mismatch_prompt(requested_factory: bool, running_factory: bool) -> Option<String> {
-    if requested_factory == running_factory {
+/// Whether switching between these needs a number typed, with Cancel as default.
+fn involves_foundry(requested: LaunchMode, running: LaunchMode) -> bool {
+    requested == LaunchMode::Foundry || running == LaunchMode::Foundry
+}
+
+pub fn mode_mismatch_prompt(
+    requested: impl Into<LaunchMode>,
+    running: impl Into<LaunchMode>,
+) -> Option<String> {
+    let (requested, running) = (requested.into(), running.into());
+    if requested == running {
         return None;
     }
-    let running = mode_label(running_factory);
-    let target = mode_label(requested_factory);
-    let heading = if running_factory {
-        "A Factory Mode session"
-    } else {
-        "A normal tandem session"
+    let heading = match running {
+        LaunchMode::Tandem => "A normal tandem session",
+        LaunchMode::Factory => "A Factory Mode session",
+        LaunchMode::Foundry => "A Foundry session",
     };
-    Some(format!(
-        "{heading} is active in this workspace.\n\
-         [T]erminate {running} (saving state) and launch {target}, [l]aunch {running} to terminate it manually, or [q]uit? "
-    ))
+    let numbered = involves_foundry(requested, running);
+    let (running, target) = (mode_label(running), mode_label(requested));
+    Some(if numbered {
+        format!(
+            "{heading} is active in this workspace.\n\
+             [1] Save {running} and start {target}  [2] Attach to {running} instead  [3] Cancel (default): "
+        )
+    } else {
+        format!(
+            "{heading} is active in this workspace.\n\
+             [T]erminate {running} (saving state) and launch {target}, [l]aunch {running} to terminate it manually, or [q]uit? "
+        )
+    })
 }
 
 pub fn parse_mode_conflict_choice(input: &str) -> Option<ModeConflictChoice> {
@@ -86,8 +117,8 @@ pub fn parse_mode_conflict_choice(input: &str) -> Option<ModeConflictChoice> {
 }
 
 pub fn ask_mode_conflict_with<R: io::BufRead, W: Write>(
-    requested_factory: bool,
-    running_factory: bool,
+    requested: impl Into<LaunchMode>,
+    running: impl Into<LaunchMode>,
     is_tty: bool,
     reader: &mut R,
     writer: &mut W,
@@ -95,7 +126,8 @@ pub fn ask_mode_conflict_with<R: io::BufRead, W: Write>(
     if !is_tty {
         return None;
     }
-    let prompt = mode_mismatch_prompt(requested_factory, running_factory)?;
+    let (requested, running) = (requested.into(), running.into());
+    let prompt = mode_mismatch_prompt(requested, running)?;
     let (header, question) = prompt.split_once('\n').unwrap_or(("", prompt.as_str()));
     if !header.is_empty() {
         let _ = writeln!(writer, "{header}");
@@ -107,7 +139,17 @@ pub fn ask_mode_conflict_with<R: io::BufRead, W: Write>(
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => return Some(ModeConflictChoice::Cancel),
             Ok(_) => {
-                if let Some(choice) = parse_mode_conflict_choice(&line) {
+                let choice = if involves_foundry(requested, running) {
+                    match line.trim() {
+                        "1" => Some(ModeConflictChoice::TerminateAndLaunch),
+                        "2" => Some(ModeConflictChoice::AttachRunning),
+                        "" | "3" => Some(ModeConflictChoice::Cancel),
+                        _ => None,
+                    }
+                } else {
+                    parse_mode_conflict_choice(&line)
+                };
+                if let Some(choice) = choice {
                     return Some(choice);
                 }
             }
@@ -116,34 +158,47 @@ pub fn ask_mode_conflict_with<R: io::BufRead, W: Write>(
 }
 
 pub fn ask_mode_conflict(
-    requested_factory: bool,
-    running_factory: bool,
+    requested: impl Into<LaunchMode>,
+    running: impl Into<LaunchMode>,
 ) -> Option<ModeConflictChoice> {
     let stdin = io::stdin();
     let is_tty = stdin.is_terminal();
     let mut reader = stdin.lock();
     let mut writer = io::stdout();
-    ask_mode_conflict_with(
-        requested_factory,
-        running_factory,
-        is_tty,
-        &mut reader,
-        &mut writer,
-    )
+    ask_mode_conflict_with(requested, running, is_tty, &mut reader, &mut writer)
+}
+
+/// The mode of this process's session, or else of the registered one.
+pub fn session_mode(state_dir: &Path, workspace: &Path) -> LaunchMode {
+    match Config::from_env().map(|c| c.mode).unwrap_or_default() {
+        LaunchMode::Tandem => crate::registry::launch_mode(state_dir, workspace),
+        mode => mode,
+    }
+}
+
+pub const NO_AGENTS_IN_FOUNDRY: &str =
+    "the Foundry starts its own workers; agents cannot be added to its session";
+
+pub fn is_foundry_session(workspace: &Path) -> bool {
+    session_mode(&crate::registry::resolve_state_dir(), workspace) == LaunchMode::Foundry
 }
 
 pub fn terminate_for_mode_switch(
     layout: &Layout,
     workspace: &Path,
     state_dir: &Path,
-    running_factory: bool,
+    running: impl Into<LaunchMode>,
 ) -> Result<usize, anyhow::Error> {
+    let running = running.into();
+    let running_factory = running.is_factory();
     let _ = layout
         .client
         .run_checked(&["set-option", "-t", SESSION, CLOSING, "1"]);
 
     let mut saved_agents = 0usize;
-    if let Ok(snapshot) = capture_state(layout, true)
+    // The Foundry keeps its state itself and has no agents to save.
+    if running != LaunchMode::Foundry
+        && let Ok(snapshot) = capture_state(layout, true)
         && !snapshot.agents.is_empty()
     {
         saved_agents = snapshot.agents.len();
@@ -166,12 +221,15 @@ pub fn terminate_for_mode_switch(
 
     Err(anyhow::anyhow!(
         "timed out waiting for the running {} session to terminate",
-        mode_label(running_factory)
+        mode_label(running)
     ))
 }
 
 pub fn is_factory_session(workspace: &Path) -> bool {
-    if Config::from_env().map(|c| c.factory).unwrap_or(false) {
+    if Config::from_env()
+        .map(|c| c.mode.is_factory())
+        .unwrap_or(false)
+    {
         return true;
     }
     let state_dir = crate::registry::resolve_state_dir();
@@ -475,7 +533,7 @@ pub fn make_layout(workspace: &Path, config: &Config) -> Layout {
     let mut layout = Layout::new(&TmuxClient::new(&socket, None));
     layout.coord = Some(CoordStore::new(coord_dir_for(workspace, config)));
     layout.workspace = Some(workspace.to_string_lossy().to_string());
-    layout.factory = config.factory;
+    layout.factory = config.mode.is_factory();
     let _ = layout.write_conf(&conf);
     layout.client = TmuxClient::new(&socket, Some(conf));
     layout
@@ -487,7 +545,7 @@ pub fn inspect_layout(workspace: &Path, config: &Config) -> Layout {
     let mut layout = Layout::new(&TmuxClient::new(&socket, Some(conf)));
     layout.coord = Some(CoordStore::new(coord_dir_for(workspace, config)));
     layout.workspace = Some(workspace.to_string_lossy().to_string());
-    layout.factory = config.factory;
+    layout.factory = config.mode.is_factory();
     layout
 }
 
@@ -505,7 +563,7 @@ pub fn start(
     let claude_dir = Some(config.claude_dir.as_path());
     let coord_str = coord_dir.to_string_lossy();
 
-    let sidebar_l = with_factory_env(sidebar_launch(None, Some(workspace)), config.factory);
+    let sidebar_l = with_factory_env(sidebar_launch(None, Some(workspace)), config.mode);
 
     let mut ordered_specs: Vec<&AgentSpec> = specs.iter().collect();
     ordered_specs.sort_by(|a, b| {
@@ -534,30 +592,31 @@ pub fn start(
         let spec = dedup_spec(first, &mut seen_convs);
         let l = with_factory_env(
             agent_launch(&spec, &coord_str, workspace, resume, claude_dir),
-            config.factory,
+            config.mode,
         );
         if let Some(conv) = launch_conversation(&l).and_then(|c| conversations::valid_id(&c)) {
             seen_convs.insert(conv);
         }
         l
-    } else if config.factory {
+    } else if config.mode.is_factory() {
         with_factory_env(
             placeholder_launch("orchestrator", None, Some(workspace)),
             true,
         )
     } else {
-        with_factory_env(
-            placeholder_launch("agent", None, Some(workspace)),
-            config.factory,
-        )
+        let mut placeholder = placeholder_launch("agent", None, Some(workspace));
+        if config.mode == LaunchMode::Foundry {
+            placeholder.label = crate::tmux::tabs::FOUNDRY_LABEL.to_string();
+        }
+        with_factory_env(placeholder, config.mode)
     };
 
-    let status_l = with_factory_env(status_launch(None, Some(workspace)), config.factory);
+    let status_l = with_factory_env(status_launch(None, Some(workspace)), config.mode);
 
     let (cols, rows) = crossterm::terminal::size().unwrap_or((160, 45));
     layout.build(cols as usize, rows as usize, &sidebar_l, &main_l, &status_l)?;
 
-    if config.factory {
+    if config.mode.is_factory() {
         let runner_l = with_factory_env(runner_launch(None, Some(workspace)), true);
         let _ = layout.add_agent(&runner_l, false);
     }
@@ -566,7 +625,7 @@ pub fn start(
         let spec = dedup_spec(spec, &mut seen_convs);
         let l = with_factory_env(
             agent_launch(&spec, &coord_str, workspace, resume, claude_dir),
-            config.factory,
+            config.mode,
         );
         if let Some(conv) = launch_conversation(&l).and_then(|c| conversations::valid_id(&c)) {
             seen_convs.insert(conv);
@@ -599,12 +658,12 @@ pub fn start(
         let _ = layout.focus("planner");
     }
 
-    autosave_for(&layout, workspace, config.factory);
+    autosave_for(&layout, workspace, config.mode.is_factory());
     let _ = crate::registry::register_or_heartbeat_with_mode(
         &config.state_dir,
         workspace,
         Some(std::process::id()),
-        config.factory,
+        config.mode,
     );
     attach(workspace);
     Ok(())
@@ -635,6 +694,10 @@ pub fn add_agent(
     workspace: &Path,
     config: &Config,
 ) -> Result<AgentSpec, anyhow::Error> {
+    if session_mode(&config.state_dir, workspace) == LaunchMode::Foundry {
+        // An agent tab would take the dashboard's pane and end its workers.
+        return Err(anyhow::anyhow!(NO_AGENTS_IN_FOUNDRY));
+    }
     let layout = make_layout(workspace, config);
     let panes = layout.panes()?;
     let same_role: Vec<usize> = panes
@@ -662,11 +725,11 @@ pub fn add_agent(
             resume,
             Some(config.claude_dir.as_path()),
         ),
-        config.factory,
+        config.mode,
     );
     indexed.conversation = launch_conversation(&launch);
     layout.add_agent(&launch, true)?;
-    autosave_for(&layout, workspace, config.factory);
+    autosave_for(&layout, workspace, config.mode.is_factory());
     Ok(indexed)
 }
 
@@ -984,7 +1047,7 @@ pub fn autosave(layout: &Layout, workspace: &Path) -> bool {
 }
 
 pub fn autosave_for(layout: &Layout, workspace: &Path, factory: bool) -> bool {
-    if !layout.exists() || is_closing(layout) {
+    if !layout.exists() || is_closing(layout) || is_foundry_session(workspace) {
         return false;
     }
     let snapshot = match capture_state(layout, false) {
@@ -1012,6 +1075,9 @@ pub fn save_exit(layout: &Layout, workspace: &Path) {
 }
 
 pub fn save_exit_for(layout: &Layout, workspace: &Path, factory: bool) {
+    if is_foundry_session(workspace) {
+        return close_foundry(layout, workspace);
+    }
     let _ = layout
         .client
         .run_checked(&["set-option", "-t", SESSION, CLOSING, "1"]);
@@ -1040,7 +1106,20 @@ pub fn discard_exit(layout: &Layout, workspace: &Path) {
     discard_exit_for(layout, workspace, is_factory_session(workspace));
 }
 
+/// Quits a Foundry session, leaving the saved tandem and Factory sessions alone.
+fn close_foundry(layout: &Layout, workspace: &Path) {
+    let _ = layout
+        .client
+        .run_checked(&["set-option", "-t", SESSION, CLOSING, "1"]);
+    let state_dir = crate::registry::resolve_state_dir();
+    let _ = crate::registry::remove(&state_dir, workspace);
+    let _ = layout.client.run_checked(&["kill-session", "-t", SESSION]);
+}
+
 pub fn discard_exit_for(layout: &Layout, workspace: &Path, factory: bool) {
+    if is_foundry_session(workspace) {
+        return close_foundry(layout, workspace);
+    }
     let _ = layout
         .client
         .run_checked(&["set-option", "-t", SESSION, CLOSING, "1"]);
@@ -1086,7 +1165,7 @@ pub fn relaunch_pane(
                 true,
                 Some(config.claude_dir.as_path()),
             ),
-            config.factory,
+            config.mode,
         );
         let _ = if replace_live {
             layout.restart_live(pane_id, &launch)
@@ -1243,8 +1322,8 @@ pub fn reload_ui(layout: &mut Layout, workspace: &Path, config: &Config) {
                 .client
                 .run_checked(&["kill-pane", "-t", p.id.as_str()]);
         }
-        let sidebar_l = with_factory_env(sidebar_launch(None, Some(workspace)), config.factory);
-        let status_l = with_factory_env(status_launch(None, Some(workspace)), config.factory);
+        let sidebar_l = with_factory_env(sidebar_launch(None, Some(workspace)), config.mode);
+        let status_l = with_factory_env(status_launch(None, Some(workspace)), config.mode);
         let (cols, rows) = crossterm::terminal::size().unwrap_or((160, 45));
         let main_l = if let Some(first) = agent_panes.first() {
             Launch::new(
@@ -1264,11 +1343,11 @@ pub fn reload_ui(layout: &mut Layout, workspace: &Path, config: &Config) {
         let mut launches = HashMap::new();
         launches.insert(
             "status".to_string(),
-            with_factory_env(status_launch(None, Some(workspace)), config.factory),
+            with_factory_env(status_launch(None, Some(workspace)), config.mode),
         );
         launches.insert(
             "sidebar".to_string(),
-            with_factory_env(sidebar_launch(None, Some(workspace)), config.factory),
+            with_factory_env(sidebar_launch(None, Some(workspace)), config.mode),
         );
         launches.insert(
             "placeholder-agent".to_string(),
@@ -1323,7 +1402,7 @@ pub fn run_update(workspace: &Path, config: &Config, assume_yes: bool) -> i32 {
     }
 
     if layout.exists() {
-        match save_state_for(&layout, workspace, false, config.factory) {
+        match save_state_for(&layout, workspace, false, config.mode.is_factory()) {
             Ok(_) => println!("Saved current state first."),
             Err(e) => println!("(state not saved: {e})"),
         }
@@ -1477,7 +1556,7 @@ pub fn restart_stale(
                 true,
                 Some(config.claude_dir.as_path()),
             ),
-            config.factory,
+            config.mode,
         );
         if let Some(conv) = launch_conversation(&launch).and_then(|c| conversations::valid_id(&c)) {
             claimed_convs.insert(conv);
@@ -1520,7 +1599,7 @@ pub fn offer_restarts(
     for message in restart_stale(&mut mut_layout, workspace, config, &chosen) {
         out(&message);
     }
-    autosave_for(&mut_layout, workspace, config.factory);
+    autosave_for(&mut_layout, workspace, config.mode.is_factory());
 }
 
 pub fn first_run(layout: &Layout, config: &Config) {
@@ -1776,7 +1855,7 @@ pub fn click_tab(layout: &mut Layout, _config: &Config, pane_id: &str, select: &
 pub fn show_help() {
     let factory = Config::from_env()
         .map(|c| {
-            c.factory
+            c.mode.is_factory()
                 || c.workspace
                     .as_deref()
                     .is_some_and(|ws| crate::registry::factory_enabled(&c.state_dir, ws))
@@ -1791,6 +1870,17 @@ pub fn show_help() {
 }
 
 pub fn placeholder(role: &str) {
+    if role == "agent"
+        && let Ok(config) = Config::from_env()
+    {
+        let workspace = config
+            .workspace
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        if session_mode(&config.state_dir, &workspace) == LaunchMode::Foundry {
+            foundry_pane(&workspace);
+        }
+    }
     if role == "orchestrator" {
         println!("No Orchestrator yet. Create an idea in the Factory tab.");
         loop {
@@ -1805,6 +1895,26 @@ pub fn placeholder(role: &str) {
     println!("No {role}s yet. Press {add_key} to add one.");
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+/// The Foundry session's main pane: the dashboard, opened again on Enter once
+/// it is quit.
+fn foundry_pane(workspace: &Path) {
+    loop {
+        match std::process::Command::new(selfexec::self_argv().remove(0))
+            .arg("foundry")
+            .current_dir(workspace)
+            .status()
+        {
+            Ok(status) if status.success() => println!("The Foundry dashboard is closed."),
+            _ => println!("The Foundry dashboard stopped with an error."),
+        }
+        println!("Press Enter to open it again.");
+        let mut line = String::new();
+        if matches!(io::stdin().read_line(&mut line), Ok(0) | Err(_)) {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
     }
 }
 
@@ -1894,7 +2004,8 @@ pub fn collect_snapshot_json(
     let workspace_id = crate::tmux::client::socket_for(&resolved);
     let workspace_path = resolved.to_string_lossy().to_string();
 
-    let factory = config.factory || crate::registry::factory_enabled(&config.state_dir, &resolved);
+    let factory =
+        config.mode.is_factory() || crate::registry::factory_enabled(&config.state_dir, &resolved);
     let state_file = crate::state::state_path_for(&resolved, factory);
     let workspace_name = if state_file.exists() {
         std::fs::read(&state_file)
@@ -2396,6 +2507,51 @@ pub fn web_qr_cmd(workspace: &Path, _config: &Config) -> io::Result<()> {
     render_qr_popup(&mut out, &content, cols)?;
     out.flush()?;
     wait_for_dismiss_key()
+}
+
+fn agent_tools() -> (Option<PathBuf>, Option<PathBuf>) {
+    let sources = crate::foundry::runner::sidecar::Sources::discover();
+    (sources.bun, sources.claude)
+}
+
+/// `tandem agent-setup`: writes the agent this executable holds and installs the
+/// packages it locks.
+pub fn agent_setup_cmd() -> anyhow::Result<()> {
+    let Some(payload) = crate::agent_setup::embedded() else {
+        println!("This is a development build: the agent runs from the source checkout.");
+        return Ok(());
+    };
+    let (Some(bun), _) = agent_tools() else {
+        anyhow::bail!("bun is needed to run the Foundry agent: run ./run.sh to install it");
+    };
+    let dir = crate::agent_setup::agent_dir(
+        &crate::registry::resolve_state_dir(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    crate::agent_setup::setup(&dir, &payload, &bun, crate::agent_setup::INSTALL_TIMEOUT)?;
+    println!("The Foundry agent is installed.");
+    Ok(())
+}
+
+/// `tandem self-check`: one line per part; 1 when one of them is missing.
+pub fn self_check_cmd(workspace: &Path, offline: bool) -> i32 {
+    let (bun, claude) = agent_tools();
+    let checks = crate::agent_setup::self_check(&crate::agent_setup::Inputs {
+        offline,
+        version: env!("CARGO_PKG_VERSION"),
+        payload: crate::agent_setup::embedded(),
+        dir: crate::agent_setup::agent_dir(
+            &crate::registry::resolve_state_dir(),
+            env!("CARGO_PKG_VERSION"),
+        ),
+        bun,
+        claude,
+        min_claude: crate::agent_setup::min_claude(workspace),
+    });
+    for check in &checks {
+        println!("{}", check.line());
+    }
+    i32::from(checks.iter().any(|check| !check.ok))
 }
 
 #[cfg(test)]

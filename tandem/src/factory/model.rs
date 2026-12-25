@@ -380,7 +380,7 @@ pub struct FactorySettings {
     #[serde(default = "default_claude_api_key_keychain_service")]
     pub claude_api_key_keychain_service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub staging: Option<super::staging::StagingConfig>,
+    pub staging: Option<crate::foundry::orchestrator::staging::StagingConfig>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }

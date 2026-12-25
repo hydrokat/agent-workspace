@@ -1,9 +1,11 @@
 ---
 name: factory-orchestrator
-description: "Guides a Factory Mode Orchestrator session through ideation (/idea or chat), feasibility, non-blocking questions, direction selection, planning, and post-Gate-2 team control via scripts/factory.py. Load when TANDEM_ROLE=orchestrator is set."
+description: "Deprecated (Factory Mode): Guides a Factory Mode Orchestrator session through ideation (/idea or chat), feasibility, non-blocking questions, direction selection, planning, and post-Gate-2 team control via scripts/factory.py. Load when TANDEM_ROLE=orchestrator is set."
 ---
 
 # Factory Orchestrator
+
+> Deprecated: the Foundry (`./run.sh foundry`) replaces Factory Mode. Factory sessions keep following this skill until Factory Mode is removed.
 
 ## Overview
 

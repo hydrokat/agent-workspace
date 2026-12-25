@@ -15,9 +15,9 @@ use super::model::{CiStatus, VcsProvider};
 use super::remote::Remote;
 use super::runner::{CliRunner, RunError};
 use crate::factory::approval::AGENT_ENV_VARS;
-use crate::factory::foundry_db::FoundryDb;
-use crate::factory::foundry_db::models::{Actor, ActorKind};
-use crate::factory::foundry_db::repo::{Repo, sha256_hex};
+use crate::foundry::store::FoundryDb;
+use crate::foundry::store::models::{Actor, ActorKind};
+use crate::foundry::store::repo::{Repo, sha256_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,6 +63,19 @@ impl MergeGateEvidence {
             StagingGate::Passed | StagingGate::NotConfigured
         ) {
             unmet.push(MergeGate::Staging);
+        }
+        unmet
+    }
+
+    /// [`unmet`](Self::unmet), with staging counted only once it has failed or
+    /// timed out: a sprint's staging runs after its requests are merged.
+    pub fn unmet_before_staging(&self) -> Vec<MergeGate> {
+        let mut unmet = self.unmet();
+        if matches!(
+            self.staging_status,
+            StagingGate::Pending | StagingGate::Passed | StagingGate::NotConfigured
+        ) {
+            unmet.retain(|g| *g != MergeGate::Staging);
         }
         unmet
     }
@@ -366,6 +379,66 @@ pub async fn execute_auto_merge<D: FoundryDb>(
     .await
     .map_err(audit_error)?;
     merge_audited(repo, target, evidence, actor, runner).await
+}
+
+/// The user's `/merge` of a request found ready: review and CI pass for
+/// `evidence.head_sha`, and staging has not failed. Staging that has not run
+/// yet does not hold it back, because it runs once the sprint's requests are
+/// merged. User only, like a force merge, and bound to the checked commit.
+pub async fn execute_user_merge<D: FoundryDb>(
+    repo: &Repo<D>,
+    target: &MergeTarget<'_>,
+    evidence: &MergeGateEvidence,
+    actor: &Actor,
+    env: &(dyn Fn(&str) -> Option<String> + Sync),
+    runner: &CliRunner,
+) -> Result<MergeReceipt, MergeError> {
+    validate(evidence)?;
+    let agent_marked = AGENT_ENV_VARS
+        .iter()
+        .any(|name| env(name).is_some_and(|v| !v.trim().is_empty()));
+    if actor.kind != ActorKind::User || agent_marked {
+        refuse(
+            repo,
+            evidence,
+            actor.clone(),
+            json!({ "reason": "user_only", "head_sha": evidence.head_sha }),
+        )
+        .await?;
+        return Err(MergeError::UserOnly);
+    }
+    let unmet = evidence.unmet_before_staging();
+    if !unmet.is_empty() {
+        refuse(
+            repo,
+            evidence,
+            actor.clone(),
+            json!({ "unmet": unmet, "head_sha": evidence.head_sha }),
+        )
+        .await?;
+        return Err(MergeError::GatesNotMet(unmet));
+    }
+    checked_head(repo, target, evidence, actor, runner).await?;
+
+    repo.audit(
+        actor.clone(),
+        "merge.user_executed",
+        &subject(evidence),
+        json!({
+            "provider": evidence.provider,
+            "pr_number": evidence.pr_number,
+            "head_sha": evidence.head_sha,
+            "verdict": "ready",
+            "review_rounds": evidence.review_rounds,
+            "open_review_issues": evidence.open_review_issues,
+            "ci_status": evidence.ci_status,
+            "staging_status": evidence.staging_status,
+            "evidence_digest": digest(evidence),
+        }),
+    )
+    .await
+    .map_err(audit_error)?;
+    merge_audited(repo, target, evidence, actor.clone(), runner).await
 }
 
 /// A user's merge past gates that have not passed. `ack` must name exactly the

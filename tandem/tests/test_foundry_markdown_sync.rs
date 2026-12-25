@@ -2,10 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::{Repo, sha256_hex};
-use tandem::factory::foundry_db::sync::{
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::{Repo, sha256_hex};
+use tandem::foundry::store::sync::{
     MAX_MARKDOWN_BYTES, MarkdownSync, Section, SyncError, WriteBack,
 };
 
@@ -127,7 +127,7 @@ async fn resync_keeps_runtime_fields_and_handles_removed_tasks() {
     let (sync, repo) = ws.sync();
     sync.sync_all().await.unwrap();
     let mut first: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    first.status = TaskStatus::InProgress;
+    first.status = TaskStatus::Coding;
     first.retry_count = 2;
     first.review_rounds = 1;
     first.worktree_path = Some(".factory/worktrees/x".into());
@@ -138,7 +138,7 @@ async fn resync_keeps_runtime_fields_and_handles_removed_tasks() {
     sync.sync_all().await.unwrap();
     let first: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
     assert_eq!(first.title, "Edited");
-    assert_eq!(first.status, TaskStatus::InProgress);
+    assert_eq!(first.status, TaskStatus::Coding);
     assert_eq!((first.retry_count, first.review_rounds), (2, 1));
     assert_eq!(first.worktree_path.as_deref(), Some(".factory/worktrees/x"));
     assert_eq!(first.branch_name.as_deref(), Some("foundry/x"));
@@ -165,6 +165,49 @@ async fn resync_keeps_runtime_fields_and_handles_removed_tasks() {
 }
 
 #[tokio::test]
+async fn a_task_blocked_on_a_pending_question_stays_blocked_until_it_is_settled() {
+    let ws = demo();
+    let (sync, repo) = ws.sync();
+    sync.sync_all().await.unwrap();
+    let mut first: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    first.status = TaskStatus::BlockedUser;
+    repo.put(first).await.unwrap();
+    let mut question = QuestionRecord {
+        id: "q-1".into(),
+        sprint: None,
+        task: Some("p-001-demo/t-001".into()),
+        kind: QuestionKind::Decision,
+        prompt: "Drop the table?".into(),
+        options: vec!["Drop".into(), "Keep".into()],
+        answer: None,
+        kb_checked_paths: Vec::new(),
+        kb_vagueness_reason: None,
+        status: QuestionStatus::Pending,
+        actor: Actor {
+            kind: ActorKind::Agent,
+            id: "slot-1".into(),
+        },
+        severity: Some(QuestionSeverity::Destructive),
+    };
+    repo.put(question.clone()).await.unwrap();
+
+    sync.sync_all().await.unwrap();
+    let blocked: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    assert_eq!(blocked.status, TaskStatus::BlockedUser);
+
+    question.status = QuestionStatus::Answered;
+    question.answer = Some("Keep".into());
+    repo.put(question).await.unwrap();
+    sync.sync_all().await.unwrap();
+    let freed: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    assert_eq!(
+        freed.status,
+        TaskStatus::Queued,
+        "the Markdown decides once nothing is asked"
+    );
+}
+
+#[tokio::test]
 async fn flat_layout_syncs() {
     let ws = Workspace::new();
     ws.write(
@@ -184,7 +227,7 @@ async fn flat_layout_syncs() {
     assert_eq!(login.sprint.as_deref(), Some("sprint-04"));
     let logout: TaskRecord = repo.get("004-auth/t-002").await.unwrap().unwrap();
     assert_eq!(logout.depends_on, ["t-001"]);
-    assert_eq!(logout.status, TaskStatus::InProgress);
+    assert_eq!(logout.status, TaskStatus::Coding);
     let sprint: SprintRecord = repo.get("sprint-04").await.unwrap().unwrap();
     assert_eq!(sprint.status, "locked");
 }
@@ -318,7 +361,7 @@ async fn write_back_updates_markdown_and_database_without_a_false_edit() {
             (Section::Testing, 0),
             (Section::Security, 0),
         ],
-        status: Some(TaskStatus::Done),
+        status: Some(TaskStatus::PrOpen),
     })
     .await
     .unwrap();
@@ -337,7 +380,7 @@ async fn write_back_updates_markdown_and_database_without_a_false_edit() {
 
     let record: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
     assert_eq!((record.objectives_done, record.objectives_total), (2, 2));
-    assert_eq!(record.status, TaskStatus::Done);
+    assert_eq!(record.status, TaskStatus::PrOpen);
     let sprint: SprintRecord = repo.get("s-001-demo").await.unwrap().unwrap();
     assert_eq!(sprint.progress_pct, 75.0);
     let diff = sync.sync_all().await.unwrap().diff;

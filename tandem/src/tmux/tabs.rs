@@ -322,6 +322,9 @@ pub fn render_agent_title(pane: &PaneInfo) -> String {
     format!("─ {active_marker}{name_prefix} · {safe_cli}{dead_suffix} ─",)
 }
 
+/// The `@tandem_label` of the pane that runs the Foundry dashboard.
+pub const FOUNDRY_LABEL: &str = "foundry";
+
 pub fn render_title(panes: &[PaneInfo], role: &str) -> String {
     let active_marker = "#{?pane_active,▶ ,}";
     if role == "sidebar" {
@@ -337,8 +340,12 @@ pub fn render_title(panes: &[PaneInfo], role: &str) -> String {
                 .iter()
                 .find(|p| p.window == "main" && is_manageable_pane_kind(&p.kind))
         });
+    let foundry = panes
+        .iter()
+        .any(|p| p.window == "main" && p.kind == "own" && p.label == FOUNDRY_LABEL);
     match shown {
         Some(pane) => render_agent_title(pane),
+        None if foundry => format!("─ {active_marker}FOUNDRY ─"),
         None => {
             let add_key = display_shortcut(&key_for("add-agent", &default_keymap()), "linux")
                 .unwrap_or_else(|_| "Ctrl+Alt+n".to_string());

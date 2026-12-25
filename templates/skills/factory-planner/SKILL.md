@@ -1,9 +1,11 @@
 ---
 name: factory-planner
-description: "Factory Mode plan-stage playbook. Reads prompt.md, turns an approved plan snapshot into specs via specs.py, writes artifacts/slices.json and result.json without modifying the repository, then stops."
+description: "Deprecated (Factory Mode): Factory Mode plan-stage playbook. Reads prompt.md, turns an approved plan snapshot into specs via specs.py, writes artifacts/slices.json and result.json without modifying the repository, then stops."
 ---
 
 # Factory Planner
+
+> Deprecated: the Foundry (`./run.sh foundry`) replaces Factory Mode. Factory sessions keep following this skill until Factory Mode is removed.
 
 ## Read-Only Mandate
 

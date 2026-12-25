@@ -1591,6 +1591,20 @@ impl FactoryTab {
         let dim_style = Style::default().fg(Color::DarkGray);
         let err_style = Style::default().fg(Color::Red);
 
+        let area = if area.height >= 3 {
+            write_clipped(
+                buf,
+                area.x,
+                area.y,
+                max_w,
+                crate::factory::deprecation::TAB_NOTICE,
+                dim_style,
+            );
+            Rect::new(area.x, area.y + 1, area.width, area.height - 1)
+        } else {
+            area
+        };
+
         let Some(summary) = snapshot.factory.as_ref() else {
             write_clipped(
                 buf,

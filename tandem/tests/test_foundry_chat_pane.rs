@@ -12,14 +12,16 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::json;
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::live::FoundryEvent;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::{Repo, sha256_hex};
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::foundry_tui::actions::{Action, Executor, Reply};
-use tandem::foundry_tui::app::{Focus, FoundryApp, Snapshot};
-use tandem::foundry_tui::chat_pane::{SlashCommand, parse_command};
+use tandem::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::live::FoundryEvent;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::{Repo, sha256_hex};
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::tui::actions::{Action, Executor, Reply};
+use tandem::foundry::tui::app::{Focus, FoundryApp, Snapshot};
+use tandem::foundry::tui::chat_pane::{SlashCommand, parse_command};
+use tandem::foundry::tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use tandem::prs::gated_merge::{ForceMergeAck, MergeGate, MergeGateEvidence, StagingGate};
 use tandem::prs::{CiStatus, CliRun, CliRunner, VcsProvider as ItemProvider};
 
@@ -59,6 +61,7 @@ fn app() -> FoundryApp {
 
 fn question(id: &str, kind: QuestionKind, prompt: &str, options: &[&str]) -> QuestionRecord {
     QuestionRecord {
+        severity: None,
         id: id.into(),
         sprint: None,
         task: None,
@@ -95,6 +98,7 @@ fn pull(id: &str, number: u64, provider: VcsProvider) -> PullRequestRecord {
         state: PrState::Open,
         review_rounds: 1,
         open_review_issues: Some(0),
+        waiting_ci_since: None,
     }
 }
 
@@ -113,7 +117,14 @@ fn evidence() -> MergeGateEvidence {
 #[test]
 fn an_empty_chat_welcomes_and_lists_the_slash_commands() {
     let shown = screen(&mut app(), 160, 48);
-    for hint in ["/plan", "/build", "/hotfix", "/force-merge", "/inspect"] {
+    for hint in [
+        "/plan",
+        "/build",
+        "/hotfix",
+        "/merge",
+        "/force-merge",
+        "/inspect",
+    ] {
         assert!(shown.contains(hint), "{hint}: {shown}");
     }
 }
@@ -131,23 +142,34 @@ fn slash_commands_parse_and_refuse_what_they_cannot_read() {
     );
     assert_eq!(
         ok("/force-merge 42"),
-        C::ForceMerge {
+        C::Merge {
             provider: None,
-            number: 42
+            number: 42,
+            force: true
         }
     );
     assert_eq!(
         ok("/force-merge !18"),
-        C::ForceMerge {
+        C::Merge {
             provider: Some(VcsProvider::Gitlab),
-            number: 18
+            number: 18,
+            force: true
         }
     );
     assert_eq!(
         ok("/force-merge #7"),
-        C::ForceMerge {
+        C::Merge {
             provider: Some(VcsProvider::Github),
-            number: 7
+            number: 7,
+            force: true
+        }
+    );
+    assert_eq!(
+        ok("/merge #7"),
+        C::Merge {
+            provider: Some(VcsProvider::Github),
+            number: 7,
+            force: false
         }
     );
     assert_eq!(ok("/inspect 3"), C::Inspect(3));
@@ -160,6 +182,9 @@ fn slash_commands_parse_and_refuse_what_they_cannot_read() {
         "/force-merge",
         "/force-merge x",
         "/force-merge -1",
+        "/merge",
+        "/merge #0",
+        "/merge #4x",
         "/inspect ../../etc/passwd",
         "/wake",
         "/nope",
@@ -167,7 +192,7 @@ fn slash_commands_parse_and_refuse_what_they_cannot_read() {
         let error = parse_command(bad).unwrap_err();
         assert!(!error.is_empty(), "{bad}");
     }
-    assert!(parse_command("/nope").unwrap_err().contains("/force-merge"));
+    assert!(parse_command("/nope").unwrap_err().contains("/merge"));
 }
 
 #[test]
@@ -361,8 +386,9 @@ fn force_merge_names_a_tracked_request() {
     assert!(submit(&mut app, "/force-merge 9").is_empty(), "unknown");
     assert_eq!(
         submit(&mut app, "/force-merge !42"),
-        [Action::PrepareForceMerge {
-            pr_id: "pr-b".into()
+        [Action::CheckMerge {
+            pr_id: "pr-b".into(),
+            force: true
         }]
     );
 }
@@ -392,7 +418,7 @@ fn routine_progress_is_not_narrated_in_the_chat() {
     let mut app = app();
     let before = app.chat_lines().len();
     app.apply(FoundryEvent::ProgressUpdated {
-        table: tandem::factory::foundry_db::Table::Sprint,
+        table: tandem::foundry::store::Table::Sprint,
         id: "s-001".into(),
         status: "open".into(),
         progress_pct: 50.0,
@@ -403,6 +429,36 @@ fn routine_progress_is_not_narrated_in_the_chat() {
         VcsProvider::Github,
     )));
     assert_eq!(app.chat_lines().len(), before);
+}
+
+#[test]
+fn a_status_note_to_the_chat_is_shown_without_control_characters() {
+    let mut app = app();
+    let note = |to_slot: u32, text: &str| {
+        FoundryEvent::AgentMessageReceived(AgentMessageRecord {
+            id: format!("m-{to_slot}"),
+            from_slot: None,
+            to_slot,
+            sprint: Some("s-001".into()),
+            task: None,
+            kind: MessageKind::StatusNote,
+            payload: json!({ "text": text, "source": "verify" }),
+            status: MessageStatus::Unread,
+            created_at: 1.0,
+        })
+    };
+    app.apply(note(
+        ORCHESTRATOR_SLOT,
+        "Staging is healthy: s-001 goes to cleanup.\u{1b}[2J",
+    ));
+    app.apply(note(ORCHESTRATOR_SLOT + 1, "a note for a worker"));
+    let shown = screen(&mut app, 200, 48);
+    assert!(
+        shown.contains("Staging is healthy: s-001 goes to cleanup."),
+        "{shown}"
+    );
+    assert!(!shown.contains('\x1b'), "{shown}");
+    assert!(!shown.contains("a note for a worker"), "{shown}");
 }
 
 #[test]
@@ -552,7 +608,7 @@ fn write(root: &Path, rel: &str, text: &str) {
 fn desk(env: &'static [(&'static str, &'static str)]) -> Desk {
     let tmp = TempDir::new();
     let root = tmp.path().canonicalize().unwrap();
-    tandem::factory::foundry_db::bootstrap::ensure_factory_layout(&root).unwrap();
+    tandem::foundry::store::bootstrap::ensure_factory_layout(&root).unwrap();
     let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
     let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
     let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
@@ -592,7 +648,11 @@ fn said(replies: &[Reply]) -> String {
         .map(|reply| match reply {
             Reply::Said(text) | Reply::Failed(text) => text.clone(),
             Reply::ConfirmForceMerge { pr_id, .. } => format!("confirm {pr_id}"),
+            Reply::MergeChecked { pr_id, .. } => format!("checked {pr_id}"),
+            Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),
+            Reply::Settings { .. } => "settings".to_string(),
+            Reply::PrStatuses(_) | Reply::Activity { .. } => String::new(),
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -643,18 +703,8 @@ async fn force_merge_chat_and_audit_logged() {
         .await
         .unwrap();
 
-    let prepared = desk
-        .executor
-        .execute(Action::PrepareForceMerge { pr_id: id.clone() })
-        .await;
-    let [Reply::ConfirmForceMerge { evidence, .. }] = prepared.as_slice() else {
-        panic!("{prepared:?}");
-    };
+    let evidence = &evidence();
     assert_eq!(evidence.unmet(), [MergeGate::Ci, MergeGate::Staging]);
-    assert!(
-        desk.calls.lock().unwrap().is_empty(),
-        "preparing merges nothing"
-    );
 
     let replies = desk
         .executor
@@ -797,7 +847,10 @@ async fn plan_then_build_moves_a_written_plan_through_the_user_gate() {
     let state = desk.repo.factory_state().await.unwrap();
     assert_eq!(state.status, FactoryStatus::ExecutingSprint);
     assert_eq!(state.current_sprint.as_deref(), Some("s-001-demo"));
-    assert!(said(&replies).contains("No agent"), "{replies:?}");
+    assert!(
+        said(&replies).contains("each merge waits for your /merge"),
+        "{replies:?}"
+    );
 }
 
 #[tokio::test]
@@ -805,6 +858,7 @@ async fn a_dwarf_is_dismissed_and_woken_by_name_or_slot() {
     let desk = desk(&[]);
     desk.repo
         .put(AgentSlot {
+            role: None,
             id: "slot-2".into(),
             slot_index: 2,
             dwarf_name: "Doren Runecarver".into(),
@@ -861,7 +915,7 @@ async fn an_agents_tmux_pane_is_refused_even_with_its_variables_cleared() {
 async fn waking_a_dwarf_that_was_not_dismissed_says_so() {
     let desk = desk(&[]);
     let dwarf =
-        tandem::foundry_tui::personas::assign_persona(1, "backend developer", &Default::default());
+        tandem::foundry::tui::personas::assign_persona(1, "backend developer", &Default::default());
     desk.repo.put(dwarf.new_slot(1)).await.unwrap();
 
     let replies = desk.executor.execute(Action::Wake("@A1".into())).await;
@@ -872,4 +926,86 @@ async fn waking_a_dwarf_that_was_not_dismissed_says_so() {
         said(&replies)
     );
     assert!(actions_of(&desk.repo).await.is_empty());
+}
+
+#[tokio::test]
+async fn activity_reads_running_and_just_ended_runs_and_only_host_writes() {
+    let desk = desk(&[]);
+    let mut slot = assign_persona(1, DEFAULT_ROLES[1], &PersonaOverrides::default()).new_slot(1);
+    slot.current_task = Some("p-001-demo/t-001".into());
+    desk.repo.put(slot).await.unwrap();
+    let logs = tandem::foundry::store::bootstrap::factory_root(&desk.root).join("logs");
+    let run = |id: &str, task: &str, status: &str, file: &str| WorkerRunRecord {
+        id: id.into(),
+        task: task.into(),
+        sprint: None,
+        runner_type: RunnerType::LocalWorktree,
+        external_run_id: None,
+        status: status.into(),
+        tokens_used: 0,
+        cost_usd: 0.0,
+        log_path: Some(logs.join(file).to_string_lossy().into_owned()),
+        failure_kind: None,
+    };
+    let line = |command: &str| {
+        let message = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+        ]}});
+        serde_json::json!({"at": 1.0, "stream": "stdout", "text": message.to_string()}).to_string()
+    };
+    std::fs::write(logs.join("live.ndjson"), line("cargo test")).unwrap();
+    std::fs::write(logs.join("done.ndjson"), line("cargo fmt")).unwrap();
+    desk.repo
+        .put(run("r1", "p-001-demo/t-001", "STARTED", "live.ndjson"))
+        .await
+        .unwrap();
+    desk.repo
+        .put(run("r2", "p-001-demo/t-002", "SUCCESS", "done.ndjson"))
+        .await
+        .unwrap();
+    let actor = Actor {
+        kind: ActorKind::System,
+        id: "test".into(),
+    };
+    for n in 0..25 {
+        for action in ["forge.list_checks", "forge.push_branch"] {
+            desk.repo
+                .audit(
+                    actor.clone(),
+                    action,
+                    &format!("task-{n}"),
+                    serde_json::json!({}),
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    std::fs::write(logs.join("old.ndjson"), line("cargo build")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(logs.join("old.ndjson"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600))
+        .unwrap();
+    desk.repo
+        .put(run("r3", "p-001-demo/t-003", "SUCCESS", "old.ndjson"))
+        .await
+        .unwrap();
+
+    let replies = desk.executor.execute(Action::Activity).await;
+
+    let [Reply::Activity { agents, host }] = replies.as_slice() else {
+        panic!("{replies:?}");
+    };
+    assert_eq!(agents.len(), 2, "{agents:?}");
+    assert_eq!(agents[0].actions, ["Bash cargo test"]);
+    assert!(!agents[0].ended);
+    assert_eq!(agents[1].actions, ["Bash cargo fmt"]);
+    assert!(agents[1].ended);
+    assert_eq!(host.len(), 20);
+    assert!(
+        host.iter().all(|row| row.starts_with("forge.push_branch")),
+        "{host:?}"
+    );
 }

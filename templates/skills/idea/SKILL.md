@@ -1,6 +1,6 @@
 ---
 name: idea
-description: Use when the user wants to take a raw feature or product idea through feasibility assessment and spec planning, or invokes /idea. Auto-detects Factory Mode (or --factory) to create/reuse a Factory idea and drive it through feasibility, Gate 1 (select-direction), and the 5-section Factory plan up to Gate 2; outside Factory Mode, chains /feasibility --save, gates on the verdict via idea.py, and invokes /spec-planner. Supports --stage feasibility|plan|all, --report <path>, --factory, and unattended --auto mode.
+description: Use when the user wants to take a raw feature or product idea through feasibility assessment and spec planning, or invokes /idea. Auto-detects Factory Mode (deprecated; or --factory) to create/reuse a Factory idea and drive it through feasibility, Gate 1 (select-direction), and the 5-section Factory plan up to Gate 2; outside Factory Mode, chains /feasibility --save, gates on the verdict via idea.py, and invokes /spec-planner. Supports --stage feasibility|plan|all, --report <path>, --factory, and unattended --auto mode.
 ---
 
 # Idea
@@ -16,7 +16,7 @@ description: Use when the user wants to take a raw feature or product idea throu
 ```
 
 - `<idea text>`: What to build, in the user's words. Required unless `--stage plan --report <path>` is given.
-- `--factory`: Force the Factory Mode ideation-to-plan pipeline.
+- `--factory`: (deprecated) Force the Factory Mode ideation-to-plan pipeline. Factory Mode is deprecated in favour of the Foundry (`./run.sh foundry`) and keeps working until it is removed.
 - `--stage`: `feasibility` runs Steps 1–3 and stops with status `assessed`; `plan` runs Step 4 from a saved `--report`; `all` (default) runs everything.
 - `--report <path>`: Saved feasibility report under `specs/feasibility/` to plan from (required with `--stage plan`).
 - `--auto`: Unattended mode. Never asks questions, applies documented defaults, and ends with one `idea_result` JSON line.

@@ -2,13 +2,13 @@ use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::orchestrator::integrator::{
+use tandem::foundry::orchestrator::integrator::{
     CiDecision, Integrator, IntegratorConfig, IntegratorError, JOB_CAP, ReviewFinding,
     ReviewOutcome, Work, check_job_duration, prunable_artifacts, validate_reboot_cmd,
 };
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
 use tandem::prs::gated_merge::{
     ForceMergeAck, MergeError, MergeGate, MergeGateEvidence, MergeTarget, StagingGate,
     execute_auto_merge, execute_force_merge,
@@ -641,12 +641,13 @@ fn pull(rounds: u32, open: Option<u32>, ci: &str, staging: &str) -> PullRequestR
         state: PrState::Open,
         review_rounds: rounds,
         open_review_issues: open,
+        waiting_ci_since: None,
     }
 }
 
 async fn seeded() -> Db {
     let repo = new_db();
-    repo.put(task("t-001", TaskStatus::Done)).await.unwrap();
+    repo.put(task("t-001", TaskStatus::PrOpen)).await.unwrap();
     repo.put(pull(0, None, "PASSED", "NOT_CONFIGURED"))
         .await
         .unwrap();
@@ -721,7 +722,7 @@ async fn a_clean_review_approves_and_a_clear_finding_goes_back_to_a_worker() {
     );
     assert_eq!(after.review_status, "CHANGES_REQUESTED");
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::Pending);
+    assert_eq!(task.status, TaskStatus::Queued);
     let messages: Vec<AgentMessageRecord> = repo.list().await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].task.as_deref(), Some("t-001"));
@@ -780,7 +781,7 @@ async fn a_vague_or_multi_path_finding_asks_the_user_with_numbered_choices() {
     assert!(vague.options.iter().all(|o| o.starts_with(['1', '2'])));
 
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.status, TaskStatus::BlockedUser);
     let after = pr(&repo).await;
     assert_eq!(after.review_status, "BLOCKED_USER");
     assert_eq!(after.open_review_issues, Some(3));
@@ -845,7 +846,7 @@ async fn evidence_fails_closed_when_the_review_is_stale_or_unknown() {
 }
 
 #[tokio::test]
-async fn try_auto_merge_merges_once_everything_is_green() {
+async fn merge_for_user_merges_once_everything_is_green() {
     let repo = seeded().await;
     repo.put(pull(1, Some(0), "PASSED", "NOT_CONFIGURED"))
         .await
@@ -857,7 +858,7 @@ async fn try_auto_merge_merges_once_everything_is_green() {
         remote: &remote,
     };
     integrator(&repo)
-        .try_auto_merge(PR, &target, &runner)
+        .merge_for_user(PR, &target, &runner)
         .await
         .unwrap();
     assert!(merged(&calls));
@@ -866,7 +867,7 @@ async fn try_auto_merge_merges_once_everything_is_green() {
     assert_eq!(task.status, TaskStatus::Merged);
 
     let error = integrator(&repo)
-        .try_auto_merge(PR, &target, &runner)
+        .merge_for_user(PR, &target, &runner)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -928,7 +929,7 @@ async fn a_code_failure_is_remediated_once_per_head_and_the_breaker_stops_the_lo
         "polling again must not count a second failure"
     );
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!((task.status, task.retry_count), (TaskStatus::Pending, 1));
+    assert_eq!((task.status, task.retry_count), (TaskStatus::Queued, 1));
 
     for (n, sha) in ["a", "b"].iter().enumerate() {
         let head = sha.repeat(40);
@@ -947,7 +948,10 @@ async fn a_code_failure_is_remediated_once_per_head_and_the_breaker_stops_the_lo
         );
     }
     let task: TaskRecord = repo.get("t-001").await.unwrap().unwrap();
-    assert_eq!((task.status, task.retry_count), (TaskStatus::Blocked, 3));
+    assert_eq!(
+        (task.status, task.retry_count),
+        (TaskStatus::BlockedUser, 3)
+    );
     assert!(
         audits(&repo)
             .await
@@ -1001,12 +1005,12 @@ async fn other_failures_ask_the_user_instead_of_guessing() {
 fn reboot_runner(
     code: i32,
 ) -> (
-    tandem::factory::orchestrator::integrator::RebootRunner,
+    tandem::foundry::orchestrator::integrator::RebootRunner,
     Calls,
 ) {
     let calls: Calls = Arc::default();
     let log = calls.clone();
-    let runner: tandem::factory::orchestrator::integrator::RebootRunner = Arc::new(move |argv| {
+    let runner: tandem::foundry::orchestrator::integrator::RebootRunner = Arc::new(move |argv| {
         log.lock().unwrap().push(argv.to_vec());
         Ok(CliRun {
             code,
@@ -1019,7 +1023,7 @@ fn reboot_runner(
 
 fn with_reboot(
     repo: &Db,
-    runner: tandem::factory::orchestrator::integrator::RebootRunner,
+    runner: tandem::foundry::orchestrator::integrator::RebootRunner,
 ) -> Integrator<FakeFoundryDb> {
     let config = IntegratorConfig::new(Some(vec![
         "/usr/local/bin/reboot-runner".into(),
@@ -1080,7 +1084,7 @@ async fn runner_reboot_audited() {
 #[tokio::test]
 async fn a_reboot_that_cannot_run_asks_the_user_to_reboot_by_hand() {
     let repo = seeded().await;
-    let failing: tandem::factory::orchestrator::integrator::RebootRunner =
+    let failing: tandem::foundry::orchestrator::integrator::RebootRunner =
         Arc::new(|_| Err(RunError::NotFound));
     let failed = run(CiStatus::Failed, Some(CiFailureKind::RunnerInfra), SHA);
     let got = with_reboot(&repo, failing)
@@ -1151,7 +1155,7 @@ async fn runner_job_over_1h_rejected_for_splitting() {
 
 #[test]
 fn artifacts_before_the_current_success_or_a_week_old_are_pruned() {
-    use tandem::factory::orchestrator::integrator::CiArtifact;
+    use tandem::foundry::orchestrator::integrator::CiArtifact;
     let day = 86_400.0;
     let now = 100.0 * day;
     let success_at = now - 2.0 * day;

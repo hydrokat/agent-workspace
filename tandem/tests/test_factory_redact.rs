@@ -244,7 +244,7 @@ fn cli_redact_test_reports_kinds_lines_and_count() {
     .unwrap();
 
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: ws.join("state"),
         ..Default::default()
     };

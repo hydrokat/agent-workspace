@@ -3,14 +3,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::migrate::{MIGRATION_MARKER_ID, import_legacy_factory};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
 use tandem::factory::ids::new_idea_id;
 use tandem::factory::machine::Command;
-use tandem::factory::model::{Actor as LegacyActor, ActorKind as LegacyKind};
+use tandem::factory::model::{Actor as LegacyActor, ActorKind as LegacyKind, FactorySettings};
 use tandem::factory::store::FactoryStore;
+use tandem::foundry::orchestrator::delivery::ConfirmedChecksFile;
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::migrate::{
+    MAX_LEGACY_LOG_BYTES, MIGRATION_MARKER_ID, import_legacy_factory, import_once,
+};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
 
 struct Workspace(PathBuf);
 
@@ -82,8 +85,8 @@ fn repo() -> Repo<FakeFoundryDb> {
 }
 
 async fn assert_nothing_imported(repo: &Repo<FakeFoundryDb>) {
-    for table in tandem::factory::foundry_db::Table::ALL {
-        let rows = tandem::factory::foundry_db::FoundryDb::list(repo.db().as_ref(), table)
+    for table in tandem::foundry::store::Table::ALL {
+        let rows = tandem::foundry::store::FoundryDb::list(repo.db().as_ref(), table)
             .await
             .unwrap();
         assert!(rows.is_empty(), "{}: {rows:?}", table.name());
@@ -219,4 +222,167 @@ async fn symlinked_legacy_store_is_refused() {
     let repo = repo();
     assert!(import_legacy_factory(&ws.0, &repo).await.is_err());
     assert_nothing_imported(&repo).await;
+}
+
+fn settings_with_checks(ws: &Workspace, checks: serde_json::Value) {
+    let mut settings = serde_json::to_value(FactorySettings::default()).unwrap();
+    settings["max_parallel_agents"] = 3.into();
+    settings["checks"] = checks;
+    fs::write(ws.factory().join("settings.json"), settings.to_string()).unwrap();
+}
+
+fn proposal(ws: &Workspace) -> PathBuf {
+    ws.0.join("checks.toml")
+}
+
+async fn first_start(ws: &Workspace, repo: &Repo<FakeFoundryDb>) -> String {
+    import_once(&ws.0, &proposal(ws), repo).await.join("\n")
+}
+
+async fn imported(repo: &Repo<FakeFoundryDb>) -> bool {
+    repo.factory_state().await.unwrap().legacy_imported
+}
+
+#[tokio::test]
+async fn the_first_start_imports_once_and_says_what() {
+    let ws = Workspace::new();
+    ws.create_idea("one");
+    ws.question("q-aaaa", "open");
+    settings_with_checks(&ws, serde_json::json!({}));
+    let before = snapshot(&ws.0);
+    let repo = repo();
+
+    let notice = first_start(&ws, &repo).await;
+    assert!(
+        notice.contains("1 idea, 0 runs, 1 open question"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("Approvals") && notice.contains("not imported"),
+        "{notice}"
+    );
+    assert!(imported(&repo).await);
+    assert_eq!(repo.factory_state().await.unwrap().max_workers, 3);
+    assert_eq!(snapshot(&ws.0), before);
+    assert!(!proposal(&ws).exists());
+
+    ws.create_idea("two");
+    assert_eq!(first_start(&ws, &repo).await, "");
+    let specs = repo.list::<SpecRecord>().await.unwrap();
+    assert_eq!(specs.len(), 1, "{specs:?}");
+}
+
+#[tokio::test]
+async fn nothing_to_import_says_nothing_and_stays_open() {
+    let ws = Workspace::new();
+    let repo = repo();
+    assert_eq!(first_start(&ws, &repo).await, "");
+    assert!(!imported(&repo).await);
+
+    ws.create_idea("later");
+    assert!(first_start(&ws, &repo).await.contains("1 idea"));
+}
+
+#[tokio::test]
+async fn confirmed_checks_become_an_unconfirmed_proposal() {
+    let ws = Workspace::new();
+    ws.create_idea("one");
+    let confirmed = |argv: &[&str]| {
+        serde_json::json!({
+            "test": [argv], "lint": [], "timeout_secs": 7200,
+            "confirmed_by": "alice", "confirmed_at": 1.0
+        })
+    };
+    settings_with_checks(
+        &ws,
+        serde_json::json!({
+            "app": confirmed(&["cargo", "test"]),
+            "web": confirmed(&["npm", "test"]),
+            "draft": {"test": [["never-copied"]]},
+            "odd\nconfirmed_by = \"x\"": confirmed(&["sneaky"]),
+            "multi": confirmed(&["a\nconfirmed_by = \"x\""]),
+        }),
+    );
+
+    let notice = first_start(&ws, &repo()).await;
+    assert!(notice.contains("unconfirmed"), "{notice}");
+    let text = fs::read_to_string(proposal(&ws)).unwrap();
+    let file: toml::Table = toml::from_str(&text).unwrap();
+    assert_eq!(file["test"][0][0].as_str(), Some("cargo"), "{text}");
+    assert_eq!(file["timeout_secs"].as_integer(), Some(3600));
+    assert!(file.get("confirmed_by").is_none(), "{text}");
+    assert!(text.contains("# test = [[\"npm\", \"test\"]]"), "{text}");
+    for absent in ["never-copied", "sneaky", "alice"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    let refused = ConfirmedChecksFile::new(&ws.0).load().unwrap_err();
+    assert!(refused.contains("not confirmed"), "{refused}");
+
+    let again = Workspace::new();
+    again.create_idea("one");
+    settings_with_checks(&again, serde_json::json!({"app": confirmed(&["true"])}));
+    fs::write(proposal(&again), "mine").unwrap();
+    let notice = first_start(&again, &repo()).await;
+    assert!(notice.contains("already exists"), "{notice}");
+    assert_eq!(fs::read_to_string(proposal(&again)).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn a_refused_import_is_a_notice_and_runs_again_next_time() {
+    let oversized = Workspace::new();
+    oversized.create_idea("one");
+    let log = fs::OpenOptions::new()
+        .write(true)
+        .open(oversized.factory().join("events.jsonl"))
+        .unwrap();
+    log.set_len(MAX_LEGACY_LOG_BYTES + 1).unwrap();
+
+    #[cfg(unix)]
+    let linked = {
+        let ws = Workspace::new();
+        ws.create_idea("one");
+        let path = ws.factory().join("events.jsonl");
+        fs::rename(&path, ws.0.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(ws.0.join("elsewhere"), &path).unwrap();
+        ws
+    };
+
+    for ws in [
+        &oversized,
+        #[cfg(unix)]
+        &linked,
+    ] {
+        let repo = repo();
+        let notice = first_start(ws, &repo).await;
+        assert!(notice.contains("was not imported"), "{notice}");
+        assert!(repo.list::<SpecRecord>().await.unwrap().is_empty());
+        assert!(!imported(&repo).await);
+    }
+}
+
+#[tokio::test]
+async fn ids_that_are_not_well_formed_are_not_imported() {
+    let ws = Workspace::new();
+    let id = ws.create_idea("one");
+    let path = ws.factory().join("events.jsonl");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace(&id, "../x")).unwrap();
+    ws.question("q-aaaa", "open");
+    let queries = ws.0.join(".agent-workspace/coordination/queries");
+    let question = fs::read_to_string(queries.join("q-aaaa.md")).unwrap();
+    fs::write(
+        queries.join("q-aaaa.md"),
+        question.replace("q-aaaa", "../y"),
+    )
+    .unwrap();
+
+    let repo = repo();
+    let notice = first_start(&ws, &repo).await;
+    assert!(notice.contains("was not imported"), "{notice}");
+    assert_nothing_imported_but_state(&repo).await;
+}
+
+async fn assert_nothing_imported_but_state(repo: &Repo<FakeFoundryDb>) {
+    assert!(repo.list::<SpecRecord>().await.unwrap().is_empty());
+    assert!(repo.list::<QuestionRecord>().await.unwrap().is_empty());
 }

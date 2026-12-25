@@ -330,7 +330,7 @@ fn test_idea_show_and_audit_view_use_index_not_full_log() {
 
     reset_event_log_read_counters();
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Default::default()
     };
     let mut out = Vec::new();
@@ -784,7 +784,7 @@ fn test_pilot_report_json_and_markdown() {
     assert_eq!(report.totals.cost.basis, CostBasis::Actual);
 
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Default::default()
     };
     let mut out_json = Vec::new();

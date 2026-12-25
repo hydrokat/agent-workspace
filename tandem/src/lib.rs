@@ -1,12 +1,12 @@
 pub mod adapters;
+pub mod agent_setup;
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod conversations;
 pub mod coordination;
 pub mod factory;
-#[cfg(unix)]
-pub mod foundry_tui;
+pub mod foundry;
 pub mod gridbar;
 pub mod net_interfaces;
 pub mod notice;

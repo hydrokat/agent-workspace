@@ -420,7 +420,7 @@ fn test_mark_ready_with_workflow_and_deploy_creates_run_and_refuses_invalid() {
         .unwrap();
 
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: tmp.join("state"),
         ..Default::default()
     };
@@ -796,7 +796,7 @@ fn test_ready_with_target_and_accept_recommended_across_repo_counts_and_grace() 
     let orch = orch_actor();
     let caller = cli_tty_caller();
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: tmp.join(".state"),
         ..Config::default()
     };

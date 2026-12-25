@@ -39,6 +39,26 @@ pub fn command_runner(bin: PathBuf, timeout: Duration, max_bytes: usize) -> CliR
     Arc::new(move |cwd, args| run_command(&bin, cwd, args, timeout, max_bytes))
 }
 
+const BUSY_RETRIES: u32 = 5;
+
+/// Retries `attempt` while the executable is busy. On Linux, `exec` of a file
+/// fails with `ETXTBSY` while any process still holds it open for writing, which
+/// happens when another thread forks just as the file is written or replaced.
+fn retry_busy<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match attempt() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_RETRIES =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20 * u64::from(tries)));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn read_capped<R: Read + Send + 'static>(
     mut pipe: R,
     cap: usize,
@@ -71,17 +91,19 @@ fn run_command(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<CliRun, RunError> {
-    let mut child = Command::new(bin)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => RunError::NotFound,
-            _ => RunError::Io,
-        })?;
+    let mut child = retry_busy(|| {
+        Command::new(bin)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    })
+    .map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => RunError::NotFound,
+        _ => RunError::Io,
+    })?;
 
     let stdout = child.stdout.take().ok_or(RunError::Io)?;
     let stderr = child.stderr.take().ok_or(RunError::Io)?;
@@ -129,4 +151,46 @@ fn run_command(
         stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
         stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_busy_executable_is_retried_until_it_runs() {
+        let mut calls = 0;
+        let result = retry_busy(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(Error::from(ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(result.unwrap(), 3);
+    }
+
+    #[test]
+    fn a_busy_executable_is_given_up_on_after_the_retries() {
+        let mut calls = 0;
+        let result: std::io::Result<()> = retry_busy(|| {
+            calls += 1;
+            Err(Error::from(ErrorKind::ExecutableFileBusy))
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::ExecutableFileBusy);
+        assert_eq!(calls, BUSY_RETRIES + 1);
+    }
+
+    #[test]
+    fn other_errors_are_not_retried() {
+        let mut calls = 0;
+        let result: std::io::Result<()> = retry_busy(|| {
+            calls += 1;
+            Err(Error::from(ErrorKind::NotFound))
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(calls, 1);
+    }
 }

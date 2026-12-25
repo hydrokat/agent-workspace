@@ -10,19 +10,19 @@ use common::TempDir;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use tandem::factory::foundry_db::FakeFoundryDb;
-use tandem::factory::foundry_db::live::FoundryEvent;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::foundry_tui::Runtime;
-use tandem::foundry_tui::actions::{Action, Executor, Reply};
-use tandem::foundry_tui::app::{FoundryApp, Snapshot};
-use tandem::foundry_tui::footer::{
+use tandem::foundry::store::FakeFoundryDb;
+use tandem::foundry::store::live::FoundryEvent;
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::tui::Runtime;
+use tandem::foundry::tui::actions::{Action, Executor, Reply};
+use tandem::foundry::tui::app::{FoundryApp, Snapshot};
+use tandem::foundry::tui::footer::{
     BudgetConfig, footer_lines, is_quota_warning, strip_line, thousands,
 };
-use tandem::foundry_tui::inspect_overlay::{InspectError, parse_slot, read_tail};
-use tandem::foundry_tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
+use tandem::foundry::tui::inspect_overlay::{InspectError, parse_slot, read_tail};
+use tandem::foundry::tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 
 fn task(id: &str, sprint: &str, done: u32, total: u32, status: TaskStatus) -> TaskRecord {
     TaskRecord {
@@ -40,7 +40,7 @@ fn task(id: &str, sprint: &str, done: u32, total: u32, status: TaskStatus) -> Ta
         objectives_done: done,
         objectives_total: total,
         progress_pct: 0.0,
-        worktree_path: (status == TaskStatus::InProgress).then(|| format!("/w/{id}")),
+        worktree_path: (status == TaskStatus::Coding).then(|| format!("/w/{id}")),
         branch_name: None,
         retry_count: 0,
         review_rounds: 0,
@@ -77,6 +77,7 @@ fn pull(number: u64, provider: VcsProvider, ci: &str, state: PrState) -> PullReq
         state,
         review_rounds: 0,
         open_review_issues: None,
+        waiting_ci_since: None,
     }
 }
 
@@ -93,9 +94,9 @@ fn busy_snapshot() -> Snapshot {
     let mut s = Snapshot::default();
     s.state.current_sprint = Some("s-001".into());
     for t in [
-        task("a", "s-001", 3, 4, TaskStatus::InProgress),
-        task("b", "s-001", 4, 4, TaskStatus::Done),
-        task("c", "s-000", 0, 8, TaskStatus::Pending),
+        task("a", "s-001", 3, 4, TaskStatus::Coding),
+        task("b", "s-001", 4, 4, TaskStatus::PrOpen),
+        task("c", "s-000", 0, 8, TaskStatus::Queued),
     ] {
         s.tasks.insert(t.id.clone(), t);
     }
@@ -117,6 +118,7 @@ fn busy_snapshot() -> Snapshot {
     s.questions.insert(
         "q".into(),
         QuestionRecord {
+            severity: None,
             id: "q".into(),
             sprint: None,
             task: Some("task-18".into()),
@@ -276,7 +278,7 @@ fn a_ticked_checkbox_moves_the_progress_at_once() {
     app.load(busy_snapshot());
     assert!(screen(&mut app, 180, 40).contains("1/2 · 87%"));
 
-    let ticked = task("a", "s-001", 4, 4, TaskStatus::Done);
+    let ticked = task("a", "s-001", 4, 4, TaskStatus::PrOpen);
     app.apply(FoundryEvent::TaskUpdated(ticked));
     let shown = screen(&mut app, 180, 40);
     assert!(shown.contains("2/2 · 100%"), "{shown}");
@@ -474,27 +476,60 @@ async fn a_slots_log_is_found_through_its_task() {
     assert!(!lines.iter().any(|l| l.contains("hammering")), "{lines:?}");
 }
 
-#[tokio::test]
-async fn the_budget_file_is_read_at_start_and_a_symlink_is_refused() {
+fn short_root(tag: &str) -> PathBuf {
     // A Unix socket path has a small length limit.
-    let root = PathBuf::from("/tmp").join(format!("fb-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+    PathBuf::from("/tmp").join(format!("{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8]))
+}
+
+#[tokio::test]
+async fn the_budget_comes_from_the_config_file_seeded_once_from_budget_toml() {
+    let root = short_root("fb");
     let factory = root.join(".factory");
     fs::create_dir_all(&factory).unwrap();
     fs::write(factory.join("budget.toml"), "token_limit = 1000\n").unwrap();
-    let mut runtime = Runtime::start(&root).await.unwrap();
+    let runtime = Runtime::start(&root).await.unwrap();
     assert_eq!(runtime.budget(), limit(1000));
-    assert!(runtime.take_notices().is_empty());
-
-    fs::remove_file(factory.join("budget.toml")).unwrap();
-    fs::write(root.join("elsewhere.toml"), "token_limit = 5\n").unwrap();
-    std::os::unix::fs::symlink(root.join("elsewhere.toml"), factory.join("budget.toml")).unwrap();
-    assert_eq!(runtime.budget(), BudgetConfig::default());
-    let notices = runtime.take_notices();
-    assert!(
-        notices.iter().any(|n| n.contains("budget.toml")),
-        "{notices:?}"
-    );
-
+    assert_eq!(runtime.config().token_budget, 1000);
+    let written = fs::read_to_string(factory.join("config.toml")).unwrap();
+    assert!(written.contains("token_budget = 1000"), "{written}");
     runtime.shutdown().await;
+
+    fs::write(factory.join("budget.toml"), "token_limit = 5\n").unwrap();
+    let runtime = Runtime::start(&root).await.unwrap();
+    assert_eq!(
+        runtime.budget(),
+        limit(1000),
+        "the config file wins after the first start"
+    );
+    runtime.shutdown().await;
+    let _ = fs::remove_dir_all(&root);
+
+    let fresh = short_root("fc");
+    let runtime = Runtime::start(&fresh).await.unwrap();
+    assert_eq!(runtime.budget(), limit(500_000));
+    runtime.shutdown().await;
+    let _ = fs::remove_dir_all(&fresh);
+}
+
+#[tokio::test]
+async fn a_symlinked_or_invalid_config_stops_the_dashboard_with_a_named_error() {
+    let root = short_root("fs");
+    let factory = root.join(".factory");
+    fs::create_dir_all(&factory).unwrap();
+    fs::write(root.join("elsewhere.toml"), "max_workers = 16\n").unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere.toml"), factory.join("config.toml")).unwrap();
+    let error = Runtime::start(&root)
+        .await
+        .err()
+        .expect("a symlink is refused");
+    assert!(error.to_string().contains("symlink"), "{error}");
+
+    fs::remove_file(factory.join("config.toml")).unwrap();
+    fs::write(factory.join("config.toml"), "max_workers = 99\n").unwrap();
+    let error = Runtime::start(&root)
+        .await
+        .err()
+        .expect("out of range is refused");
+    assert!(error.to_string().contains("max_workers"), "{error}");
     let _ = fs::remove_dir_all(&root);
 }

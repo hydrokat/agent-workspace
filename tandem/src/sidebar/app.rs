@@ -124,6 +124,10 @@ impl SidebarApp {
             &selected_sessions,
             factory_summary.as_ref(),
         );
+        if crate::commands::is_foundry_session(&self.workspace) {
+            self.rows
+                .retain(|r| !matches!(r, SidebarRow::Empty | SidebarRow::AddAgent));
+        }
         self.rows.push(SidebarRow::PullRequests);
         if !self.rows.is_empty()
             && !self.rows[self.selected.min(self.rows.len() - 1)].is_selectable()

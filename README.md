@@ -345,16 +345,36 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 ./run.sh --check    # report only; change nothing
 ./run.sh --yes      # answer yes to every prompt (--no answers no)
 ./run.sh --no-update  # skip the launch-time update check this time
-./run.sh --fetch-runtime  # pre-fetch and verify binary runtime non-interactively
+./run.sh --fetch-only  # download, verify and set up the release binary, then exit
 ```
 
-### The Foundry dashboard (experimental)
+### The Foundry (experimental)
 
-`tandem foundry` opens a live dashboard of the workspace's specs, questions, pull
-and merge requests and token use, with each agent slot drawn as a dwarf in a
-fortress. It does not start agents yet. See [docs/foundry.md](docs/foundry.md).
+The Foundry takes an idea to production and is experimental until its live
+canary has passed: it checks the idea, plans it, builds it
+in pull requests, reviews and fixes them, waits for CI, lets you merge each one,
+then checks staging and cleans up. It replaces Factory Mode.
 
-### Factory Mode (experimental)
+1. `./run.sh --foundry` opens it (`./run.sh foundry` opens the dashboard alone).
+2. Type your idea. The planner assesses it on a feasibility card: press the number
+   of the direction you want.
+3. Read the plan's card. `/build` approves it, `/revise <note>` sends it back,
+   `/reject` drops it.
+4. Workers code, review and fix each task until its pull request is ready.
+5. Merge each one with the `[ Merge ]` button or `/merge <#pr>`. Nothing is merged
+   without you. `/prs` lists the requests and why each can or cannot merge.
+6. `/activity` shows what agents, CI and the host are doing. `/hotfix <what>`
+   interrupts the sprint for an urgent fix.
+
+It needs `ANTHROPIC_API_KEY` (or Bedrock or Vertex; see the sign-in setting), and
+`gh` or `glab` signed in. See [docs/foundry.md](docs/foundry.md).
+
+### Factory Mode (deprecated)
+
+> **Deprecated.** The Foundry (`./run.sh foundry`) replaces Factory Mode. Factory
+> Mode keeps working, and it will be removed only after the Foundry takes an idea to
+> a merged pull request, and only in a major version. The reference below stays for
+> current users. To start with the Foundry, follow [the walkthrough above](#the-foundry-experimental).
 
 Factory Mode is an opt-in operating mode that takes a feature or fix **from idea to pull request, with a human at the right gate**. An Orchestrator works with you to scope the idea, check feasibility, and draft a plan before any code is written. Once you approve the plan and open the required gates, tandem runs the delivery stages in an isolated git worktree and hands back a GitHub pull request with test and review evidence.
 
@@ -535,14 +555,18 @@ The six non-goals from the Factory Mode proposal:
 |---|---|---|
 | `TANDEM_AUTO_UPDATE` | `1` | Set to `0` to disable the launch-time update check permanently. |
 | `TANDEM_UPDATE_SPEC` | `hydrokat/agent-workspace` | npm package spec to update from; set to `owner/repo` or `owner/repo#ref` when running from a fork. |
-| `TANDEM_RUNTIME` | `auto` | Runtime mode: `auto` (binary first, then build from source with cargo), `binary` (strict binary, exit 4 on failure), or `source` (skip the binary and build with cargo). |
+| `TANDEM_RUNTIME` | `auto` | Runtime mode: `auto` or `binary` (the release binary; exit 4 if it cannot be had), or `source` (build with cargo). |
 | `TANDEM_RELEASE_BASE` | `https://github.com/hydrokat/agent-workspace/releases/download` | Base download URL for release binaries and checksums. |
 
 The version check waits at most 15 seconds, so an offline or slow network delays launch by that long at worst; set `TANDEM_AUTO_UPDATE=0` to skip it entirely. Pass `--no-update` for a single-launch opt-out. `--check` reports an available update without applying it. See `tandem/README.md` for the in-session update check that runs while tandem is open.
 
-### Runtime: native binary and source fallback
+### Runtime: the release binary
 
-tandem is a native Rust binary, so it starts instantly. `./run.sh` fetches and verifies the binary for your platform from GitHub Releases. If the binary is unavailable (offline, checksum mismatch, blocked by Gatekeeper or `noexec`, or no prebuilt binary for your platform), `run.sh` offers to build tandem on your machine from the shipped sources with `cargo build --release --locked`. It never compiles without your yes (`--yes` answers it for you); declining exits with code 2, and non-interactive runs without `--yes` exit with code 6.
+tandem is a native Rust binary, so it starts instantly. `./run.sh` downloads the binary for your platform and version from GitHub Releases and checks it against `SHA256SUMS`. It never builds tandem on your machine unless you ask with `TANDEM_RUNTIME=source`.
+
+A cached binary that reports another version, is not executable or fails `tandem self-check --offline` is deleted and downloaded again, with one retry. If that also fails, `run.sh` stops with exit 4 and the reason. When the release has no asset for your platform, `run.sh` offers the latest stable release, but only after a yes typed at a terminal (`--yes` does not count), and suggests `npx hydrokat/agent-workspace update`.
+
+**Bun and Claude Code.** `run.sh` checks them like the other tools and installs a missing or older one from its official installer after asking (Bun from bun.com, pinned to `TANDEM_MIN_BUN`). Bun is needed by Foundry agents only: without it tandem still starts. `run.sh` then runs `tandem agent-setup`. Inside an agent session (`TANDEM_ROLE` set) `run.sh` installs nothing.
 
 **Supported platforms:**
 - `linux-x86_64` and `linux-arm64` (static musl binaries; no glibc requirement)
@@ -552,18 +576,13 @@ tandem is a native Rust binary, so it starts instantly. `./run.sh` fetches and v
 **Binary cache & verification:**
 Binaries are verified against `SHA256SUMS` and cached under `${XDG_STATE_HOME:-~/.local/state}/tandem/bin/<version>-<platform>/` with the active version pointed to by `tandem/bin/current`. Stale versions are pruned. Source builds go to `${XDG_STATE_HOME:-~/.local/state}/tandem/build-<workspace>/`, outside the package directory.
 
-**Always the latest local tandem:**
-`run.sh` fingerprints the tandem sources (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `build.rs`, `src/**`) so it never runs a stale build:
-- A source build records its fingerprint (`.source-fingerprint`, owner-only) after it succeeds. When the sources change, `run.sh` rebuilds incrementally on its own, because you already agreed to building from source here. The very first source build still asks.
-- In `auto` mode a cached release binary records the fingerprint of the sources it shipped with. If you later edit those sources, `run.sh` switches to a source build (`runtime: source (local tandem sources changed)`). `TANDEM_RUNTIME=binary` always keeps the binary.
-- `--check` reports the reason and never writes the fingerprint. For a source build, a missing, empty, or corrupt fingerprint counts as changed. For a cached release binary, a missing file just means first use (it is recorded and the binary is kept), so edits already present at that moment become its baseline; a present but corrupt file counts as changed.
+**Edited sources:** `update` and every launch use the release binary. If the tandem sources differ from the ones recorded with that binary, `run.sh` says so; `TANDEM_RUNTIME=source` builds and runs them (every launch builds, incrementally).
 
 **Flags and variables:**
-- `./run.sh --fetch-runtime`: pre-fetches and verifies the binary non-interactively without launching tandem (exit 0 on success, exit 4 on failure).
+- `./run.sh --fetch-only`: downloads, verifies and sets up the binary without checking tools or launching (exit 0 on success, exit 4 on failure). `npx hydrokat/agent-workspace update` runs it. `--fetch-runtime` is the same.
 - `TANDEM_RUNTIME=auto|binary|source`:
-  - `auto` (default): tries the binary first; builds from source if it is unavailable.
-  - `binary`: requires the binary; fails with exit code 4 if unavailable or the checksum fails.
-  - `source`: skips the binary and builds with cargo.
+  - `auto` (default) and `binary`: the release binary; exit 4 if it cannot be had. `binary` does not mention edited sources.
+  - `source`: builds with cargo and runs that.
 - `TANDEM_RELEASE_BASE`: base URL for binary release archives and `SHA256SUMS`.
 
 `run.sh` needs `git`, `tmux`, at least one of `claude` / `agy` / `opencode` (it offers to install `claude` and `agy` but never installs `opencode`; an installed opencode is only checked against `TANDEM_MIN_OPENCODE`, and an opencode below it is skipped with the update command to run, never a reason to stop), and, only when tandem has to be built from source, `cargo` (run.sh offers to install it through rustup). Rules:

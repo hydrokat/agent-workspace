@@ -31,6 +31,7 @@ fn test_save_and_load_roundtrip() {
 
     let mut reg = WorkspaceRegistry::default();
     reg.workspaces.push(WorkspaceEntry {
+        mode: None,
         id: "tandem-1234567890".to_string(),
         name: "my-project".to_string(),
         path: "/path/to/my-project".to_string(),
@@ -120,6 +121,7 @@ fn test_list_active_filters_dead_sessions() {
 
     let mut reg = WorkspaceRegistry::default();
     reg.workspaces.push(WorkspaceEntry {
+        mode: None,
         id: "tandem-active1".to_string(),
         name: "active-proj".to_string(),
         path: "/path/active".to_string(),
@@ -129,6 +131,7 @@ fn test_list_active_filters_dead_sessions() {
         factory: false,
     });
     reg.workspaces.push(WorkspaceEntry {
+        mode: None,
         id: "tandem-dead2".to_string(),
         name: "dead-proj".to_string(),
         path: "/path/dead".to_string(),

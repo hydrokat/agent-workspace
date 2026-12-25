@@ -5,16 +5,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tandem::factory::broker::git::{AllowedGitSubcommand, GitError};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, bootstrap};
-use tandem::factory::orchestrator::Orchestrator;
-use tandem::factory::orchestrator::preempt::{
+use tandem::foundry::git::worktrees::{GitRunner, WorktreeManager};
+use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::orchestrator::preempt::{
     ORCHESTRATOR_SLOT, PreemptConfig, Preemptor, WorkerControl,
 };
-use tandem::factory::orchestrator::state_machine::{MAX_PREEMPT_DEPTH, OrchestratorError};
-use tandem::factory::orchestrator::worktrees::{GitRunner, WorktreeManager};
+use tandem::foundry::orchestrator::state_machine::{MAX_PREEMPT_DEPTH, OrchestratorError};
+use tandem::foundry::orchestrator::supervisor::{claim_coder_slot, release_slot};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, bootstrap};
 
 #[derive(Clone, Default)]
 struct RecordingGit {
@@ -186,6 +187,7 @@ fn task(code: &str, status: TaskStatus) -> TaskRecord {
 
 fn slot(index: u32, current: Option<&str>, status: SlotStatus) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: format!("Dwarf {index}"),
@@ -212,9 +214,9 @@ async fn executing(fx: &Fixture) {
     state.current_sprint = Some("s-001-demo".into());
     fx.repo.put(state).await.unwrap();
     for (code, status) in [
-        ("t-001", TaskStatus::InProgress),
-        ("t-002", TaskStatus::InProgress),
-        ("t-003", TaskStatus::Pending),
+        ("t-001", TaskStatus::Coding),
+        ("t-002", TaskStatus::Coding),
+        ("t-003", TaskStatus::Queued),
         ("t-004", TaskStatus::Merged),
     ] {
         fx.repo.put(task(code, status)).await.unwrap();
@@ -290,7 +292,7 @@ async fn a_hotfix_pauses_the_workers_and_pushes_the_interrupted_sprint() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(paused.status, TaskStatus::Pending);
+        assert_eq!(paused.status, TaskStatus::Queued);
         assert_eq!(
             paused.worktree_path.as_deref(),
             Some(&*format!("/work/{code}"))
@@ -432,7 +434,7 @@ async fn agent_cannot_preempt_sprint() {
     assert_eq!(state.status, FactoryStatus::ExecutingSprint);
     assert!(state.preempt_stack.is_empty());
     let running: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(running.status, TaskStatus::InProgress);
+    assert_eq!(running.status, TaskStatus::Coding);
     assert_eq!(audits(&fx.repo, "orchestrator.refused").await.len(), 2);
 }
 
@@ -450,6 +452,7 @@ async fn preempt_stack_depth_capped() {
             paused_at: 1.0,
             phase: Some(FactoryStatus::ExecutingSprint),
             hotfix_id: None,
+            checkpoints: Vec::new(),
         });
     }
     fx.repo.put(state).await.unwrap();
@@ -525,7 +528,7 @@ async fn a_finished_hotfix_resumes_the_sprint_it_interrupted() {
     assert_eq!(fx.repo.factory_state().await.unwrap(), resumed);
 
     let paused: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
-    assert_eq!(paused.status, TaskStatus::Pending);
+    assert_eq!(paused.status, TaskStatus::Queued);
     assert_eq!(paused.worktree_path.as_deref(), Some("/work/t-001"));
     let freed: AgentSlot = fx.repo.get("slot-1").await.unwrap().unwrap();
     assert_eq!(freed.status, SlotStatus::IdlePub);
@@ -668,4 +671,79 @@ async fn hotfix_preempt_audited() {
     let resumed = audits(&fx.repo, "orchestrator.hotfix_resumed").await;
     assert_eq!(resumed.len(), 1);
     assert_eq!(resumed[0].details["sprint"], "s-001-demo");
+}
+
+#[tokio::test]
+async fn a_slot_taken_by_a_hotfix_takes_the_hotfix_s_work() {
+    let fx = fixture(true);
+    executing(&fx).await;
+    let task = "hf-test/t-001";
+    assert_eq!(claim_coder_slot(&fx.repo, task).await.unwrap(), Some(3));
+    release_slot(&fx.repo, 3, task).await.unwrap();
+
+    fx.preemptor
+        .trigger_hotfix(user(), "Fix it", "trunk")
+        .await
+        .unwrap();
+
+    for expected in [1, 2, 3] {
+        let claimed = claim_coder_slot(&fx.repo, &format!("t-{expected}"))
+            .await
+            .unwrap();
+        assert_eq!(claimed, Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn the_interrupted_sprint_is_paused_until_the_hotfix_is_done() {
+    let fx = fixture(true);
+    executing(&fx).await;
+    let sprint = SprintRecord {
+        id: "s-001-demo".into(),
+        file_path: String::new(),
+        content_hash: String::new(),
+        status: "open".into(),
+        progress_pct: 0.0,
+        is_hotfix: false,
+        staging_url: None,
+        synced_at: 0.0,
+    };
+    fx.repo.put(sprint).await.unwrap();
+
+    let started = fx
+        .preemptor
+        .trigger_hotfix(user(), "Fix the login crash", "trunk")
+        .await
+        .unwrap();
+
+    let sprint = async || {
+        fx.repo
+            .get::<SprintRecord>("s-001-demo")
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    };
+    assert_eq!(sprint().await, "paused");
+    let task: TaskRecord = fx
+        .repo
+        .get(&format!("{}/t-001", started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.title, "Fix the login crash");
+    assert_eq!(task.sprint.as_deref(), Some(started.id.as_str()));
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.branch_name.as_deref(), Some(&*started.worktree.branch));
+
+    fx.preemptor
+        .resume_from_preempt_stack(system())
+        .await
+        .unwrap();
+
+    assert_eq!(sprint().await, "open");
+    assert_eq!(
+        fx.repo.factory_state().await.unwrap().rebase_due,
+        started.paused_tasks
+    );
 }

@@ -44,7 +44,7 @@ fn test_config(ws: &Path) -> Config {
         update_spec: "hydrokat/agent-workspace".to_string(),
         update_interval: 14400,
         update_check: false,
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
     }
 }
 

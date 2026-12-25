@@ -3,15 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::sync::MarkdownSync;
-use tandem::factory::foundry_db::{FakeFoundryDb, SurrealKvDb, bootstrap};
-use tandem::factory::orchestrator::contract::{BEHAVIORAL_CONTRACT, choose, yes_no};
-use tandem::factory::orchestrator::state_machine::{
+use tandem::foundry::orchestrator::contract::{BEHAVIORAL_CONTRACT, choose, yes_no};
+use tandem::foundry::orchestrator::state_machine::{
     Facts, FoundryPhase, MAX_PREEMPT_DEPTH, OrchestratorError, TransitionCommand, transition,
 };
-use tandem::factory::orchestrator::{Orchestrator, TransitionRequest};
+use tandem::foundry::orchestrator::{Orchestrator, TransitionRequest};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::sync::MarkdownSync;
+use tandem::foundry::store::{FakeFoundryDb, SurrealKvDb, bootstrap};
 
 use FactoryStatus::*;
 use TransitionCommand as C;
@@ -39,12 +39,13 @@ fn cleaned() -> C {
     C::CleanupFinished { tree_clean: true }
 }
 
-const ALL_PHASES: [FoundryPhase; 7] = [
+const ALL_PHASES: [FoundryPhase; 8] = [
     Idle,
     IdeaIntake,
     Planning,
     PlanReview,
     ExecutingSprint,
+    Verifying,
     Cleanup,
     HotfixPreempt,
 ];
@@ -55,7 +56,10 @@ fn all_commands() -> Vec<C> {
         ready_for_planning(),
         C::PlanningFinished,
         C::PivotOrReject,
+        C::RevisePlan,
         ready_for_implementation(),
+        C::SprintMerged,
+        C::StagingFailed,
         delivered(),
         cleaned(),
         C::TriggerHotfix,
@@ -90,6 +94,26 @@ fn the_lifecycle_runs_from_intake_to_cleanup_and_back() {
 }
 
 #[test]
+fn a_merged_sprint_is_verified_and_a_staging_failure_sends_it_back_to_work() {
+    let facts = Facts::default();
+    let steps = [
+        (C::SprintMerged, Verifying),
+        (C::StagingFailed, ExecutingSprint),
+        (C::SprintMerged, Verifying),
+        (delivered(), Cleanup),
+    ];
+    let mut phase = ExecutingSprint;
+    for (command, expected) in steps {
+        phase = transition(phase, &command, ActorKind::System, &facts).unwrap();
+        assert_eq!(phase, expected, "after {command:?}");
+    }
+    assert!(matches!(
+        transition(Verifying, &C::SprintMerged, ActorKind::System, &facts),
+        Err(OrchestratorError::IllegalTransition { .. })
+    ));
+}
+
+#[test]
 fn pivot_or_reject_returns_a_plan_in_review_to_intake() {
     let facts = Facts::default();
     assert_eq!(user(PlanReview, &C::PivotOrReject, &facts), Ok(Idle));
@@ -103,9 +127,12 @@ fn every_phase_and_command_pair_matches_the_lifecycle_diagram() {
             (Idle, C::IdeaReceived) | (IdeaIntake, C::IdeaReceived) => Some(IdeaIntake),
             (Idle | IdeaIntake, C::ReadyForPlanning { .. }) => Some(Planning),
             (Planning, C::PlanningFinished) => Some(PlanReview),
-            (PlanReview, C::PivotOrReject) => Some(Idle),
+            (PlanReview | Planning, C::PivotOrReject) => Some(Idle),
+            (PlanReview | Planning, C::RevisePlan) => Some(Planning),
             (PlanReview, C::ReadyForImplementation { .. }) => Some(ExecutingSprint),
-            (ExecutingSprint, C::SprintDelivered { .. }) => Some(Cleanup),
+            (ExecutingSprint, C::SprintMerged) => Some(Verifying),
+            (Verifying, C::StagingFailed) => Some(ExecutingSprint),
+            (ExecutingSprint | Verifying, C::SprintDelivered { .. }) => Some(Cleanup),
             (Cleanup, C::CleanupFinished { .. }) => Some(Idle),
             (_, C::TriggerHotfix) => Some(HotfixPreempt),
             (HotfixPreempt, C::HotfixCompleted) => Some(Idle),
@@ -153,6 +180,7 @@ fn agent_cannot_trigger_build_or_hotfix() {
         (Idle, ready_for_planning()),
         (PlanReview, ready_for_implementation()),
         (PlanReview, C::PivotOrReject),
+        (PlanReview, C::RevisePlan),
         (ExecutingSprint, C::TriggerHotfix),
     ];
     for actor in [ActorKind::Agent, ActorKind::System] {
@@ -172,6 +200,9 @@ fn agent_cannot_trigger_build_or_hotfix() {
 fn only_the_system_or_the_user_may_report_delivery_cleanup_and_hotfix_completion() {
     let facts = Facts::default();
     for (phase, command) in [
+        (ExecutingSprint, C::SprintMerged),
+        (Verifying, C::StagingFailed),
+        (Verifying, delivered()),
         (ExecutingSprint, delivered()),
         (Cleanup, cleaned()),
         (HotfixPreempt, C::HotfixCompleted),
@@ -556,6 +587,7 @@ async fn the_phase_survives_a_restart_of_the_database() {
 
 fn slot(index: u32, role: &str, status: SlotStatus) -> AgentSlot {
     AgentSlot {
+        role: None,
         id: format!("slot-{index}"),
         slot_index: index,
         dwarf_name: format!("Dwarf {index}"),
@@ -631,7 +663,7 @@ async fn finished_coding_summons_the_integrator_and_reviewer_with_a_delivery_not
     executing(
         &orch,
         &repo,
-        &[("t-001", TaskStatus::Done), ("t-002", TaskStatus::Merged)],
+        &[("t-001", TaskStatus::PrOpen), ("t-002", TaskStatus::Merged)],
     )
     .await;
 
@@ -671,10 +703,7 @@ async fn the_handoff_waits_for_every_coding_task_and_for_the_sprint_to_be_runnin
     executing(
         &orch,
         &repo,
-        &[
-            ("t-001", TaskStatus::Done),
-            ("t-002", TaskStatus::InProgress),
-        ],
+        &[("t-001", TaskStatus::PrOpen), ("t-002", TaskStatus::Coding)],
     )
     .await;
     assert!(matches!(

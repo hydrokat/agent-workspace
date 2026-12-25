@@ -255,6 +255,34 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(agentsMd.includes('factory-orchestrator'));
   });
 
+  it('marks the Factory skills and the --factory path deprecated without changing their rules', () => {
+    const factorySkills = [
+      'factory-orchestrator', 'factory-planner', 'factory-implementer',
+      'factory-reviewer', 'factory-test-engineer', 'factory-demo-maker',
+    ];
+    for (const name of factorySkills) {
+      const text = skill(name);
+      const front = text.split('\n---\n')[0];
+      assert.match(front, /\ndescription: "Deprecated \(Factory Mode\): /, name);
+      const body = text.split('\n---\n').slice(1).join('\n---\n');
+      assert.match(body, /Deprecated: the Foundry \(`\.\/run\.sh foundry`\) replaces Factory Mode/, name);
+      assert.match(body, /Factory sessions keep following this skill/, name);
+      const yaml = readFile(dir, `.agents/skills/${name}/agents/openai.yaml`);
+      assert.match(yaml, /short_description: "Deprecated \(Factory Mode\): /, name);
+    }
+    assert.ok(skill('factory-orchestrator').split('---')[1].includes('TANDEM_ROLE=orchestrator'));
+
+    const idea = skill('idea');
+    assert.match(idea, /- `--factory`: \(deprecated\)/);
+
+    const agentsMd = readFile(dir, 'AGENTS.md');
+    const section = agentsMd.split('### 10. Factory Mode')[1].split('\n## ')[0];
+    assert.ok(section.includes(
+      'When `TANDEM_ROLE` is `orchestrator`, load the `factory-orchestrator` skill before answering and follow its hard rules. Non-orchestrator sessions must not load `factory-orchestrator`.'
+    ));
+    assert.match(section, /Factory Mode is deprecated: the Foundry \(`\.\/run\.sh foundry`\) replaces it/);
+  });
+
   it('installs the 6 marketing and design skills with openai.yaml and assets', () => {
     for (const [name, asset] of [
       ['ui-ux-pro-max', 'assets/design-system-brief.md'],
@@ -282,6 +310,25 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(text.includes('--root "$TANDEM_FACTORY_RUN_DIR/artifacts"'), 'points specs.py at artifact dir');
     assert.ok(text.includes('slices.json'), 'documents slices.json');
     assert.ok(text.includes('result.json'), 'documents result.json');
+  });
+
+  it('installs foundry-planner: unattended, specs-only, with the tasks.json manifest', () => {
+    has('foundry-planner/SKILL.md');
+    has('foundry-planner/agents/openai.yaml');
+    assert.ok(fileExists(dir, '.claude/skills/foundry-planner/SKILL.md'), 'installed for claude provider');
+
+    const text = skill('foundry-planner');
+    assert.match(text, /^---\nname: foundry-planner\n/);
+    assert.ok(!text.split('\n---\n')[0].includes('Deprecated'), 'the Foundry skill is not deprecated');
+    assert.match(text, /Nobody can answer you/);
+    assert.match(text, /Write only under `specs\/` and `sprints\/`/);
+    assert.ok(text.includes('Unattended Mode'), 'plans unattended');
+    assert.ok(text.includes('tasks.json'), 'documents the manifest');
+    for (const field of ['"code"', '"title"', '"owned_paths"', '"depends_on"', '"verify_cmd"']) {
+      assert.ok(text.includes(field), field);
+    }
+    assert.ok(text.includes('specs.py lint'), 'lints the phase');
+    assert.ok(text.includes('Open Questions'), 'asks through Open Questions');
   });
 
   for (const name of ['factory-test-engineer', 'factory-implementer']) {

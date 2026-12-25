@@ -703,6 +703,72 @@ fn test_respawn_pane_only_runs_through_the_layout_restart_paths() {
     assert_eq!(violations, Vec::<String>::new());
 }
 
+/// The Foundry starts exactly one program itself: the agent sidecar, from
+/// `foundry/runner/sidecar.rs`. Git and the forges go through the Factory broker.
+pub fn check_foundry_spawn_sites(src_dir: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut sidecar_spawns = 0;
+    for file in collect_rs_files(&src_dir.join("foundry")) {
+        let rel = file.strip_prefix(src_dir).unwrap_or(&file);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let content = fs::read_to_string(&file).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            let spawns = line.contains("Command::new(") || line.contains("process::Command");
+            if !spawns {
+                continue;
+            }
+            if rel_str == "foundry/runner/sidecar.rs" && line.contains("Command::new(") {
+                sidecar_spawns += 1;
+            } else {
+                violations.push(format!(
+                    "{}:{}: the Foundry may only start the agent sidecar",
+                    rel.display(),
+                    line_no + 1
+                ));
+            }
+        }
+    }
+    if sidecar_spawns != 1 {
+        violations.push(format!(
+            "foundry/runner/sidecar.rs: expected exactly one sidecar spawn site, found {sidecar_spawns}"
+        ));
+    }
+    violations
+}
+
+#[test]
+fn test_foundry_spawns_only_the_sidecar() {
+    let src = manifest_dir().join("src");
+    assert_eq!(check_foundry_spawn_sites(&src), Vec::<String>::new());
+}
+
+#[test]
+fn tos_guard_rejects_a_second_foundry_spawn_site() {
+    let tmp = std::env::temp_dir().join(format!("tos_guard_foundry_{}", uuid::Uuid::new_v4()));
+    let runner = tmp.join("src/foundry/runner");
+    fs::create_dir_all(&runner).unwrap();
+    fs::write(
+        runner.join("sidecar.rs"),
+        "fn a() { let _ = Command::new(&p); }\nfn b() { let _ = Command::new(&q); }",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/foundry/git.rs"),
+        "fn push() { let _ = std::process::Command::new(\"git\"); }",
+    )
+    .unwrap();
+    let violations = check_foundry_spawn_sites(&tmp.join("src"));
+    assert!(
+        violations.iter().any(|v| v.contains("found 2")),
+        "{violations:?}"
+    );
+    assert!(
+        violations.iter().any(|v| v.contains("foundry/git.rs")),
+        "{violations:?}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn test_factory_spawn_sites() {
     let src = manifest_dir().join("src");
@@ -1484,14 +1550,14 @@ pub fn check_surrealdb_crate_confined(src_dir: &Path) -> Vec<String> {
     ];
     for file in collect_rs_files(src_dir) {
         let rel = file.strip_prefix(src_dir).unwrap_or(&file);
-        if rel.to_string_lossy().replace('\\', "/") == "factory/foundry_db/surreal.rs" {
+        if rel.to_string_lossy().replace('\\', "/") == "foundry/store/surreal.rs" {
             continue;
         }
         let content = fs::read_to_string(&file).unwrap_or_default();
         for (line_no, line) in content.lines().enumerate() {
             if needles.iter().any(|needle| line.contains(needle)) {
                 violations.push(format!(
-                    "{}:{}: surrealdb used outside foundry_db/surreal.rs",
+                    "{}:{}: surrealdb used outside foundry/store/surreal.rs",
                     rel.display(),
                     line_no + 1
                 ));
@@ -1512,7 +1578,7 @@ fn surrealdb_is_confined_to_the_foundry_adapter() {
 #[test]
 fn surrealdb_import_outside_adapter_detected() {
     let tmp = std::env::temp_dir().join(format!("tos_guard_surreal_{}", uuid::Uuid::new_v4()));
-    let adapter = tmp.join("factory").join("foundry_db");
+    let adapter = tmp.join("foundry").join("store");
     fs::create_dir_all(&adapter).unwrap();
     fs::write(adapter.join("surreal.rs"), "use surrealdb::Surreal;\n").unwrap();
     fs::write(adapter.join("repo.rs"), "use surrealdb::Surreal;\n").unwrap();

@@ -25,20 +25,20 @@ use tandem::tmux::layout::Layout;
 #[test]
 fn test_config_factory_only_when_exact_one() {
     let empty = HashMap::new();
-    assert!(!Config::from_env_source(&empty).unwrap().factory);
+    assert!(!Config::from_env_source(&empty).unwrap().mode.is_factory());
 
     for val in ["0", "true", "yes", "2", ""] {
         let mut env = HashMap::new();
         env.insert("TANDEM_FACTORY".to_string(), val.to_string());
         assert!(
-            !Config::from_env_source(&env).unwrap().factory,
+            !Config::from_env_source(&env).unwrap().mode.is_factory(),
             "TANDEM_FACTORY={val:?} should not enable factory"
         );
     }
 
     let mut enabled = HashMap::new();
     enabled.insert("TANDEM_FACTORY".to_string(), "1".to_string());
-    assert!(Config::from_env_source(&enabled).unwrap().factory);
+    assert!(Config::from_env_source(&enabled).unwrap().mode.is_factory());
 }
 
 #[test]
@@ -116,6 +116,7 @@ fn test_factory_and_normal_saved_sessions_do_not_collide() {
 #[test]
 fn test_registry_entry_factory_serialization_and_defaults() {
     let normal = WorkspaceEntry {
+        mode: None,
         id: "tandem-1".to_string(),
         name: "proj".to_string(),
         path: "/tmp/proj".to_string(),

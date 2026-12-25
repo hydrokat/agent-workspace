@@ -33,6 +33,9 @@ export function runRunSh(args = [], { env = {}, script = join(ROOT, 'run.sh'), s
   }
 }
 
+// `update` downloads the release binary; only the tests of that download let it.
+process.env.TANDEM_NO_FETCH ??= '1';
+
 export function runCli(args, cwd, env = process.env) {
   return new Promise((resolve) => {
     const proc = spawn(process.execPath, [BIN, ...args], { cwd, env });

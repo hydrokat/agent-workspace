@@ -1,0 +1,51 @@
+# The Foundry's settings for this workspace.
+#
+# tandem writes this file on first start and reads it every time the Foundry
+# starts. Only the keys below are allowed: an unknown key, a value out of range,
+# a symlink or a file over 64 KiB stops the Foundry with an error naming the key.
+# Never put a token, key or password here.
+
+# How agents sign in to Claude: "api_key" (ANTHROPIC_API_KEY), "bedrock",
+# "vertex" or "subscription" (Claude login, which you confirm in /settings
+# first). Credentials stay in your environment.
+sign_in = "api_key"
+
+# How many agents may work at once, the integrator included (1 to 16).
+max_workers = {max_workers}
+
+# Token ceiling for a sprint. The dashboard warns at 80% of it.
+token_budget = {token_budget}
+
+# How many review rounds a pull request gets before it waits for you (1 to 10).
+review_cycle_cap = 3
+
+# How many times the Foundry tries to fix failing CI on one pull request
+# before it waits for you (1 to 10).
+ci_fix_cap = 3
+
+# How often, in seconds, the dashboard asks the forge about open pull requests
+# (15 to 600).
+ci_poll_secs = 30
+
+# Where pull or merge requests go: "auto" reads the origin remote,
+# or force "github" or "gitlab".
+forge = "auto"
+
+# The branch pull requests target. Leave it out to use the repository's
+# default branch.
+# base_branch = "main"
+
+# A file in the repository listing the CI checks that must pass, one name per
+# line. Leave it out to require every check the forge reports.
+# checks_file = ".factory/checks.txt"
+
+# Staging check after each merge. Leave the table out to skip staging.
+# [staging]
+# The CI workflow file that deploys to staging, for example "deploy-staging.yml".
+# deploy_workflow = "deploy-staging.yml"
+# A URL that answers 2xx when staging is healthy: https, or http on localhost.
+# health_url = "https://staging.example.com/health"
+# Or a command to run as the smoke test: an argument list, never a shell line.
+# probe_argv = ["./scripts/smoke.sh", "--quick"]
+# Seconds to wait for the check (1 to 300).
+# timeout_secs = 120

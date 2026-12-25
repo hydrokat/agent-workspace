@@ -603,7 +603,7 @@ fn test_resume_idea_resumes_and_never_reuses_a_session_a_live_pane_holds() {
         claude_dir,
         update_interval: 14400,
         update_check: false,
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
     };
 
     let layout = make_layout(&ws.root, &cfg);

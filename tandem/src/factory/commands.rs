@@ -1768,7 +1768,12 @@ pub fn run_with_io(
     use std::io::IsTerminal;
     let env_fn = |k: &str| std::env::var(k).ok();
     let pane_fn = |pane: &str| lookup_tmux_pane_role(workspace, pane);
-    let caller = if is_authenticated_web_gateway(config) {
+    let web = is_authenticated_web_gateway(config);
+    if !web && !json_flag(args) {
+        let show = super::deprecation::should_show(&env_fn, &pane_fn, io::stderr().is_terminal());
+        let _ = super::deprecation::write_notice(stderr, show);
+    }
+    let caller = if web {
         super::approval::Caller::web(&env_fn)
     } else {
         super::approval::Caller::cli(std::io::stdin().is_terminal(), &env_fn, &pane_fn)
@@ -1839,7 +1844,7 @@ fn run_agent_host(
     stderr: &mut dyn Write,
 ) -> i32 {
     use super::sdk::host::{HostDeps, HostExit, SystemClock, run};
-    if !(config.factory || registry::factory_enabled(&config.state_dir, workspace)) {
+    if !(config.mode.is_factory() || registry::factory_enabled(&config.state_dir, workspace)) {
         let _ = writeln!(stderr, "{}", CmdError::factory_disabled().message);
         return HostExit::ConfigInvalid.code();
     }
@@ -1871,7 +1876,7 @@ fn run_orchestrator_chat(
         let _ = writeln!(stderr, "{}", crate::sanitize::clean(message));
         2
     };
-    if !(config.factory || registry::factory_enabled(&config.state_dir, workspace)) {
+    if !(config.mode.is_factory() || registry::factory_enabled(&config.state_dir, workspace)) {
         return refuse(&CmdError::factory_disabled().message);
     }
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
@@ -1979,7 +1984,8 @@ fn execute_with_probe(
     probe: &dyn super::login::LoginProbe,
     stdin: &mut dyn Read,
 ) -> Result<String, CmdError> {
-    let enabled = config.factory || registry::factory_enabled(&config.state_dir, workspace);
+    let enabled =
+        config.mode.is_factory() || registry::factory_enabled(&config.state_dir, workspace);
     let store = FactoryStore::new(workspace);
 
     match &args.command {

@@ -555,7 +555,7 @@ fn entries_collect_job_details_approvals_decisions_and_filters() {
 
     // CLI: tandem factory audit IDEA --json / --markdown / verify --json
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: ws.join("state"),
         ..Default::default()
     };

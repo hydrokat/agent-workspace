@@ -47,7 +47,7 @@ fn app_for(ws: &Path, factory: bool) -> StatusApp {
         store,
         None,
         Some(Config {
-            factory,
+            mode: factory.into(),
             ..Config::default()
         }),
     );

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Foundry Planner"
+  short_description: "The Foundry planner agent's playbook: feasibility, Unattended spec planning, tasks.json, and revisions."
+  default_prompt: "Follow the foundry-planner playbook for the job tandem gave you."

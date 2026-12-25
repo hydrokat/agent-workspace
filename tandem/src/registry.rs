@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::config::LaunchMode;
 use serde::{Deserialize, Serialize};
 
 use crate::tmux::client::{resolve_path, socket_for};
@@ -47,7 +48,16 @@ pub struct WorkspaceEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Kept beside `mode` for readers from before there were three modes.
     pub factory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<LaunchMode>,
+}
+
+impl WorkspaceEntry {
+    pub fn launch_mode(&self) -> LaunchMode {
+        self.mode.unwrap_or_else(|| self.factory.into())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -117,16 +127,16 @@ pub fn register_or_heartbeat_with_mode(
     state_dir: &Path,
     workspace: &Path,
     pid: Option<u32>,
-    factory: bool,
+    mode: impl Into<LaunchMode>,
 ) -> Result<WorkspaceEntry, RegistryError> {
-    register_or_heartbeat_inner(state_dir, workspace, pid, Some(factory))
+    register_or_heartbeat_inner(state_dir, workspace, pid, Some(mode.into()))
 }
 
 fn register_or_heartbeat_inner(
     state_dir: &Path,
     workspace: &Path,
     pid: Option<u32>,
-    factory_override: Option<bool>,
+    mode_override: Option<LaunchMode>,
 ) -> Result<WorkspaceEntry, RegistryError> {
     let reg_path = default_registry_path(state_dir);
     let mut reg = load_registry(&reg_path).unwrap_or_default();
@@ -138,7 +148,9 @@ fn register_or_heartbeat_inner(
 
     let existing = reg.workspaces.iter().find(|w| w.id == id);
     let existing_name = existing.map(|w| w.name.clone());
-    let factory = factory_override.unwrap_or_else(|| existing.is_some_and(|w| w.factory));
+    let mode = mode_override
+        .unwrap_or_else(|| existing.map_or(LaunchMode::Tandem, WorkspaceEntry::launch_mode));
+    let factory = mode.is_factory();
 
     let session_workspace_name = {
         let state_file = crate::state::state_path_for(&resolved, factory);
@@ -178,6 +190,7 @@ fn register_or_heartbeat_inner(
         updated_at: now,
         pid,
         factory,
+        mode: (mode != LaunchMode::Tandem).then_some(mode),
     };
 
     if let Some(existing) = reg.workspaces.iter_mut().find(|w| w.id == id) {
@@ -232,6 +245,7 @@ pub fn rename_workspace(
             updated_at: now,
             pid: None,
             factory: false,
+            mode: None,
         };
         reg.workspaces.push(entry.clone());
         save_registry(&reg_path, &reg)?;
@@ -295,14 +309,19 @@ where
 }
 
 pub fn factory_enabled(state_dir: &Path, workspace: &Path) -> bool {
+    launch_mode(state_dir, workspace).is_factory()
+}
+
+/// The mode of the workspace's registered session; tandem when there is none.
+pub fn launch_mode(state_dir: &Path, workspace: &Path) -> LaunchMode {
     let reg_path = default_registry_path(state_dir);
     let Ok(reg) = load_registry(&reg_path) else {
-        return false;
+        return LaunchMode::Tandem;
     };
     let resolved = resolve_path(workspace);
     let target_id = socket_for(&resolved);
     reg.workspaces
         .iter()
         .find(|w| w.id == target_id || w.socket == target_id)
-        .is_some_and(|w| w.factory)
+        .map_or(LaunchMode::Tandem, WorkspaceEntry::launch_mode)
 }

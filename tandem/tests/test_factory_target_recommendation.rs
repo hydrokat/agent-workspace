@@ -132,7 +132,7 @@ fn run_factory_cli(
         panic!("expected factory command");
     };
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         state_dir: state_dir.to_path_buf(),
         ..Config::default()
     };

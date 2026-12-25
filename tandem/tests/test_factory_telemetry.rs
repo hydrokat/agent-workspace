@@ -597,7 +597,7 @@ fn cli_run_usage_json_and_snapshot_summary_report_basis_and_rework() {
         panic!("expected factory command");
     };
     let cfg = Config {
-        factory: true,
+        mode: tandem::config::LaunchMode::Factory,
         ..Default::default()
     };
     let mut stdin = std::io::Cursor::new(Vec::<u8>::new());

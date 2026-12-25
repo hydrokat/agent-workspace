@@ -73,20 +73,61 @@ pub fn run_checks(
         CheckKind::Deploy => &[],
     };
     let timeout = Duration::from_secs(config.timeout_secs());
+    run_list(kind, commands, worktree, &checks_dir, attempt, timeout)
+}
+
+/// Runs `test`, then `lint`, as [`run_checks`] does, for a caller that holds its
+/// own confirmed command lists: the Foundry's host checks.
+pub fn run_command_lists(
+    test: &[Vec<String>],
+    lint: &[Vec<String>],
+    timeout: Duration,
+    worktree: &Path,
+    artifact_dir: &Path,
+    attempt: u32,
+) -> Result<Vec<CheckOutcome>, CheckRunError> {
+    validate_worktree_dir(worktree)?;
+    let checks_dir = artifact_dir.join("checks");
+    ensure_real_dir(&checks_dir)?;
+    let mut outcomes = run_list(
+        CheckKind::Test,
+        test,
+        worktree,
+        &checks_dir,
+        attempt,
+        timeout,
+    )?;
+    outcomes.extend(run_list(
+        CheckKind::Lint,
+        lint,
+        worktree,
+        &checks_dir,
+        attempt,
+        timeout,
+    )?);
+    Ok(outcomes)
+}
+
+fn run_list(
+    kind: CheckKind,
+    commands: &[Vec<String>],
+    worktree: &Path,
+    checks_dir: &Path,
+    attempt: u32,
+    timeout: Duration,
+) -> Result<Vec<CheckOutcome>, CheckRunError> {
     let env = build_scrubbed_env();
     let kind_label = match kind {
         CheckKind::Test => "test",
         CheckKind::Lint => "lint",
         CheckKind::Deploy => "deploy",
     };
-
     let mut outcomes = Vec::with_capacity(commands.len());
     for (idx, argv) in commands.iter().enumerate() {
         let log_path = checks_dir.join(format!("{kind_label}-{}-attempt{attempt}.log", idx + 1));
         let outcome = run_single_check(kind, argv, worktree, &log_path, timeout, &env)?;
         outcomes.push(outcome);
     }
-
     Ok(outcomes)
 }
 
@@ -375,4 +416,192 @@ pub(crate) fn next_phase_via_specs_py(workspace: &Path) -> Option<String> {
     } else {
         None
     }
+}
+
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
+const SCRIPT_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// Runs one of the workspace's skill scripts with a fixed argv, no
+/// shell and a time limit, and returns what it printed on stdout.
+fn run_workspace_script(workspace: &Path, script: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let name = Path::new(script)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let path = workspace.join(script);
+    if !path.is_file() || crate::factory::events::reject_if_symlink(&path).is_err() {
+        return Err(format!("{name} is not in this workspace"));
+    }
+    let mut child = Command::new("python3")
+        .arg(&path)
+        .arg("--root")
+        .arg(workspace)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{name} could not start: {e}"))?;
+    match super::wait_child_with_timeout_and_drain(&mut child, SCRIPT_TIMEOUT, SCRIPT_OUTPUT_BYTES)
+    {
+        Ok(super::ChildWaitOutcome::Exited { stdout, .. }) => Ok(stdout),
+        Ok(super::ChildWaitOutcome::TimedOut) => Err(format!("{name} did not finish in time")),
+        Err(e) => Err(format!("{name} failed: {e}")),
+    }
+}
+
+/// What `specs.py new-task` made: the task's code and file, relative to the
+/// workspace, and the delivery task's new code when it was moved down to stay last.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NewSpecTask {
+    pub task: String,
+    pub file: String,
+    #[serde(default)]
+    pub delivery: Option<String>,
+}
+
+/// Runs `specs.py new-task <phase> --title <title> --type "Bug Fix"` in
+/// `workspace`. The phase must match the phase pattern and the title must be one
+/// short line before either reaches the argv.
+pub fn new_task_via_specs_py(
+    workspace: &Path,
+    phase: &str,
+    title: &str,
+) -> Result<NewSpecTask, String> {
+    if !numbered_id(phase, "p-") {
+        return Err(format!("{phase:?} is not a phase id"));
+    }
+    if title.trim().is_empty()
+        || title.starts_with('-')
+        || title.chars().count() > 200
+        || title.chars().any(char::is_control)
+    {
+        return Err("the task title must be one line of at most 200 characters".into());
+    }
+    let stdout = run_workspace_script(
+        workspace,
+        ".agents/skills/spec-planner/scripts/specs.py",
+        &["new-task", phase, "--title", title, "--type", "Bug Fix"],
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout)
+        .map_err(|_| "specs.py did not answer in JSON".to_string())?;
+    if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(format!("specs.py: {error}"));
+    }
+    serde_json::from_value(value).map_err(|_| "specs.py did not name the new task".to_string())
+}
+
+/// Runs `specs.py lint <phase>` in `workspace`. The problems it reports, or why it
+/// could not run: a plan that was not linted is never treated as passing.
+pub fn lint_via_specs_py(workspace: &Path, phase: &str) -> Result<(), Vec<String>> {
+    let stdout = run_workspace_script(
+        workspace,
+        ".agents/skills/spec-planner/scripts/specs.py",
+        &["lint", phase],
+    )
+    .map_err(|e| vec![format!("the plan could not be linted: {e}")])?;
+    #[derive(Deserialize)]
+    struct LintOut {
+        ok: Option<bool>,
+        #[serde(default)]
+        problems: Vec<serde_json::Value>,
+        error: Option<String>,
+    }
+    let parsed: LintOut = serde_json::from_slice(&stdout)
+        .map_err(|_| vec!["specs.py lint did not answer in JSON".to_string()])?;
+    if let Some(error) = parsed.error {
+        return Err(vec![error]);
+    }
+    if parsed.ok == Some(true) {
+        return Ok(());
+    }
+    let problems: Vec<String> = parsed
+        .problems
+        .iter()
+        .map(|p| {
+            p.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| p.to_string())
+        })
+        .take(50)
+        .collect();
+    Err(if problems.is_empty() {
+        vec!["specs.py lint did not pass".into()]
+    } else {
+        problems
+    })
+}
+
+/// A change to `sprints/` that `/build` makes for a plan no open sprint holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SprintChange {
+    /// A new open sprint with the one phase.
+    Create { phase: String, effort: f64 },
+    /// The phase added to the open sprint.
+    AddPhase {
+        sprint: String,
+        phase: String,
+        effort: f64,
+    },
+}
+
+fn numbered_id(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|rest| {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let tail = &rest[digits..];
+        digits >= 3
+            && id.len() <= 96
+            && tail.len() > 1
+            && tail.starts_with('-')
+            && !tail.ends_with('-')
+            && tail[1..]
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// Runs `sprints.py create` or `add-phase` for `change` and returns its JSON. The
+/// ids must match the phase and sprint patterns before they reach the argv.
+pub fn sprint_via_sprints_py(
+    workspace: &Path,
+    change: &SprintChange,
+) -> Result<serde_json::Value, String> {
+    let (phase, effort) = match change {
+        SprintChange::Create { phase, effort } | SprintChange::AddPhase { phase, effort, .. } => {
+            (phase, *effort)
+        }
+    };
+    if !numbered_id(phase, "p-") {
+        return Err(format!("{phase:?} is not a phase id"));
+    }
+    if !(effort.is_finite() && effort > 0.0 && effort <= 100.0) {
+        return Err("the effort must be between 0 and 100 days".into());
+    }
+    let effort = format!("{effort:.1}");
+    let mut args: Vec<&str> = Vec::new();
+    match change {
+        SprintChange::Create { .. } => {
+            args.extend([
+                "create", "--title", phase, "--slug", phase, "--phase", phase,
+            ]);
+        }
+        SprintChange::AddPhase { sprint, .. } => {
+            if !numbered_id(sprint, "s-") {
+                return Err(format!("{sprint:?} is not a sprint id"));
+            }
+            args.extend(["add-phase", sprint, phase]);
+        }
+    }
+    args.extend(["--moscow", "Must Have", "--effort", &effort]);
+    let stdout = run_workspace_script(
+        workspace,
+        ".agents/skills/pm-new-sprint/scripts/sprints.py",
+        &args,
+    )?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout)
+        .map_err(|_| "sprints.py did not answer in JSON".to_string())?;
+    if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(format!("sprints.py: {error}"));
+    }
+    Ok(value)
 }

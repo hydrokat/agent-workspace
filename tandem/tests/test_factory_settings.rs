@@ -59,7 +59,7 @@ impl TestWorkspace {
             panic!("expected factory command");
         };
         let cfg = Config {
-            factory: true,
+            mode: tandem::config::LaunchMode::Factory,
             state_dir: self.state_dir.clone(),
             ..Default::default()
         };

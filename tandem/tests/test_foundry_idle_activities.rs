@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::TempDir;
-use tandem::foundry_tui::Runtime;
-use tandem::foundry_tui::activities::schema::{ActivityRoom, MAX_FILE_BYTES, MAX_SCRIPTS};
-use tandem::foundry_tui::activities::{Library, Performance, Tokens, hydrate, seed, starters};
-use tandem::foundry_tui::personas::DwarfMood;
+use tandem::foundry::tui::Runtime;
+use tandem::foundry::tui::activities::schema::{ActivityRoom, MAX_FILE_BYTES, MAX_SCRIPTS};
+use tandem::foundry::tui::activities::{Library, Performance, Tokens, hydrate, seed, starters};
+use tandem::foundry::tui::personas::DwarfMood;
 
 fn script(id: &str, room: &str) -> String {
     format!(

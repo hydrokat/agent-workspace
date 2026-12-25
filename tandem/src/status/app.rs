@@ -273,7 +273,7 @@ impl StatusApp {
         let queries_tab = QueriesTab::new(store_arc.clone(), tmux.clone());
         let notifier = Notifier::new(tmux.clone());
 
-        let factory = config.as_ref().is_some_and(|c| c.factory);
+        let factory = config.as_ref().is_some_and(|c| c.mode.is_factory());
         let initial_tab = if factory {
             StatusTab::Factory
         } else {
@@ -417,7 +417,7 @@ impl StatusApp {
     }
 
     pub fn is_factory(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| c.factory)
+        self.config.as_ref().is_some_and(|c| c.mode.is_factory())
     }
 
     pub fn action_refresh_now(&mut self) {
@@ -456,7 +456,7 @@ impl StatusApp {
         );
 
         if self.settings_tab.editing_workspace_name.is_none() {
-            let factory = self.config.as_ref().is_some_and(|c| c.factory);
+            let factory = self.config.as_ref().is_some_and(|c| c.mode.is_factory());
             let session_file = crate::state::state_path_for(&self.workspace, factory);
             if let Ok(bytes) = std::fs::read(&session_file) {
                 let wname = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -2127,7 +2127,7 @@ pub fn run_status(workspace: &std::path::Path, config: &Config) -> Result<(), st
     let coord_dir = crate::commands::coord_dir_for(workspace, config);
     let store = CoordStore::new(coord_dir);
     let ws = workspace.to_path_buf();
-    let autosave_factory = config.factory;
+    let autosave_factory = config.mode.is_factory();
     let autosave_layout = Arc::clone(&layout);
     let autosave = Arc::new(move || {
         let _ = crate::commands::autosave_for(&autosave_layout, &ws, autosave_factory);

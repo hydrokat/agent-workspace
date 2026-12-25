@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use tandem::factory::foundry_db::bootstrap::ensure_factory_layout;
-use tandem::factory::foundry_db::live::{BUS_CAPACITY, EventReceiver, FoundryEvent, LiveBridge};
-use tandem::factory::foundry_db::models::*;
-use tandem::factory::foundry_db::repo::Repo;
-use tandem::factory::foundry_db::{FakeFoundryDb, FoundryDb, FoundryDbError, SCHEMA, SurrealKvDb};
+use tandem::foundry::store::bootstrap::ensure_factory_layout;
+use tandem::foundry::store::live::{BUS_CAPACITY, EventReceiver, FoundryEvent, LiveBridge};
+use tandem::foundry::store::models::*;
+use tandem::foundry::store::repo::Repo;
+use tandem::foundry::store::{FakeFoundryDb, FoundryDb, FoundryDbError, SCHEMA, SurrealKvDb};
 
 struct TempDir(PathBuf);
 
@@ -40,7 +40,7 @@ fn task(id: &str, retries: u32) -> TaskRecord {
         owned_paths: vec![],
         depends_on: vec![],
         verify_cmd: None,
-        status: TaskStatus::Pending,
+        status: TaskStatus::Queued,
         objectives_done: 0,
         objectives_total: 1,
         progress_pct: 0.0,
@@ -53,6 +53,7 @@ fn task(id: &str, retries: u32) -> TaskRecord {
 
 fn question(status: QuestionStatus) -> QuestionRecord {
     QuestionRecord {
+        severity: None,
         id: "q-1".into(),
         sprint: None,
         task: None,
@@ -259,8 +260,8 @@ fn factory_dir_symlink_rejected() {
 mod ipc {
     use super::*;
     use serde_json::Value;
-    use tandem::factory::foundry_db::ipc::{IpcServer, MAX_REQUEST_BYTES, socket_path};
-    use tandem::factory::foundry_db::sync::MarkdownSync;
+    use tandem::foundry::store::ipc::{IpcServer, MAX_REQUEST_BYTES, socket_path};
+    use tandem::foundry::store::sync::MarkdownSync;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
 
@@ -287,6 +288,7 @@ mod ipc {
         let sync = Arc::new(MarkdownSync::new(repo.clone(), &dir.0));
         sync.sync_all().await.unwrap();
         repo.put(AgentSlot {
+            role: None,
             id: "slot-1".into(),
             slot_index: 1,
             dwarf_name: "Urist".into(),
@@ -360,8 +362,10 @@ mod ipc {
         .await;
         assert_eq!(done["ok"], true, "{done}");
         let file = fs::read_to_string(setup.dir.0.join(T1)).unwrap();
+        // An agent cannot finish a task on its own: it stays coding until the
+        // host opens the pull request.
         assert!(
-            file.contains("- [x] a") && file.contains("- [x] Done"),
+            file.contains("- [x] a") && file.contains("- [ ] In Progress"),
             "{file}"
         );
 

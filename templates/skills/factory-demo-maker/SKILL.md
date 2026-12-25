@@ -1,9 +1,11 @@
 ---
 name: factory-demo-maker
-description: "Factory Mode demo-stage playbook. Reads prompt.md, starts the app locally as planned, captures local PNG screenshots for each UI acceptance criterion, writes demo.json and result.json, then stops."
+description: "Deprecated (Factory Mode): Factory Mode demo-stage playbook. Reads prompt.md, starts the app locally as planned, captures local PNG screenshots for each UI acceptance criterion, writes demo.json and result.json, then stops."
 ---
 
 # Factory Demo Maker
+
+> Deprecated: the Foundry (`./run.sh foundry`) replaces Factory Mode. Factory sessions keep following this skill until Factory Mode is removed.
 
 ## Local-Only Mandate
 

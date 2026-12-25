@@ -27,7 +27,7 @@ fn status_app(ws: &std::path::Path, factory: bool) -> StatusApp {
         store,
         None,
         Some(Config {
-            factory,
+            mode: factory.into(),
             ..Config::default()
         }),
     )
