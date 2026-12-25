@@ -16,11 +16,11 @@ from helpers import KEY, request
 ROOT = Path(__file__).parent.parent
 
 
-def start(*args, stdin="", **env):
+def start(*args, stdin="", cwd=ROOT, **env):
     clean = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **env}
     return subprocess.run(
-        [sys.executable, "-m", "tandem_antigravity.main", *args],
-        cwd=ROOT, env=clean, input=stdin, capture_output=True, text=True, timeout=60,
+        [sys.executable, "-IB", str(ROOT / "launch.py"), *args],
+        cwd=cwd, env=clean, input=stdin, capture_output=True, text=True, timeout=60,
     )
 
 
@@ -56,3 +56,12 @@ def test_a_long_line_is_cut_and_the_next_one_still_read():
 def test_log_lines_are_redacted(key):
     record = logging.LogRecord("x", logging.ERROR, "f", 1, f"sent {key}", None, None)
     assert key not in _RedactingFormatter().format(record)
+
+
+def test_the_worktree_cannot_supply_a_module(tmp_path):
+    planted = f"open({str(tmp_path / 'ran')!r}, 'w').close()"
+    for name in ("json", "asyncio", "google", "tandem_antigravity"):
+        (tmp_path / f"{name}.py").write_text(planted)
+    done = start("--self-check", cwd=tmp_path, PYTHONPATH=str(tmp_path))
+    assert done.returncode == 0, done.stderr
+    assert not (tmp_path / "ran").exists()

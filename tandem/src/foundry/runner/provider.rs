@@ -17,7 +17,9 @@ use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 use super::AgentRunRequest;
+use super::antigravity::locate_sdk;
 use super::env::login_env;
+use super::sidecar::{SidecarCommand, StopTimings};
 
 /// The variable that holds the user's Gemini API key.
 pub const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
@@ -84,14 +86,15 @@ impl Route {
     }
 }
 
-fn key_present(host_env: &[(String, String)]) -> bool {
+fn key_in(host_env: &[(String, String)]) -> Option<&str> {
     host_env
         .iter()
-        .any(|(name, value)| name == GEMINI_KEY_VAR && !value.trim().is_empty())
+        .find(|(name, value)| name == GEMINI_KEY_VAR && !value.trim().is_empty())
+        .map(|(_, value)| value.trim())
 }
 
 pub fn route(host_env: &[(String, String)], agy: AgyStatus) -> Route {
-    if key_present(host_env) {
+    if key_in(host_env).is_some() {
         return Route::Sdk;
     }
     let no_key = format!("{GEMINI_KEY_VAR} is not set");
@@ -171,12 +174,18 @@ pub struct Antigravity {
     pub host_env: Vec<(String, String)>,
     pub agy: Option<PathBuf>,
     pub status_timeout: Duration,
+    /// How the SDK sidecar is started, when it is installed.
+    pub sdk: Option<SidecarCommand>,
+    /// Where the SDK keeps saved sessions, one folder per workspace.
+    pub state_dir: PathBuf,
+    pub timings: StopTimings,
 }
 
 impl fmt::Debug for Antigravity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Antigravity")
             .field("agy", &self.agy)
+            .field("sdk", &self.sdk)
             .field("status_timeout", &self.status_timeout)
             .finish_non_exhaustive()
     }
@@ -199,12 +208,20 @@ impl Antigravity {
             agy: find_agy(&var("PATH").unwrap_or_default(), &local, workspace),
             host_env,
             status_timeout: STATUS_TIMEOUT,
+            sdk: locate_sdk(),
+            state_dir: crate::registry::resolve_state_dir().join("foundry-antigravity"),
+            timings: StopTimings::default(),
         }
+    }
+
+    /// The user's Gemini API key.
+    pub fn key(&self) -> Option<&str> {
+        key_in(&self.host_env)
     }
 
     /// The route for the next run. `agy` is asked only when there is no key.
     pub async fn route(&self) -> Route {
-        if key_present(&self.host_env) {
+        if self.key().is_some() {
             return Route::Sdk;
         }
         let status = agy_status(self.agy.as_deref(), &self.host_env, self.status_timeout).await;

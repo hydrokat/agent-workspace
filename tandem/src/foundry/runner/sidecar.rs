@@ -28,7 +28,8 @@ use crate::foundry::store::models::{QuestionSeverity, SlotRole};
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, guard_symlink, private_dir, private_file};
 
-use super::env::{RUN_PREFIX, SignIn, sidecar_env};
+use super::antigravity::{KEY_SOURCE, SdkLaunch};
+use super::env::{RUN_PREFIX, SignIn, antigravity_env, sidecar_env};
 use super::events::{CompletionOutput, ReviewOutput, completion_schema, review_schema};
 use super::ledger::{ModelTokens, usage_event, write_ledger, write_run};
 use super::policy::{Decision, READ_ONLY_TOOLS, RolePolicy};
@@ -51,7 +52,7 @@ pub const BASELINE_DENIED: &[&str] = &[
 ];
 pub const DEFAULT_LINE_CAP: usize = 1024 * 1024;
 pub const DEFAULT_LOG_CAP: u64 = 64 * 1024 * 1024;
-const MAX_TURNS_CAP: u32 = 500;
+pub(super) const MAX_TURNS_CAP: u32 = 500;
 const MAX_ACTIVITY_CHARS: usize = 120;
 const MAX_DECISION_PROMPT: usize = 4_000;
 const MAX_DECISION_OPTION: usize = 500;
@@ -206,14 +207,26 @@ impl SidecarConfig {
     }
 }
 
+/// Which agent a runner's sidecar drives.
+#[derive(Debug)]
+enum Launch {
+    Claude,
+    Antigravity(SdkLaunch),
+}
+
 pub struct SidecarRunner<D: FoundryDb> {
     repo: Repo<D>,
+    launch: Arc<Launch>,
     config: Arc<SidecarConfig>,
     redaction: Arc<RedactContext>,
 }
 
 impl<D: FoundryDb> SidecarRunner<D> {
     pub fn new(repo: Repo<D>, config: SidecarConfig) -> Self {
+        Self::launching(repo, config, Launch::Claude)
+    }
+
+    fn launching(repo: Repo<D>, config: SidecarConfig, launch: Launch) -> Self {
         let redaction = RedactContext::from_pairs(
             config
                 .host_env
@@ -222,6 +235,7 @@ impl<D: FoundryDb> SidecarRunner<D> {
         );
         Self {
             repo,
+            launch: Arc::new(launch),
             config: Arc::new(config),
             redaction: Arc::new(redaction),
         }
@@ -259,12 +273,7 @@ impl<D: FoundryDb> SidecarRunner<D> {
             "claude_path": self.config.claude.display().to_string(),
             "permission_mode": "default",
         });
-        let schema = match req.output {
-            OutputKind::Completion => Some(completion_schema()),
-            OutputKind::Review => Some(review_schema()),
-            OutputKind::Text => None,
-        };
-        if let Some(schema) = schema {
+        if let Some(schema) = output_schema(req.output) {
             line["output_schema"] = schema;
         }
         if let Some(session) = &req.resume {
@@ -308,7 +317,15 @@ impl<D: FoundryDb> SidecarRunner<D> {
     }
 }
 
-fn role_name(role: SlotRole) -> &'static str {
+pub(super) fn output_schema(output: OutputKind) -> Option<Value> {
+    match output {
+        OutputKind::Completion => Some(completion_schema()),
+        OutputKind::Review => Some(review_schema()),
+        OutputKind::Text => None,
+    }
+}
+
+pub(super) fn role_name(role: SlotRole) -> &'static str {
     match role {
         SlotRole::Planner => "planner",
         SlotRole::Coder => "coder",
@@ -336,6 +353,9 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         if !req.cwd.is_absolute() || req.write_roots.iter().any(|r| !r.is_absolute()) {
             return Err(RunnerError::InvalidRequest("paths must be absolute".into()));
         }
+        if let Launch::Antigravity(sdk) = &*self.launch {
+            sdk.prepare(&req)?;
+        }
         let forge = self.forge_config_dir()?;
         let (log_file, log_path) = self.open_log(&req.run_id)?;
         let mut run_env: Vec<(String, String)> = req
@@ -345,13 +365,20 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
             .cloned()
             .collect();
         run_env.push(("TANDEM_RUN_ID".into(), req.run_id.clone()));
-        let env = sidecar_env(
-            &self.config.host_env,
-            req.sign_in.unwrap_or(self.config.sign_in),
-            &forge,
-            &run_env,
-        );
-        let request = self.request_line(&req);
+        let host_env = &self.config.host_env;
+        let (env, request) = match &*self.launch {
+            Launch::Claude => {
+                let sign_in = req.sign_in.unwrap_or(self.config.sign_in);
+                (
+                    sidecar_env(host_env, sign_in, &forge, &run_env),
+                    self.request_line(&req),
+                )
+            }
+            Launch::Antigravity(sdk) => (
+                antigravity_env(host_env, &forge, &run_env),
+                sdk.request_line(&req),
+            ),
+        };
 
         write_run(&self.repo, &req, None, &[], Some(log_path.clone())).await?;
 
@@ -401,6 +428,7 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         let policy = RolePolicy::for_request(&req);
         let driver = Driver {
             repo: self.repo.clone(),
+            launch: self.launch.clone(),
             config: self.config.clone(),
             redaction: self.redaction.clone(),
             deadline: Instant::now() + req.deadline,
@@ -461,30 +489,56 @@ impl<D: FoundryDb> InstalledRunner<D> {
         self
     }
 
-    async fn start_antigravity(&self, req: &AgentRunRequest) -> Result<AgentHandle, RunnerError> {
+    async fn start_antigravity(
+        &self,
+        req: AgentRunRequest,
+        tx: mpsc::Sender<RunnerEvent>,
+    ) -> Result<AgentHandle, RunnerError> {
         let route = self.antigravity.route().await;
         let reason = route.reason();
         record_route(
             &self.repo,
-            req,
+            &req,
             Provider::Antigravity,
             route.name(),
             &reason,
         )
         .await?;
-        Err(match route {
-            Route::Sdk => {
-                RunnerError::NotInstalled("the Antigravity SDK agent is not installed".into())
-            }
-            Route::Agy { .. } => {
-                RunnerError::NotInstalled("the Foundry's agy runner is not installed".into())
-            }
-            Route::Refused { .. } => RunnerError::Refused(format!(
+        match route {
+            Route::Sdk => self.sdk_runner()?.spawn(req, tx).await,
+            Route::Agy { .. } => Err(RunnerError::NotInstalled(
+                "the Foundry's agy runner is not installed".into(),
+            )),
+            Route::Refused { .. } => Err(RunnerError::Refused(format!(
                 "{} cannot run: {reason}. Set GEMINI_API_KEY, or run `agy login` outside \
                  the Foundry.",
                 req.model
-            )),
-        })
+            ))),
+        }
+    }
+
+    fn sdk_runner(&self) -> Result<SidecarRunner<D>, RunnerError> {
+        let missing =
+            || RunnerError::NotInstalled("the Antigravity SDK agent is not installed".into());
+        let antigravity = &self.antigravity;
+        let command = antigravity.sdk.clone().ok_or_else(missing)?;
+        let key = antigravity.key().ok_or_else(missing)?;
+        let launch = SdkLaunch::new(key, &antigravity.state_dir, &self.factory_dir);
+        let config = SidecarConfig {
+            command,
+            claude: PathBuf::new(),
+            factory_dir: self.factory_dir.clone(),
+            sign_in: SignIn::default(),
+            host_env: antigravity.host_env.clone(),
+            timings: antigravity.timings,
+            line_cap: DEFAULT_LINE_CAP,
+            log_cap: DEFAULT_LOG_CAP,
+        };
+        Ok(SidecarRunner::launching(
+            self.repo.clone(),
+            config,
+            Launch::Antigravity(launch),
+        ))
     }
 }
 
@@ -502,7 +556,7 @@ impl<D: FoundryDb> AgentRunner for InstalledRunner<D> {
         }
         apply_settings(&self.repo, &self.factory_dir, &mut req).await?;
         if provider_of(&req.model) == Provider::Antigravity {
-            return self.start_antigravity(&req).await;
+            return self.start_antigravity(req, tx).await;
         }
         match &self.sidecar {
             Ok(runner) => {
@@ -685,6 +739,7 @@ enum Wake {
 
 struct Driver<D: FoundryDb> {
     repo: Repo<D>,
+    launch: Arc<Launch>,
     config: Arc<SidecarConfig>,
     redaction: Arc<RedactContext>,
     req: AgentRunRequest,
@@ -951,12 +1006,15 @@ impl<D: FoundryDb> Driver<D> {
             .get("apiKeySource")
             .and_then(Value::as_str)
             .unwrap_or("missing");
-        let sign_in = self.req.sign_in.unwrap_or(self.config.sign_in);
-        if !sign_in.api_key_sources().contains(&source) {
-            let why = format!(
-                "the agent signed in with {source:?}, not the configured {:?}",
-                self.config.sign_in
-            );
+        let expected = match &*self.launch {
+            Launch::Claude => {
+                let sign_in = self.req.sign_in.unwrap_or(self.config.sign_in);
+                sign_in.api_key_sources()
+            }
+            Launch::Antigravity(_) => &[KEY_SOURCE],
+        };
+        if !expected.contains(&source) {
+            let why = format!("the agent signed in with {source:?}, not one of {expected:?}");
             self.fail("api_key_source", &why).await;
         }
         let version = value.get("claude_code_version").and_then(Value::as_str);
@@ -1143,7 +1201,10 @@ impl<D: FoundryDb> Driver<D> {
         let decision = if self.stopping.is_some() {
             Decision::Deny("the run is stopping".into())
         } else {
-            self.policy.decide(tool, &input)
+            match &*self.launch {
+                Launch::Claude => self.policy.decide(tool, &input),
+                Launch::Antigravity(_) => self.policy.decide_antigravity(tool, &input),
+            }
         };
         let reply = match &decision {
             Decision::Allow => {

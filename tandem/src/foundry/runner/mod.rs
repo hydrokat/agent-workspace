@@ -5,6 +5,7 @@
 //! the official Claude Agent SDK. The [`mock::MockAgentRunner`] replays recorded events
 //! for tests. [`session::WorkerRunner`] drives a worker slot on top of a runner.
 
+pub mod antigravity;
 pub mod env;
 pub mod events;
 pub mod ledger;

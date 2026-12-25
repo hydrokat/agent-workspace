@@ -1,4 +1,4 @@
-"""Starts the sidecar on stdin and stdout: `python -m tandem_antigravity.main`."""
+"""The sidecar on stdin and stdout, started by `launch.py`."""
 
 import asyncio
 import json
@@ -98,7 +98,8 @@ def main():
         return FAILED
 
 
-if __name__ == "__main__":
+def start():
     code = main()
     sys.stdout.flush()
+    # The thread that reads stdin may still be waiting for a line.
     os._exit(code)

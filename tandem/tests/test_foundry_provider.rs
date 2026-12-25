@@ -15,7 +15,7 @@ use tandem::foundry::runner::env::{SignIn, antigravity_env, sidecar_env};
 use tandem::foundry::runner::provider::{
     AgyStatus, Antigravity, Provider, Route, agy_status, find_agy, provider_of, route, route_id,
 };
-use tandem::foundry::runner::sidecar::InstalledRunner;
+use tandem::foundry::runner::sidecar::{InstalledRunner, StopTimings};
 use tandem::foundry::runner::{AgentRunRequest, AgentRunner, RunnerError};
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::models::{ActorKind, AuditRecord, SlotRole};
@@ -323,6 +323,9 @@ fn antigravity(env: &[(&str, &str)], agy: Option<PathBuf>) -> Antigravity {
         host_env: pairs(env),
         agy,
         status_timeout: Duration::from_secs(10),
+        sdk: None,
+        state_dir: "/nonexistent".into(),
+        timings: StopTimings::default(),
     }
 }
 
