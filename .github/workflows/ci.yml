@@ -53,6 +53,20 @@ jobs:
       - run: bunx tsc --noEmit
       - run: bun test
 
+  sidecar-antigravity:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tandem/sidecar-antigravity
+    steps:
+      - uses: actions/checkout@v4
+      # astral-sh/setup-uv v10.4.2, pinned by commit.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: 0.13.6
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest
+
   tandem-ubuntu:
     runs-on: ubuntu-24.04
     defaults:
