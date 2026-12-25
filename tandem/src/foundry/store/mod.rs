@@ -2,6 +2,7 @@
 //! `surreal.rs` knows which database sits behind it.
 
 pub mod bootstrap;
+pub mod documents;
 mod fake;
 #[cfg(unix)]
 pub mod ipc;
