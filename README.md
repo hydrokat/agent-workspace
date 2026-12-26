@@ -370,6 +370,8 @@ You need:
   the repository.
 - An `origin` on GitHub or GitLab, with `gh auth login` or `glab auth login` done.
   Without one the work stops after coding, and no pull request is opened.
+- A committed `.gitignore`. Agents work in fresh copies of your main branch, so build
+  output that only your uncommitted `.gitignore` covers ends up in the pull request.
 - A way for agents to sign in. The default is an API key, billed to you:
 
 ```bash
@@ -561,7 +563,7 @@ never holds a key or password.
 | `agy_permissions` | `"sandboxed"` | what Gemini agents on your `agy` login may do. `"auto"` and `"skip"` are risky and need your `CONFIRM` |
 | `auto_merge` | `false` | merge what passed everything (Step 7); confirmed in `/settings` only |
 | `max_workers` | 5 | agents at once, 1 to 16 |
-| `token_budget` | 500000 | tokens a sprint before the footer warns |
+| `token_budget` | 500000 | tokens a sprint before the footer warns. Cached input counts, so one small idea can use millions |
 | `review_cycle_cap` | 3 | review rounds before you are asked |
 | `ci_fix_cap` | 3 | tries at fixing CI before you are asked |
 | `ci_poll_secs` | 30 | how often requests are checked, 15 to 600 |
