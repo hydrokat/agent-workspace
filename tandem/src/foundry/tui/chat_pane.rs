@@ -339,7 +339,9 @@ impl Chat {
         ideas_in(ideas, IdeaStatus::Assessed).into_iter().next()
     }
 
-    fn idea_card(&self, idea: &IdeaRecord) -> Vec<(String, Style)> {
+    /// The risks get the rows the rest leaves free, so the title, the verdict and
+    /// every option stay on screen.
+    fn idea_card(&self, idea: &IdeaRecord, width: usize, height: usize) -> Vec<(String, Style)> {
         let head = Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD);
@@ -359,16 +361,32 @@ impl Chat {
             verdict.push_str(&format!(" · effort {}", self.tidy(effort)));
         }
         card.push((verdict, Style::default()));
+        let options: Vec<(String, Style)> = idea
+            .options
+            .iter()
+            .take(9)
+            .enumerate()
+            .map(|(index, option)| {
+                let row = format!("  [{}] {}", index + 1, self.tidy(option));
+                (row, Style::default())
+            })
+            .collect();
         if !idea.risks.is_empty() {
+            let used: usize = card
+                .iter()
+                .chain(&options)
+                .map(|(text, _)| wrap(text, width).len())
+                .sum();
+            let room = height.saturating_sub(used).max(2);
             let risks: Vec<String> = idea.risks.iter().map(|r| self.tidy(r)).collect();
-            card.push((format!("Risks: {}", risks.join("; ")), Style::default()));
+            let mut risks = wrap(&format!("Risks: {}", risks.join("; ")), width);
+            if risks.len() > room {
+                risks.truncate(room - 1);
+                risks.push("… more in the report".to_string());
+            }
+            card.extend(risks.into_iter().map(|row| (row, Style::default())));
         }
-        for (index, option) in idea.options.iter().take(9).enumerate() {
-            card.push((
-                format!("  [{}] {}", index + 1, self.tidy(option)),
-                Style::default(),
-            ));
-        }
+        card.extend(options);
         card
     }
 
@@ -377,6 +395,7 @@ impl Chat {
         questions: &BTreeMap<String, QuestionRecord>,
         ideas: &BTreeMap<String, IdeaRecord>,
         width: usize,
+        height: usize,
     ) -> Vec<(String, Style)> {
         let waiting = self.waiting(questions);
         let assessing = ideas_in(ideas, IdeaStatus::Assessing);
@@ -403,7 +422,7 @@ impl Chat {
         }
         // Oldest last: the card a digit answers sits just above the input line.
         for idea in assessed.into_iter().rev() {
-            source.extend(self.idea_card(idea));
+            source.extend(self.idea_card(idea, width, height));
         }
         for question in waiting.into_iter().rev() {
             source.extend(self.card(question));
@@ -514,7 +533,7 @@ impl Chat {
             area.height = area.height.saturating_sub(1);
         }
         let height = area.height.saturating_sub(2) as usize;
-        let rows = self.rows(questions, ideas, area.width as usize);
+        let rows = self.rows(questions, ideas, area.width as usize, height);
         self.page = height.max(1);
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));
         let end = rows.len() - self.scroll;
