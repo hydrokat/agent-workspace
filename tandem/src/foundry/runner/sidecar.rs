@@ -479,9 +479,9 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
     }
 }
 
-/// Starts the sidecar, retrying while its program is busy: on Linux, `exec` fails
+/// Starts a program, retrying while it is busy: on Linux, `exec` fails
 /// with `ETXTBSY` while another thread that forked holds the file open for writing.
-async fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
+pub(super) async fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
     let mut tries: u64 = 0;
     loop {
         match command.spawn() {

@@ -13,6 +13,7 @@
 - **A long feasibility card hid its own title and verdict (Version impact: Patch)**: on an ordinary terminal the risks pushed them off the top of the Foundry's chat. The risks now take only the space that is left, and the rest is in the report.
 - **The Foundry's chat said nothing while a plan was being written (Version impact: Patch)**: "planning p-001" only appeared once the plan was ready. The chat now shows the idea being planned, as it does for one being assessed.
 - **`/activity` listed a finished planner without a name (Version impact: Patch)**.
+- **`agy` could be reported as not installed while it was updating itself (Version impact: Patch)**: on Linux, a Foundry run on your `agy` login was then refused. The check now tries again for a moment.
 - **The Foundry's planner lost a try to a command tandem refuses (Version impact: Patch)**: its playbook now says which characters a command may not have.
 
 ## [2.0.0] — 2026-12-26
