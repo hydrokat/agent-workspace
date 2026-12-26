@@ -340,7 +340,9 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 
 ```bash
 ./run.sh            # check dependencies, ask before installing/updating, then launch
-./run.sh --factory  # start tandem in Factory Mode (experimental: ideas board & tandem factory CLI)
+./run.sh --tandem   # the same: tandem mode is the default. It also overrides a mode set in the environment
+./run.sh --foundry  # open the Foundry, which takes an idea to a pull request (see the tutorial below)
+./run.sh --factory  # start tandem in Factory Mode (deprecated: use the Foundry)
 ./run.sh --fresh    # end a running tandem session, clear .agent-workspace/coordination/, discard the saved session and start fresh
 ./run.sh --check    # report only; change nothing
 ./run.sh --yes      # answer yes to every prompt (--no answers no)
@@ -350,32 +352,263 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 
 ### The Foundry (experimental)
 
-The Foundry takes an idea to production and is experimental until its live
-canary has passed: it checks the idea, plans it, builds it
-in pull requests, reviews and fixes them, waits for CI, merges each one
-with your permission, then checks staging and cleans up. It replaces Factory Mode.
+The Foundry takes an idea to production: it checks the idea, plans it, builds it in
+pull requests, reviews and fixes them, waits for CI, merges each one with your
+permission, then checks staging and cleans up. It replaces Factory Mode. It is
+experimental until its live canary has passed, so try it on a repository you can
+afford to break first.
 
-1. `./run.sh --foundry` opens it (`./run.sh foundry` opens the dashboard alone).
-2. Type your idea. The planner assesses it on a feasibility card: press the number
-   of the direction you want.
-3. Read the plan's card. `/build` approves it, `/revise <note>` sends it back,
-   `/reject` drops it.
-4. Workers code, review and fix each task until its pull request is ready.
-5. Merge each one with the `[ Merge ]` button or `/merge <#pr>`, or turn on
-   auto-merge in `/settings` for requests that passed everything. `/prs` lists the requests and why each can or cannot merge.
-6. `/activity` shows what agents, CI and the host are doing. `/hotfix <what>`
-   interrupts the sprint for an urgent fix.
+This tutorial takes one idea to a merged pull request, then lists every command and
+setting. [docs/foundry.md](docs/foundry.md) is the detailed reference.
 
-It needs `ANTHROPIC_API_KEY` (or Bedrock or Vertex; see the sign-in setting), and
-`gh` or `glab` signed in. Any role can also run on Gemini, with your Gemini API key or
-your own `agy` login. See [docs/foundry.md](docs/foundry.md#gemini-roles).
+#### Step 1: get ready
+
+You need:
+
+- macOS or Linux, and a workspace made with `init`. The Foundry builds the one
+  repository linked under `codebase-symlinks/`, or the workspace itself when it is
+  the repository.
+- An `origin` on GitHub or GitLab, with `gh auth login` or `glab auth login` done.
+  Without one the work stops after coding, and no pull request is opened.
+- A way for agents to sign in. The default is an API key, billed to you:
+
+```bash
+export ANTHROPIC_API_KEY=...   # your key, in your shell only: never in a file of the workspace
+```
+
+| `sign_in` | Uses |
+|---|---|
+| `"api_key"` (default) | `ANTHROPIC_API_KEY` |
+| `"bedrock"`, `"vertex"` | your cloud account, from its usual variables |
+| `"subscription"` | your Claude login. Claude's terms do not allow it for agents like these, so nothing starts until you type `CONFIRM` in `/settings` |
+
+CI on pull requests is strongly advised: the Foundry waits for it, sends failures back
+to the coder, and never merges on its own without it.
+
+#### Step 2: open it
+
+```bash
+./run.sh --foundry
+```
+
+`run.sh` checks your tools, offers to install what is missing (Bun runs the agents) and
+opens a tandem session with the dashboard in the main window. `./run.sh foundry` opens
+the dashboard alone, with no sidebar or status window, and
+`./run.sh foundry --reduced-motion` keeps it still. Run it in your own terminal: from an agent's terminal it
+changes nothing. If tandem mode is already running here, you are asked whether to save
+and end it, attach to it, or cancel.
+
+The chat is on the left. On the right is a fortress where each agent is a dwarf: `@P1`
+plans, `@R1` reviews, `@A1` and up write code. Below 110 columns they are two tabs,
+`1` and `2`.
+
+#### Step 3: type an idea
+
+Type it in plain words and press `Enter`. Say how big it is and how you will know it
+works:
+
+```text
+Add scripts/version.py that prints the version from app/health.json, with a test. One task.
+```
+
+The planner reads your code and answers with a card:
+
+```text
+[FEASIBILITY] I#1 Add scripts/version.py that prints the version
+Verdict: Feasible · effort S
+  [1] A small script that reuses the health file (recommended)
+  [2] Reject the idea
+```
+
+Press the number of a direction. The last one rejects the idea. Text instead of a
+number adds a note to the idea. If the assessment failed, `/retry I#1` runs it again.
+
+#### Step 4: review the plan
+
+The planner writes the plan as files in `specs/`, tandem checks them, and a card lists
+the tasks:
+
+```text
+[PLAN REVIEW] p-001-web · 1 task · DAG ok
+  + added t-001 Print the version  [scripts]
+```
+
+Read the files if you want the detail. Then:
+
+- `/build` approves it. The plan needs a sprint, so press `1` when it offers to make one
+  or add it to the open one.
+- `/revise use argparse` sends it back with your note, five times at most.
+- `/reject` drops the plan and its idea.
+- `/plan` records the plan as reviewed again after you edited its files yourself.
+  `/build` refuses a plan that changed since you reviewed it.
+
+#### Step 5: watch it work
+
+Coders start on every task whose dependencies are merged, each in its own git worktree
+under `.factory/worktrees/`. For each task the Foundry runs your confirmed checks,
+pushes a `foundry/` branch, opens the pull request, has another agent review it, and
+waits for CI. Findings and failures go back to the coder.
+
+- `/activity` (or `a`) shows what each agent, CI and the host are doing right now.
+- `/logs @A1` shows the end of a worker's log. So does clicking its dwarf.
+- `/status` prints the sprint, the agents and the open requests.
+
+The footer counts tokens and cost, and turns yellow at 80% and red at 95% of
+`token_budget`. **The budget only warns: it stops nothing.** To stop, use `/abort`.
+
+#### Step 6: answer questions
+
+When an agent needs a decision, the question is pinned at the top of the chat with its
+options. Press its number, or type an answer. Only that task waits; the others carry
+on. You are asked, for example, before a change that destroys data or touches security,
+when an agent's run fails, and when fixes keep failing (`review_cycle_cap`,
+`ci_fix_cap`).
+
+#### Step 7: merge
+
+A card says when a request is ready. `/prs` (or `p`) lists them all:
+
+| Badge | What to do |
+|---|---|
+| ready | merge it |
+| review, CI running | wait |
+| changes requested, CI failed | nothing yet: the coder is on it, up to the cap |
+| conflicts | `/merge` offers to have a coder rebase it |
+| needs approval, draft | approve it, or mark it ready, on GitHub or GitLab |
+| merged | done |
+
+`/merge #12` (`!12` on GitLab), or the `[ Merge ]` button, checks the request again and
+shows the evidence before it merges. If it is not ready you see why, and can wait, fix,
+review again, re-run CI, or accept the risks by typing `MERGE`. `/force-merge #12` goes
+straight to those risks.
+
+To merge without being asked, turn on **Auto-merge** in `/settings` and type `CONFIRM`.
+It merges only what has a passed review and green CI on the same commit. Everything
+else still waits for you.
+
+#### Step 8: staging and cleanup
+
+After the last merge the Foundry checks staging, if you set up `[staging]` (see the
+settings below). A failed check becomes a fix task, three times at most. Then it
+removes its worktrees and `foundry/` branches, and is ready for the next idea.
+
+#### When things change
+
+| You want to | Do this |
+|---|---|
+| fix something urgent now | `/hotfix the login page returns 500`. It interrupts the sprint, goes through the same review, CI and `/merge`, and the sprint resumes |
+| pause the sprint, or drop a plan | `/abort`, then type `yes`. `/build` resumes a paused sprint |
+| leave | `q` outside the input line, or `Ctrl+C`. Running agents save their work |
+| carry on after quitting or a crash | open the Foundry again. Unfinished tasks go back to the queue with their work kept |
+
+#### Confirm your checks
+
+By default CI is the only check. To also run your tests before every push, write
+`.factory/checks.toml`:
+
+```toml
+confirmed_by = "you"
+timeout_secs = 900
+test = [["npm", "test"]]
+lint = [["npm", "run", "lint"]]
+```
+
+> **Know the risk.** These commands run code an agent has just written, as you, with no
+> sandbox: a bad test could use your logins or files. Leave the file out for code you
+> would not run yourself, and let CI do the checking.
+
+#### All commands
+
+| Command | Does |
+|---|---|
+| `/idea <text>` | adds an idea, even while a question or card is waiting |
+| `/retry <I#n>` | assesses an idea again |
+| `/plan [spec]` | reviews the plan again after you edited it, or takes a spec you wrote yourself |
+| `/revise <note>` | sends the plan back with your note |
+| `/reject` | drops the plan and its idea |
+| `/build [sprint]` | approves the plan, or resumes a paused sprint |
+| `/hotfix <what>` | interrupts for an urgent fix |
+| `/merge <#pr or !mr>` | checks a request, then merges it |
+| `/force-merge <#pr or !mr>` | the same, straight to the risks |
+| `/status` | the sprint, agents and open requests |
+| `/prs` | the requests and their Merge buttons |
+| `/activity` | what agents, CI and the host are doing |
+| `/logs <slot or @A1>`, `/inspect <slot>` | a worker's log |
+| `/abort` | drops the plan, or pauses the sprint |
+| `/settings` | sign-in, models, Gemini, auto-merge, budget and caps |
+| `/wake <dwarf>`, `/dismiss <dwarf>` | calls a dwarf back from its quarters, or sends it there |
+
+| Key | Does |
+|---|---|
+| `Tab` | moves between the input, the chat and the fortress |
+| `Enter` | sends the line; on a dwarf, opens its log |
+| arrows | select a dwarf |
+| `1` to `9` | answer the oldest question, or pick a direction, when the input is empty |
+| `PageUp`, `PageDown` | scroll the chat |
+| `p`, `a`, `q` | requests, activity, leave (when you are not typing) |
+| `Esc` | leaves the input, or closes a panel |
+
+#### All settings
+
+`/settings` changes the first group. The rest you edit in `.factory/config.toml`, which
+is written with comments on the first start; reopen the Foundry afterwards. The file
+never holds a key or password.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `sign_in` | `"api_key"` | how Claude agents sign in (Step 1) |
+| `[models]` | each role's own | the model of the `planner`, `coder`, `reviewer`, `integrator` and `hotfixer` |
+| `agy_permissions` | `"sandboxed"` | what Gemini agents on your `agy` login may do. `"auto"` and `"skip"` are risky and need your `CONFIRM` |
+| `auto_merge` | `false` | merge what passed everything (Step 7); confirmed in `/settings` only |
+| `max_workers` | 5 | agents at once, 1 to 16 |
+| `token_budget` | 500000 | tokens a sprint before the footer warns |
+| `review_cycle_cap` | 3 | review rounds before you are asked |
+| `ci_fix_cap` | 3 | tries at fixing CI before you are asked |
+| `ci_poll_secs` | 30 | how often requests are checked, 15 to 600 |
+| `forge` | `"auto"` | `"github"` or `"gitlab"` when `origin` does not say |
+| `base_branch` | the repository's default | the branch pull requests target |
+| `checks_file` | every check | a file listing the CI checks that must pass |
+| `[staging]` | none | `deploy_workflow`, then `health_url` or `probe_argv`, and `timeout_secs` |
+
+```toml
+[staging]
+deploy_workflow = "deploy-staging.yml"
+health_url = "https://staging.example.com/health"
+```
+
+#### Use Gemini for some roles
+
+Give a role a Gemini model in `/settings`. The Foundry installs what it needs. With a
+Gemini API key (saved to the macOS keychain in `/settings`, or `GEMINI_API_KEY`) the
+role runs on Google's Antigravity SDK; without one, coders and reviewers run on your own
+`agy` login. The planner needs a key. See
+[Gemini roles](docs/foundry.md#gemini-roles) for the terms and limits.
+
+#### Make it yours
+
+Name your dwarves in `.factory/personas.toml` before the first start, and add what they
+do when idle in `.factory/idle-activities/`. Both are described in
+[docs/foundry.md](docs/foundry.md#your-dwarves). `TANDEM_REDUCED_MOTION=1` stops the
+animation and `TANDEM_ASCII=1` draws with plain characters.
+
+#### If something goes wrong
+
+| You see | Do this |
+|---|---|
+| "This is an agent's terminal" | open the Foundry in a terminal of your own, not in one tandem started for an agent |
+| an agent fails at once | check the sign-in: `ANTHROPIC_API_KEY` must be set in the shell that started the Foundry |
+| no pull request will be opened | add an `origin` on GitHub or GitLab, and sign in with `gh` or `glab` |
+| "changed after review" | `/plan` to review the edited plan again, then `/build` |
+| a locked sprint | unlock or close it with `/pm-sprint-unlock` or `/pm-sprint-close`, then `/build` |
+| a badge says "forge unreachable" | check your network and `gh auth status`; it recovers by itself |
+| the dashboard does not start and names a key | fix that key in `.factory/config.toml` |
 
 ### Factory Mode (deprecated)
 
 > **Deprecated.** The Foundry (`./run.sh foundry`) replaces Factory Mode. Factory
 > Mode keeps working, and it will be removed only after the Foundry takes an idea to
 > a merged pull request, and only in a major version. The reference below stays for
-> current users. To start with the Foundry, follow [the walkthrough above](#the-foundry-experimental).
+> current users. To start with the Foundry, follow [the tutorial above](#the-foundry-experimental).
 
 Factory Mode is an opt-in operating mode that takes a feature or fix **from idea to pull request, with a human at the right gate**. An Orchestrator works with you to scope the idea, check feasibility, and draft a plan before any code is written. Once you approve the plan and open the required gates, tandem runs the delivery stages in an isolated git worktree and hands back a GitHub pull request with test and review evidence.
 

@@ -200,6 +200,38 @@ describe('Factory Mode deprecation and the Foundry docs', () => {
   });
 });
 
+describe('README Foundry tutorial', () => {
+  const read = (...path) => readFileSync(join(ROOT, ...path), 'utf8');
+  const readme = read('README.md');
+  const tutorial = readme.split('### The Foundry')[1].split('\n### ')[0];
+  const foundry = join('tandem', 'src', 'foundry');
+
+  const fields = (source, name) => {
+    const body = source.split(`pub struct ${name} {`)[1].split('\n}')[0];
+    return [...body.matchAll(/^\s*pub ([a-z_]+):/gm)].map((match) => match[1]);
+  };
+
+  it('covers every command the dashboard accepts', () => {
+    const parser = read(foundry, 'tui', 'chat_pane.rs').split('pub fn parse_command')[1].split('\n}')[0];
+    const commands = new Set([...parser.matchAll(/^\s+"(\/[a-z-]+)"(?: \| "(\/[a-z-]+)")? =>/gm)].flatMap((m) => [m[1], m[2]]).filter(Boolean));
+    assert.ok(commands.size >= 18, [...commands].join(' '));
+    for (const command of commands) assert.ok(tutorial.includes(`\`${command}`), `${command} is missing`);
+  });
+
+  it('covers every setting, role model and staging key', () => {
+    const config = read(foundry, 'config.rs');
+    const keys = ['FactoryConfig', 'RoleModels', 'StagingSettings'].flatMap((name) => fields(config, name));
+    assert.ok(keys.length >= 20, keys.join(' '));
+    for (const key of keys) assert.ok(tutorial.includes(`\`${key}\``) || tutorial.includes(`[${key}]`), `${key} is missing`);
+  });
+
+  it('starts with the flag that opens it, and links to the reference', () => {
+    assert.match(tutorial, /\.\/run\.sh --foundry/);
+    assert.match(tutorial, /docs\/foundry\.md/);
+    assert.match(readme, /\.\/run\.sh --tandem /);
+  });
+});
+
 describe('README spec compilation and phase pruning documentation', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
 

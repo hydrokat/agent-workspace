@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`./run.sh --tandem` (Version impact: Minor)**: starts tandem mode, the default, by name. It overrides a mode set in the environment, and is refused together with `--foundry` or `--factory`.
+- **A step-by-step Foundry tutorial in the README**: from the first launch to a merged pull request, with every command, key and setting. A test fails when a command or setting is missing from it.
+
+### Fixed
+
+- **`./run.sh --foundry` opened with the keyboard in the status window (Version impact: Patch)**: what you typed never reached the chat until you clicked it. The dashboard now has the keyboard from the start.
+
 ## [2.0.0] — 2026-12-26
 
 Introduces the shared workspace store (embedded SurrealDB 4.1.0 with immutable revisions, BM25 knowledge search, CLI commands, and a zero-dependency stdio MCP server), with opt-in workspace migration via `agent-workspace update --migrate-store`. Full `MarkdownSync` removal and automatic folder deletion remain scheduled for `2.1.0`. **Version impact: Major.**
