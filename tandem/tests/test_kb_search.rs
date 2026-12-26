@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -134,8 +133,7 @@ async fn run_search_contract<D: FoundryDb>(db: Arc<D>) {
 async fn fake_and_surreal_pass_kb_search_contract() {
     run_search_contract(Arc::new(FakeFoundryDb::new())).await;
 
-    let dir =
-        PathBuf::from(std::env::temp_dir()).join(format!("kb_search_{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kb_search_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let db = Arc::new(SurrealKvDb::open(&dir).await.unwrap());
     run_search_contract(db).await;
