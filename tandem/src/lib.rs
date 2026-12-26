@@ -11,6 +11,7 @@ pub mod foundry;
 pub mod gridbar;
 pub mod kb_cmd;
 pub mod knowledge;
+pub mod mcp;
 pub mod net_interfaces;
 pub mod notice;
 pub mod orchestrator_chat;

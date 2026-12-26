@@ -195,6 +195,9 @@ pub enum Command {
 
     #[command(about = "search and manage knowledgebase notes in the workspace store")]
     Kb(crate::kb_cmd::KbArgs),
+
+    #[command(about = "run the stdio MCP server for specs, sprints, and knowledge")]
+    Mcp(crate::mcp::McpArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -554,6 +557,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Kb(args)) => {
             crate::kb_cmd::run_kb_cmd(args)?;
+        }
+        Some(Command::Mcp(args)) => {
+            crate::mcp::run_mcp_cmd(args)?;
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;

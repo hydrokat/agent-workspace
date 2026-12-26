@@ -1,0 +1,196 @@
+//! `tandem mcp`: stdio Model Context Protocol server exposing specs, sprints, and knowledge.
+
+pub mod protocol;
+pub mod tools;
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clap::Args;
+use serde_json::{Value, json};
+
+use crate::factory::redact::RedactContext;
+use crate::foundry::store::FoundryDb;
+use crate::foundry::store::models::{Actor, ActorKind};
+use crate::foundry::store::repo::Repo;
+use protocol::{
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, JsonRpcRequest, JsonRpcResponse,
+    LineRead, MAX_MCP_LINE_BYTES, initialize_result, parse_request_line, read_bounded_line,
+};
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct McpArgs {
+    #[arg(long, help = "workspace root directory")]
+    pub root: Option<PathBuf>,
+}
+
+pub fn mcp_actor() -> Actor {
+    let role = std::env::var("TANDEM_ROLE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "mcp".to_string());
+    let session = std::env::var("TANDEM_SESSION_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let id = match session {
+        Some(sid) => format!("{role}:{sid}"),
+        None => role,
+    };
+    Actor {
+        kind: ActorKind::Agent,
+        id,
+    }
+}
+
+pub async fn handle_request<D: FoundryDb>(
+    req: &JsonRpcRequest,
+    repo: &Repo<D>,
+    actor: Actor,
+    redaction: &RedactContext,
+) -> Option<JsonRpcResponse> {
+    let id = req.id.clone()?;
+    let params = req.params.clone().unwrap_or_else(|| json!({}));
+
+    let resp = match req.method.as_str() {
+        "initialize" => {
+            let client_ver = params.get("protocolVersion").and_then(Value::as_str);
+            JsonRpcResponse::ok(id, initialize_result(client_ver))
+        }
+        "ping" => JsonRpcResponse::ok(id, json!({})),
+        "tools/list" => JsonRpcResponse::ok(id, json!({ "tools": tools::tool_definitions() })),
+        "tools/call" => {
+            let name = match params.get("name").and_then(Value::as_str) {
+                Some(n) => n,
+                None => {
+                    return Some(JsonRpcResponse::err(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        "tools/call requires string field 'name'",
+                    ));
+                }
+            };
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if !arguments.is_object() {
+                return Some(JsonRpcResponse::err(
+                    id,
+                    ERR_INVALID_PARAMS,
+                    "tools/call 'arguments' must be an object",
+                ));
+            }
+            match tools::call_tool(name, arguments, repo, actor, redaction).await {
+                Ok(result) => JsonRpcResponse::ok(id, result),
+                Err((code, msg)) => JsonRpcResponse::err(id, code, msg),
+            }
+        }
+        "resources/list" => {
+            let cursor = params.get("cursor").and_then(Value::as_str);
+            match tools::list_resources(repo, cursor).await {
+                Ok(result) => JsonRpcResponse::ok(id, result),
+                Err(msg) => JsonRpcResponse::err(id, ERR_INVALID_REQUEST, msg),
+            }
+        }
+        "resources/read" => {
+            let uri = match params.get("uri").and_then(Value::as_str) {
+                Some(u) => u,
+                None => {
+                    return Some(JsonRpcResponse::err(
+                        id,
+                        ERR_INVALID_PARAMS,
+                        "resources/read requires string field 'uri'",
+                    ));
+                }
+            };
+            match tools::read_resource(repo, uri, redaction).await {
+                Ok(result) => JsonRpcResponse::ok(id, result),
+                Err((code, msg)) => JsonRpcResponse::err(id, code, msg),
+            }
+        }
+        other if other.starts_with("notifications/") => return None,
+        other => JsonRpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("unknown method: {other}")),
+    };
+    Some(resp)
+}
+
+pub async fn serve_stdio<D: FoundryDb, R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    repo: &Repo<D>,
+    actor: Actor,
+    redaction: &RedactContext,
+) -> std::io::Result<()> {
+    loop {
+        let line = match read_bounded_line(reader, MAX_MCP_LINE_BYTES)? {
+            LineRead::Eof => break,
+            LineRead::TooLarge => {
+                let err = JsonRpcResponse::err(
+                    Value::Null,
+                    ERR_INVALID_REQUEST,
+                    format!("message exceeds {MAX_MCP_LINE_BYTES} bytes"),
+                );
+                write_json_line(writer, &err)?;
+                continue;
+            }
+            LineRead::Line(s) => s,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req = match parse_request_line(&line) {
+            Ok(req) => req,
+            Err(err) => {
+                write_json_line(writer, &err)?;
+                continue;
+            }
+        };
+        if let Some(resp) = handle_request(&req, repo, actor.clone(), redaction).await {
+            write_json_line(writer, &resp)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_json_line<W: Write>(writer: &mut W, resp: &JsonRpcResponse) -> std::io::Result<()> {
+    let encoded = serde_json::to_string(resp)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    writer.write_all(encoded.as_bytes())?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+#[cfg(unix)]
+pub fn run_mcp_cmd(args: &McpArgs) -> Result<(), anyhow::Error> {
+    use crate::foundry::store::client::RemoteDb;
+    use crate::foundry::store::service::ensure_service_running_with;
+
+    let workspace = crate::store_cmd::resolve_root(args.root.as_deref())?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let redaction = RedactContext::from_env();
+    let actor = mcp_actor();
+
+    runtime.block_on(async move {
+        let client = ensure_service_running_with(
+            &workspace,
+            env!("CARGO_PKG_VERSION"),
+            crate::store_cmd::spawn_service,
+        )
+        .await?;
+        let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut reader = stdin.lock();
+        let mut writer = stdout.lock();
+        serve_stdio(&mut reader, &mut writer, &repo, actor, &redaction).await?;
+        Ok::<(), anyhow::Error>(())
+    })
+}
+
+#[cfg(not(unix))]
+pub fn run_mcp_cmd(_args: &McpArgs) -> Result<(), anyhow::Error> {
+    anyhow::bail!("tandem mcp needs Unix domain sockets; on Windows, run tandem inside WSL")
+}
