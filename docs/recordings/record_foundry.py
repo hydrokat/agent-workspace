@@ -157,7 +157,7 @@ class Take:
 
 
 def idea_to_pull_request(take: Take, idea: str) -> None:
-    trouble = r"did not finish|FAILED|could not (?:assess|plan|read)|/retry I#"
+    trouble = r"did not finish|FAILED|/retry I#|▶ Q#\d+[^\n│]*"
     take.pause(1, 2)
     take.type("./run.sh --foundry")
     take.wait(r"Welcome to the Foundry", 3)
@@ -169,14 +169,14 @@ def idea_to_pull_request(take: Take, idea: str) -> None:
     take.wait(r"\[PLAN REVIEW\]", 25, trouble)
     take.pause(7, 10)
     take.type("/build")
-    take.wait(r"\[1\] Yes|Building|started", 2, trouble)
+    take.wait(r"\[1\] Yes", 2)
     take.pause(3, 5)
     take.key("1")
     take.pause(4, 6)
     take.type("/activity")
     take.pause(12, 15)
     take.key("Escape")
-    take.wait(r"is ready to merge|Ready to merge|\d to merge", 60, trouble)
+    take.wait(r"\| \d+ to merge", 60, trouble)
     take.pause(4, 6)
     take.type("/prs")
     take.pause(8, 10)
