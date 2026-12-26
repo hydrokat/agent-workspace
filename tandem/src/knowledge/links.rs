@@ -61,8 +61,7 @@ pub fn extract_links(from_doc: &str, body: &str) -> Vec<ExtractedLink> {
                         } else {
                             format!("{target}.md")
                         };
-                        let to_doc =
-                            normalize_relative(from_doc, &resolved).unwrap_or_else(|| resolved);
+                        let to_doc = normalize_relative(from_doc, &resolved).unwrap_or(resolved);
                         links.push(ExtractedLink {
                             from_doc: from_doc.to_string(),
                             to_doc,

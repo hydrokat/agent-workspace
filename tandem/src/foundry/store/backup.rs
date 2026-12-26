@@ -471,7 +471,7 @@ pub async fn export_documents<D: FoundryDb>(
     if target_dir.exists() {
         let is_empty = fs::read_dir(target_dir)?.next().is_none();
         let has_marker = target_dir.join(EXPORT_MARKER_FILE).is_file();
-        if !is_empty && !(force && has_marker) {
+        if !(is_empty || force && has_marker) {
             return Err(BackupError::ExportDirNotEmpty(target_dir.to_path_buf()));
         }
     } else {

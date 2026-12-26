@@ -207,7 +207,7 @@ fn task_file_id(name: &str) -> Option<String> {
 
 fn normalize_title(value: Option<&str>) -> String {
     let mut s = value.unwrap_or("").trim().to_ascii_lowercase();
-    s = s.replace('—', "-").replace('–', "-");
+    s = s.replace(['—', '–'], "-");
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -287,12 +287,12 @@ pub fn parse_task(
     let mut title = impl_entry.map(|(_, t, _)| t.clone());
     let sections = if let Some(text) = text {
         let (file_title, sections) = split_sections(text);
-        if let Some(ft) = file_title {
-            if let Some((_, rest)) = ft.split_once(':') {
-                let prefix = ft[..ft.len() - rest.len() - 1].trim().to_ascii_lowercase();
-                if prefix == task_id.to_ascii_lowercase() {
-                    title = Some(rest.trim().to_string());
-                }
+        if let Some(ft) = file_title
+            && let Some((_, rest)) = ft.split_once(':')
+        {
+            let prefix = ft[..ft.len() - rest.len() - 1].trim().to_ascii_lowercase();
+            if prefix == task_id.to_ascii_lowercase() {
+                title = Some(rest.trim().to_string());
             }
         }
         sections
@@ -933,6 +933,7 @@ pub async fn next_phase_number<D: Documents>(docs: &D) -> Result<u32, PlanningEr
     Ok(max_dir.max(max_deleted) + 1)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn new_phase<D: Documents>(
     docs: &D,
     slug: &str,

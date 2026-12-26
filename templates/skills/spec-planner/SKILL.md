@@ -97,7 +97,7 @@ Before breaking work into tasks, make sure the plan does not conflict with work 
 1. Run `python3 .agents/skills/agent-coordination/scripts/coord.py overview` and read running sessions, open claims, and open queries.
 2. Read in-progress work (`tandem spec in-progress`) and the `Pending`, `In Progress`, and `Blocked` tasks across stored specs (`tandem spec list` / `spec_list`).
 3. Compare each new task's **Affected Paths** with the paths of claimed and planned tasks. On overlap, either sequence the tasks with **Depends On** or ask the user.
-4. If `coord.py` is unavailable or fails, say so and rely on `tandem spec in-progress` and the stored specs only.
+4. If `coord.py` is unavailable or fails, say so and rely on `tandem spec in-progress` (or `specs/in-progress.md` in folder mode) and the specs only.
 
 ### 4c. Sprint Sizing & Sprint Integration
 Before finalizing a new phase, evaluate sprint sizing and alignment with active sprints:

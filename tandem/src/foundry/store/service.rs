@@ -908,28 +908,25 @@ where
 {
     let _ = ensure_host_token(workspace)?;
     let client = StoreClient::connect(workspace)?;
-    match client.status().await {
-        Ok(status) => {
-            if status.tandem_version == expected_version {
-                return Ok(client);
-            }
-            if status.active_writes > 0 {
-                return Err(FoundryDbError::Backend(format!(
-                    "store service version {} differs from {expected_version}, \
-                     but {} write(s) are running; retry when idle",
-                    status.tandem_version, status.active_writes
-                )));
-            }
-            let _ = client.stop().await;
-            let stop_deadline = Instant::now() + SERVICE_START_TIMEOUT;
-            while Instant::now() < stop_deadline {
-                if client.status().await.is_err() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+    if let Ok(status) = client.status().await {
+        if status.tandem_version == expected_version {
+            return Ok(client);
         }
-        Err(_) => {}
+        if status.active_writes > 0 {
+            return Err(FoundryDbError::Backend(format!(
+                "store service version {} differs from {expected_version}, \
+                 but {} write(s) are running; retry when idle",
+                status.tandem_version, status.active_writes
+            )));
+        }
+        let _ = client.stop().await;
+        let stop_deadline = Instant::now() + SERVICE_START_TIMEOUT;
+        while Instant::now() < stop_deadline {
+            if client.status().await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     spawn_fn(workspace)?;

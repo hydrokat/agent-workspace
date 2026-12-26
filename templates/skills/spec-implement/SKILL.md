@@ -139,7 +139,7 @@ A blocked or failed task only holds back the tasks that depend on it. Unrelated 
 
 ## Step 6: Execute One Task At A Time
 
-Before the first task, run `python3 .agents/skills/agent-coordination/scripts/coord.py whoami` and `register`. If `coord.py` is unavailable or fails, say so and track work with `tandem spec in-progress --note "<text>"`.
+Before the first task, run `python3 .agents/skills/agent-coordination/scripts/coord.py whoami` and `register`. If `coord.py` is unavailable or fails, say so and track work with `tandem spec in-progress --note "<text>"` (or `specs/in-progress.md` in folder mode).
 
 For each task:
 0. Claim it: `coord.py claim <phase> <task> --branch <branch> --worktree <path> --paths <affected paths>`. On a conflict, pick another unblocked task. Never take over a stale claim without asking the user via `coord.py ask`. If `coord.py overview` shows another implementer session is active, work in a dedicated worktree or branch.

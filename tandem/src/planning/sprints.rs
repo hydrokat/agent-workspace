@@ -258,7 +258,6 @@ pub fn parse_sprint_md(sprint_id: &str, content: &str, deliverables: Vec<String>
             end_date = val.trim().to_string();
         } else if let Some(val) = stripped.strip_prefix("- **AI-Assisted Capacity Limit**:") {
             let num = val
-                .trim()
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
@@ -266,7 +265,6 @@ pub fn parse_sprint_md(sprint_id: &str, content: &str, deliverables: Vec<String>
             capacity_days = num.parse::<f64>().unwrap_or(DEFAULT_CAPACITY_DAYS);
         } else if let Some(val) = stripped.strip_prefix("- **Committed Capacity**:") {
             let num = val
-                .trim()
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
@@ -524,13 +522,10 @@ pub async fn add_phase<D: Documents>(
             "cannot add phase to closed sprint".to_string(),
         ));
     }
-    if model.status == "locked" {
-        if !hotfix || reason.unwrap_or("").trim().is_empty() {
-            return Err(PlanningError::Refused(
-                "sprint is locked; adding a phase requires --hotfix and non-empty --reason"
-                    .to_string(),
-            ));
-        }
+    if model.status == "locked" && (!hotfix || reason.unwrap_or("").trim().is_empty()) {
+        return Err(PlanningError::Refused(
+            "sprint is locked; adding a phase requires --hotfix and non-empty --reason".to_string(),
+        ));
     }
     let phase_dir = resolve_phase_dir(docs, phase_arg).await?;
     if model.phases.iter().any(|p| p.phase == phase_dir) {

@@ -34,7 +34,7 @@ python3 .agents/skills/agent-coordination/scripts/coord.py register --model "<mo
 python3 .agents/skills/agent-coordination/scripts/coord.py overview
 ```
 
-1. If `coord.py` is unavailable or fails, say so explicitly and fall back to tracking via `tandem spec in-progress`.
+1. If `coord.py` is unavailable or fails, say so explicitly and fall back to tracking via `tandem spec in-progress` (or `specs/in-progress.md` in folder mode).
 2. Inspect `coord.py overview`: note all active sessions, existing claims, and current worktrees. Identify whether other implementers are actively working in the workspace.
 
 ## Step 2: Choose Execution Mode
