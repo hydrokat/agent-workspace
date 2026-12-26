@@ -117,7 +117,7 @@ Check and apply these updates? [y/N]
 - `update` records which files it changes and, if the workspace is its own repo, asks whether to **commit just those files** (`chore: update agent-workspace to <version>`). Your other uncommitted edits and `.bak` backups are never included, and a protected branch (`main`, `master`, `trunk`) is called out in the question.
 - `--yes` never creates a repo or commits by itself; pass `--git` / `--commit` for that. Both default to **No**.
 - Private tandem state (`tandem-session.json`, coordination files) is git-ignored via `.agent-workspace/.gitignore`.
-- When the workspace is a git repo, the spec-planner's delivery task also delivers the workspace itself (specs, knowledgebase), on a non-protected branch; with no remote it commits and asks you how to integrate.
+- When the workspace uses the shared store (`.factory/workspace.json` sets `"authority": "store"`), specs, sprints, and knowledgebase notes live in the local database (`.factory/`, never committed to git) and are accessed through `tandem spec`, `tandem sprint`, `tandem kb`, or `./run.sh mcp`. See [`docs/workspace-store.md`](./docs/workspace-store.md).
 
 ### `doctor` — verify the workspace
 

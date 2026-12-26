@@ -836,3 +836,7 @@ Factory Mode is removed only in a major version, after every item is done.
 | Exporting the audit log | open |
 | A data handling report | open |
 
+
+## Workspace Store
+
+Specs, sprints, and knowledgebase notes live in the shared store in store mode (`.factory/`, never committed to git). See [`docs/workspace-store.md`](./workspace-store.md) for `tandem store`, `spec`, `sprint`, `kb`, and `./run.sh mcp`.

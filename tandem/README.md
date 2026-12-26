@@ -487,3 +487,7 @@ Minimum tool versions live in `min-versions.env` (read by `../run.sh` as data, n
 The golden fixtures in `tests/fixtures/parity/` were captured from legacy tandem 1.5.0 and are frozen.
 
 `tests/tos_guard.rs` fails the build if code could send keys to or capture output from an AI pane.
+
+## Workspace Store & MCP
+
+When `.factory/workspace.json` sets `"authority": "store"`, use `tandem store`, `tandem spec`, `tandem sprint`, `tandem kb`, or `./run.sh mcp` rather than editing or committing `specs/`, `sprints/`, or `knowledgebase/` directly. See [`../docs/workspace-store.md`](../docs/workspace-store.md).

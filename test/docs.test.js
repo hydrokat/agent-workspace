@@ -690,3 +690,28 @@ describe('factory mode user guide, troubleshooting, governance stance, and non-g
     }
   });
 });
+
+describe('workspace store documentation', () => {
+  const doc = readFileSync(join(ROOT, 'docs', 'workspace-store.md'), 'utf8');
+
+  it('documents commands, MCP tools, privacy, and recovery', () => {
+    for (const token of [
+      'tandem store status',
+      'tandem store backup',
+      'tandem store restore',
+      'tandem store export',
+      'tandem spec',
+      'tandem sprint',
+      'tandem kb show',
+      './run.sh mcp',
+      '.factory/',
+      'Fresh clone',
+      'Cloud / headless agent',
+    ]) {
+      assert.ok(doc.includes(token), `docs/workspace-store.md includes ${token}`);
+    }
+    for (const rx of PRIVATE) {
+      assert.ok(!rx.test(doc), `docs/workspace-store.md must not leak private path/email matching ${rx}`);
+    }
+  });
+});
