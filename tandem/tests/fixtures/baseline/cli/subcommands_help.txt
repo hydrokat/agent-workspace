@@ -183,6 +183,32 @@ Options:
   -h, --help  Print help
 
 
+=== SUBCOMMAND: kb ===
+search and manage knowledgebase notes in the workspace store
+
+Usage: kb [OPTIONS] <COMMAND>
+
+Commands:
+  search   
+  list     
+  show     
+  add      
+  write    
+  append   
+  move     
+  delete   
+  links    
+  history  
+  lint     
+  readme   
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --root <ROOT>  workspace root directory
+      --json         print JSON output
+  -h, --help         Print help
+
+
 === SUBCOMMAND: list-ips ===
 list host network IPs and active workspaces
 
@@ -191,6 +217,16 @@ Usage: list-ips [OPTIONS]
 Options:
       --json  output candidate IPs in JSON format
   -h, --help  Print help
+
+
+=== SUBCOMMAND: mcp ===
+run the stdio MCP server for specs, sprints, and knowledge
+
+Usage: mcp [OPTIONS]
+
+Options:
+      --root <ROOT>  workspace root directory
+  -h, --help         Print help
 
 
 === SUBCOMMAND: pane-died ===
@@ -403,6 +439,63 @@ Options:
   -h, --help                       Print help
 
 
+=== SUBCOMMAND: spec ===
+manage specs stored in the workspace store
+
+Usage: spec [OPTIONS] <COMMAND>
+
+Commands:
+  list         
+  show         
+  next-phase   
+  next-task    
+  resolve      
+  new-phase    
+  new-task     
+  lint         
+  set-status   
+  normalize    
+  waves        
+  read         
+  write        
+  edit         
+  history      
+  in-progress  
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --root <ROOT>  workspace root directory
+  -h, --help         Print help
+
+
+=== SUBCOMMAND: sprint ===
+manage sprints stored in the workspace store
+
+Usage: sprint [OPTIONS] <COMMAND>
+
+Commands:
+  next-sprint  
+  resolve      
+  create       
+  add-phase    
+  lock         
+  unlock       
+  list         
+  show         
+  backlog      
+  status       
+  next-work    
+  lint         
+  close        
+  cleanup      
+  commands     
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+      --root <ROOT>  workspace root directory
+  -h, --help         Print help
+
+
 === SUBCOMMAND: status ===
 run the status window
 
@@ -410,6 +503,29 @@ Usage: status
 
 Options:
   -h, --help  Print help
+
+
+=== SUBCOMMAND: store ===
+manage the shared workspace store service
+
+Usage: store [OPTIONS] <COMMAND>
+
+Commands:
+  serve    run the workspace store service (normally started on demand)
+  status   show whether the workspace store service is running
+  stop     stop the running workspace store service cleanly
+  backup   write a verified backup outside the workspace
+  restore  restore a backup into a fresh database (human terminals only)
+  export   export stored documents byte for byte into a directory
+  verify   verify document hashes and metadata in the store
+  import   import specs/, sprints/, and knowledgebase/ into the store with byte-for-byte proof
+  reindex  rebuild search passages and link graph from stored documents
+  check    check specs/, sprints/, and knowledgebase/ across branches without changing git state
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --root <ROOT>  workspace root directory
+  -h, --help         Print help
 
 
 === SUBCOMMAND: tab ===
