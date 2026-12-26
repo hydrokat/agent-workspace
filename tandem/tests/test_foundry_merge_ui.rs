@@ -280,19 +280,30 @@ fn activity_shows_what_agents_ci_and_the_host_are_doing() {
     assert!(shown.contains("No host actions yet."), "{shown}");
 
     app.reply(Reply::Activity {
-        agents: vec![AgentActivity {
-            slot: 1,
-            role: "coder".into(),
-            task: "p-001-demo/t-001".into(),
-            seconds: 75,
-            actions: vec!["Read src/api.rs".into(), "Bash cargo test".into()],
-            ended: false,
-        }],
+        agents: vec![
+            AgentActivity {
+                slot: 1,
+                role: "coder".into(),
+                task: "p-001-demo/t-001".into(),
+                seconds: 75,
+                actions: vec!["Read src/api.rs".into(), "Bash cargo test".into()],
+                ended: false,
+            },
+            AgentActivity {
+                slot: 0,
+                role: String::new(),
+                task: String::new(),
+                seconds: 390,
+                actions: Vec::new(),
+                ended: true,
+            },
+        ],
         host: vec!["forge.push_branch p-001-demo/t-001".into()],
     });
     let shown = screen(&mut app);
 
     for expected in [
+        "ended · planner · 6m 30s",
         "slot 1",
         "coder",
         "p-001-demo/t-001",
