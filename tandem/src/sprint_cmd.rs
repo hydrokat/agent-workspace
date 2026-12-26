@@ -90,6 +90,18 @@ pub enum SprintAction {
     Lint {
         sprint: Option<String>,
     },
+    Close {
+        sprint: Option<String>,
+        #[arg(long)]
+        carry_over: bool,
+    },
+    Cleanup {
+        sprint: String,
+        #[arg(long)]
+        backup: Option<PathBuf>,
+        #[arg(long)]
+        apply: bool,
+    },
     Commands,
 }
 
@@ -220,6 +232,34 @@ pub async fn exec_sprint_action<D: crate::foundry::store::FoundryDb>(
             let report = lint_sprint(&docs, sprint.as_deref()).await?;
             let code = if report["ok"] == true { 0 } else { 1 };
             Ok((report, code))
+        }
+        SprintAction::Close { sprint, carry_over } => {
+            let res =
+                crate::planning::html::close_sprint(&docs, sprint.as_deref(), *carry_over).await?;
+            Ok((res, 0))
+        }
+        SprintAction::Cleanup {
+            sprint,
+            backup,
+            apply,
+        } => {
+            require_human_caller("sprint cleanup")
+                .map_err(|e| PlanningError::Refused(e.to_string()))?;
+            let plan = crate::planning::html::plan_sprint_cleanup(&docs, sprint).await?;
+            if !*apply {
+                return Ok((json!({ "dry_run": true, "plan": plan }), 0));
+            }
+            let backup_path = backup.as_deref().ok_or_else(|| {
+                PlanningError::Refused(
+                    "cleanup --apply requires --backup <verified-backup-path>".to_string(),
+                )
+            })?;
+            let result =
+                crate::planning::html::apply_sprint_cleanup(&docs, &plan, backup_path).await?;
+            repo.audit(actor, "sprint.cleanup", sprint, result.clone())
+                .await
+                .map_err(|e| PlanningError::Invalid(e.to_string()))?;
+            Ok((result, 0))
         }
         SprintAction::Commands => Ok((
             json!({
