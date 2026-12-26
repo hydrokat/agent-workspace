@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [2.0.0] — 2026-12-26
+
+Introduces the shared workspace store (embedded SurrealDB 4.1.0 with immutable revisions, BM25 knowledge search, CLI commands, and a zero-dependency stdio MCP server), with opt-in workspace migration via `agent-workspace update --migrate-store`. Full `MarkdownSync` removal and automatic folder deletion remain scheduled for `2.1.0`. **Version impact: Major.**
+
+### Added
+
+- **Shared workspace store (`tandem store`)**: Schema v3 (`document`, `document_revision`, `workspace_meta`, `kb_chunk`, `doc_link`), compare-and-swap writes with immutable history, single-owner Unix socket service with host/worker token separation, `RemoteDb` client, SHA-256 backup/verified-restore/export/verify/import/reindex, and read-only `tandem store check --all-branches`.
+- **Planning and knowledge CLIs**: `tandem spec`, `tandem sprint` (including HTML escaping, close, and backup-gated cleanup), and `tandem kb` with BM25 full-text search, link graph, redaction, and `specs.py`/`sprints.py` forwarding in store mode.
+- **Zero-dependency MCP server (`tandem mcp`)**: Newline-delimited JSON-RPC 2.0 server over stdio exposing 12 strictly typed tools and paged `tandem:///` resources, silent `./run.sh mcp` fast-path, and non-destructive project-level config registration for Claude (`.mcp.json`), Codex (`.codex/config.toml`), Antigravity (`.agents/mcp_config.json`), and opencode (`opencode.json`).
+- **Store-backed resolver, migration, and docs**: `KbResolver::resolve_with_store`, `MarkdownSync::write_back_to_store`, `handoff::export_specs_to_store`, `sources::specs::load_phases_from_store`, `src/core/store-migration.js` (`agent-workspace update --migrate-store [--dry-run]`), `docs/workspace-store.md`, and updated skill/agent store-access guidance.
+
+### Fixed
+
+- **CLI flag wiring**: Wired `--migrate-store` in `src/cli.js` and made `update --migrate-store --dry-run` run precondition checks only without mutating files.
+
 ## [1.37.0] — 2026-12-25
 
 Foundry roles can run on Gemini, and the Foundry can merge what passed everything, if you allow it. **Version impact: Minor.**
