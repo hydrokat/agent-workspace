@@ -186,6 +186,9 @@ pub enum Command {
 
     #[command(about = "manage the shared workspace store service")]
     Store(crate::store_cmd::StoreArgs),
+
+    #[command(about = "manage specs stored in the workspace store")]
+    Spec(crate::spec_cmd::SpecArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -536,6 +539,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Store(args)) => {
             crate::store_cmd::run_store_cmd(args)?;
+        }
+        Some(Command::Spec(args)) => {
+            crate::spec_cmd::run_spec_cmd(args)?;
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;

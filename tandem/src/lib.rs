@@ -22,6 +22,7 @@ pub mod selfexec;
 pub mod sidebar;
 pub mod snapshot;
 pub mod sources;
+pub mod spec_cmd;
 pub mod state;
 pub mod status;
 pub mod store_cmd;
