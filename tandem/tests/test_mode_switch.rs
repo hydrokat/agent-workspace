@@ -2,7 +2,6 @@ use std::fs;
 use std::sync::Arc;
 
 use tandem::factory::approval::Caller;
-use tandem::factory::handoff::export_specs_to_store;
 use tandem::factory::model::Run;
 use tandem::factory::store::FactoryStore;
 use tandem::foundry::store::FakeFoundryDb;
@@ -14,6 +13,7 @@ use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::{MarkdownSync, Section, WriteBack};
 use tandem::knowledge::notes::add_note;
 use tandem::planning::StoreDocuments;
+use tandem::planning::import::export_specs_to_store;
 use tandem::planning::specs::{new_phase, new_task};
 use tandem::planning::sprints::create_sprint;
 use tandem::sources::specs::load_phases_from_store;

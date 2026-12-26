@@ -342,3 +342,57 @@ pub async fn import_workspace<D: FoundryDb>(
         verified,
     })
 }
+
+/// Persists pre-validated Factory Mode spec artifacts into the shared workspace
+/// store as one atomic phase batch using the store's next phase number.
+pub async fn export_specs_to_store<D: FoundryDb>(
+    store: &crate::factory::store::FactoryStore,
+    workspace: &Path,
+    run_id: &str,
+    caller: &crate::factory::approval::Caller<'_>,
+    doc_store: &DocumentStore<D>,
+    actor: Actor,
+) -> Result<crate::factory::handoff::ExportSpecsResult, crate::factory::handoff::HandoffError> {
+    use crate::factory::handoff::{ExportSpecsResult, HandoffError, collect_run_specs};
+    use crate::planning::StoreDocuments;
+    use crate::planning::specs::next_phase_number;
+
+    let (target_slug, raw_files) = collect_run_specs(store, workspace, run_id, caller)?;
+    let docs = StoreDocuments::new(doc_store.clone(), actor.clone());
+    let num = next_phase_number(&docs)
+        .await
+        .map_err(|e| HandoffError::InvalidInput(e.to_string()))?;
+    let phase_dir = format!("p-{num:03}-{target_slug}");
+
+    let mut ops = Vec::with_capacity(raw_files.len());
+    let mut files = Vec::with_capacity(raw_files.len());
+    for (rel, body) in raw_files {
+        let id = format!("specs/{phase_dir}/{rel}");
+        let kind = if rel == "impl.md" {
+            DocumentKind::SpecImpl
+        } else if rel.ends_with(".md") && rel.starts_with("t-") {
+            DocumentKind::SpecTask
+        } else {
+            DocumentKind::SpecIndex
+        };
+        files.push(rel);
+        ops.push(DocWriteOp {
+            id,
+            kind,
+            media_type: DocumentMediaType::Markdown,
+            body,
+            meta: json!({ "factory_run": run_id }),
+            expected: ExpectedRevision::New,
+        });
+    }
+    doc_store
+        .batch(ops, actor)
+        .await
+        .map_err(|e| HandoffError::InvalidInput(e.to_string()))?;
+
+    Ok(ExportSpecsResult {
+        destination: PathBuf::from(format!("specs/{phase_dir}")),
+        phase_dir,
+        files,
+    })
+}

@@ -830,22 +830,14 @@ fn collect_dir_files_no_symlinks(
     Ok(())
 }
 
-/// Exports a run's planned specs into the shared workspace store as one atomic
-/// phase batch, using the store's next phase number so tandem mode and Factory
-/// Mode never collide.
-pub async fn export_specs_to_store<D: crate::foundry::store::FoundryDb>(
+/// Reads a run's planned spec artifacts without following symlinks so the
+/// shared workspace store importer can persist them in one atomic batch.
+pub fn collect_run_specs(
     store: &FactoryStore,
     workspace: &Path,
     run_id: &str,
     caller: &Caller<'_>,
-    doc_store: &crate::foundry::store::documents::DocumentStore<D>,
-    actor: crate::foundry::store::models::Actor,
-) -> Result<ExportSpecsResult, HandoffError> {
-    use crate::foundry::store::documents::{DocWriteOp, ExpectedRevision};
-    use crate::foundry::store::models::{DocumentKind, DocumentMediaType};
-    use crate::planning::StoreDocuments;
-    use crate::planning::specs::next_phase_number;
-
+) -> Result<(String, Vec<(String, String)>), HandoffError> {
     require_user(caller)?;
     if !is_valid_run_id(run_id) {
         return Err(FactoryError::InvalidInput(format!("invalid run id: {run_id}")).into());
@@ -863,47 +855,11 @@ pub async fn export_specs_to_store<D: crate::foundry::store::FoundryDb>(
         ));
     }
 
-    let docs = StoreDocuments::new(doc_store.clone(), actor.clone());
-    let num = next_phase_number(&docs)
-        .await
-        .map_err(|e| HandoffError::InvalidInput(e.to_string()))?;
     let target_raw = run
         .target
         .as_deref()
         .filter(|t| !t.trim().is_empty() && *t != ".")
         .or_else(|| workspace.file_name().and_then(|n| n.to_str()))
         .unwrap_or("workspace");
-    let phase_dir = format!("p-{num:03}-{}", sanitize_target_slug(target_raw));
-
-    let mut ops = Vec::with_capacity(raw_files.len());
-    let mut files = Vec::with_capacity(raw_files.len());
-    for (rel, body) in raw_files {
-        let id = format!("specs/{phase_dir}/{rel}");
-        let kind = if rel == "impl.md" {
-            DocumentKind::SpecImpl
-        } else if rel.ends_with(".md") && rel.starts_with("t-") {
-            DocumentKind::SpecTask
-        } else {
-            DocumentKind::SpecIndex
-        };
-        files.push(rel);
-        ops.push(DocWriteOp {
-            id,
-            kind,
-            media_type: DocumentMediaType::Markdown,
-            body,
-            meta: serde_json::json!({ "factory_run": run_id }),
-            expected: ExpectedRevision::New,
-        });
-    }
-    doc_store
-        .batch(ops, actor)
-        .await
-        .map_err(|e| HandoffError::InvalidInput(e.to_string()))?;
-
-    Ok(ExportSpecsResult {
-        destination: PathBuf::from(format!("specs/{phase_dir}")),
-        phase_dir,
-        files,
-    })
+    Ok((sanitize_target_slug(target_raw), raw_files))
 }
