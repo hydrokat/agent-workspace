@@ -4,6 +4,7 @@ import { parse as parseFm, serialize as serializeFm } from './frontmatter.js';
 import { log } from './log.js';
 import { getProvider } from './providers.js';
 import { templatePath, listAgents, listSkills } from './assets.js';
+import { syncAllMcpConfigs } from './mcp-config.js';
 
 function pruneManagedPrefix(manifest, relPrefix) {
   if (!manifest || !Array.isArray(manifest.managedFiles)) return;
@@ -226,6 +227,7 @@ export function syncProvider(target, providerName, manifest, dryRun = false) {
 
 export function syncAllProviders(target, providers, manifest, dryRun = false) {
   for (const p of providers) syncProvider(target, p, manifest, dryRun);
+  syncAllMcpConfigs(target, providers, manifest, dryRun);
 }
 
 export function installCanonicalAssets(target, manifest, dryRun = false) {
