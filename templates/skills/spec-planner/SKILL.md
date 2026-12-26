@@ -95,9 +95,9 @@ When a phase or task creates or changes user-facing frontend/UI behavior, includ
 ### 4b. Check Active & Planned Work
 Before breaking work into tasks, make sure the plan does not conflict with work already running or planned.
 1. Run `python3 .agents/skills/agent-coordination/scripts/coord.py overview` and read running sessions, open claims, and open queries.
-2. Read `specs/in-progress.md` and the `Pending`, `In Progress`, and `Blocked` tasks across all of `specs/`.
+2. Read in-progress work (`tandem spec in-progress`) and the `Pending`, `In Progress`, and `Blocked` tasks across stored specs (`tandem spec list` / `spec_list`).
 3. Compare each new task's **Affected Paths** with the paths of claimed and planned tasks. On overlap, either sequence the tasks with **Depends On** or ask the user.
-4. If `coord.py` is unavailable or fails, say so and rely on `in-progress.md` and the specs only.
+4. If `coord.py` is unavailable or fails, say so and rely on `tandem spec in-progress` (or `specs/in-progress.md` in folder mode) and the specs only.
 
 ### 4c. Sprint Sizing & Sprint Integration
 Before finalizing a new phase, evaluate sprint sizing and alignment with active sprints:
@@ -175,7 +175,7 @@ Every task file includes `## Affected Paths` and `## Depends On` so overlapping 
 - **No Regressions**: Development tasks MUST identify affected existing behavior and require tests or validation that prove the change does not introduce regressions.
 - **Active Work Check**: Always complete **Check Active & Planned Work** before tasking, and give every code-changing task `## Affected Paths` and `## Depends On`.
 - **Delivery Task Last**: The final task in every phase MUST be the delivery task: commit > create PR > code review and remediation loop until review passes > pipeline wait and fix loop until pipelines pass > merge PR.
-- **Workspace Is Delivered Too**: When the agent workspace is itself a git repository, the delivery task MUST also commit (and, when it has a remote, PR and merge) the workspace's own changes so specs and knowledgebase stay git-managed. Without a remote, commit on a branch and ask the user how to integrate.
+- **Workspace Is Delivered Too (folder mode only)**: In folder mode, when the agent workspace is itself a git repository, the delivery task commits (and, when it has a remote, PRs and merges) the workspace's own changes. In store mode (`.factory/workspace.json` sets `"authority": "store"`), specs, sprints, and knowledgebase notes live in the shared workspace store (`tandem spec`, `tandem sprint`, `tandem kb`) with immutable revision history — never commit `specs/`, `sprints/`, or `knowledgebase/` directly to git.
 - **Test-First**: A task is not "Pending → In Progress → Done" without its unit tests written *before* implementation code and passing before the task is marked complete.
 - **Threat Modeling (STRIDE)**: Every new phase MUST complete **Threat Model With STRIDE (Where Applicable)** before tasking: model all six categories against the phase's trust boundaries and turn each mitigation into task objectives, `## Security` items, and sad-path tests, or record `N/A — <rationale>` when the phase has no security surface.
 - **Security Gate**: A task involving code changes MUST be security audited, with the audit passing, before it can be marked complete. Use the `security-auditor` agent or `security-review` skill for the audit.
@@ -183,3 +183,9 @@ Every task file includes `## Affected Paths` and `## Depends On` so overlapping 
 - **Review Cleanup**: The final delivery task's code review phase MUST include a cleanup pass (`/code-cleanup --diff <merge-target>`) that removes unnecessary comments, favors self-documenting code, and permits documentation-generator comments when they add value.
 - **Test Cleanup**: The final delivery task MUST run `/cleanup-tests` on the tests added or changed in the phase (`git diff <merge-target>`), apply its cleanup and missing coverage, and keep relevant suites green before committing.
 - **Sprint Sizing & Governance**: Split a phase above 5.0 effort-days or 12 implementation tasks into multiple cohesive phases. When the work fills a sprint (10.0 effort-days or 15 implementation tasks), package the phases with `/pm-new-sprint`. Integrate phases into active sprints with `sprints.py add-phase`, respecting locked sprint gates unless an emergency `--hotfix` is justified. In Unattended Mode, leave new phases in the backlog and do not invoke `/pm-new-sprint`.
+
+## Store Access
+
+- **CLI**: `tandem spec new-phase | new-task | write | lint | waves`
+- **MCP**: `spec_new`, `spec_write`, `spec_lint`, `spec_list`, `spec_read`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

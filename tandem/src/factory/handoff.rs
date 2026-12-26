@@ -801,3 +801,65 @@ pub fn export_specs(
         files,
     })
 }
+
+fn collect_dir_files_no_symlinks(
+    src_root: &Path,
+    src_dir: &Path,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), HandoffError> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(src_dir)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        reject_if_symlink(&path)?;
+        if path.is_dir() {
+            collect_dir_files_no_symlinks(src_root, &path, out)?;
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(src_root)
+                .map_err(|_| HandoffError::InvalidInput("spec path escaped source".to_string()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let body = fs::read_to_string(&path)?;
+            out.push((rel, body));
+        }
+    }
+    Ok(())
+}
+
+/// Reads a run's planned spec artifacts without following symlinks so the
+/// shared workspace store importer can persist them in one atomic batch.
+pub fn collect_run_specs(
+    store: &FactoryStore,
+    workspace: &Path,
+    run_id: &str,
+    caller: &Caller<'_>,
+) -> Result<(String, Vec<(String, String)>), HandoffError> {
+    require_user(caller)?;
+    if !is_valid_run_id(run_id) {
+        return Err(FactoryError::InvalidInput(format!("invalid run id: {run_id}")).into());
+    }
+    let run = get_run(store, run_id)?.ok_or_else(|| RunError::NotFound(format!("run {run_id}")))?;
+    let artifacts_dir = store.run_dir(run_id).join("artifacts");
+    reject_if_symlink(&artifacts_dir)?;
+    let specs_src = resolve_specs_source(&artifacts_dir.join("specs"))?;
+
+    let mut raw_files = Vec::new();
+    collect_dir_files_no_symlinks(&specs_src, &specs_src, &mut raw_files)?;
+    if raw_files.is_empty() {
+        return Err(HandoffError::InvalidInput(
+            "no spec files found in run artifacts".to_string(),
+        ));
+    }
+
+    let target_raw = run
+        .target
+        .as_deref()
+        .filter(|t| !t.trim().is_empty() && *t != ".")
+        .or_else(|| workspace.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("workspace");
+    Ok((sanitize_target_slug(target_raw), raw_files))
+}

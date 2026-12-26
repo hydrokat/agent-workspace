@@ -73,3 +73,9 @@ Then offer two follow-ups, and do neither unasked:
 ## Manual Fallback
 
 If `sprints.py` is unavailable, do not delete anything. List the closed sprints from their `sprint.md` files with their close dates, and tell the user that cleanup needs the script for its safety checks.
+
+## Store Access
+
+- **CLI**: `tandem sprint cleanup` (user-only: ask the user to run with `--backup` and `--apply`)
+- **MCP**: none (user-only action)
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

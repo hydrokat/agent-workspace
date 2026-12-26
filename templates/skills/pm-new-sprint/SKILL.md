@@ -63,3 +63,9 @@ If `sprints.py` is unavailable:
 2. Create `sprints/s-###-<slug>/` directory.
 3. Copy `templates/skills/pm-new-sprint/assets/sprint.md` and HTML templates, populating fields manually.
 4. Calculate RICE manually: `(Reach * Impact * Confidence) / Effort`.
+
+## Store Access
+
+- **CLI**: `tandem sprint create | add-phase | lint`
+- **MCP**: `sprint_plan`, `sprint_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

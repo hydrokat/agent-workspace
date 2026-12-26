@@ -44,3 +44,9 @@ Print the completed explanation in chat. If pending tasks remain, offer `/pm-spr
 
 - **Read-Only**: Never edit sprint files or specs. Write a file only if the user explicitly asks to save.
 - **Script-First**: All metadata, scores, and counts come from `sprints.py`.
+
+## Store Access
+
+- **CLI**: `tandem sprint show | status`
+- **MCP**: `sprint_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

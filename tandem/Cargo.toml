@@ -1,6 +1,6 @@
 [package]
 name = "tandem"
-version = "1.37.0"
+version = "2.0.0"
 edition = "2024"
 authors = []
 description = "Launch planner and implementer AI CLIs side-by-side in tmux."
@@ -30,7 +30,7 @@ crossterm = "0.28"
 qrcodegen = "1.8"
 surrealdb = { version = "=4.1.0", default-features = false, features = ["kv-surrealkv"] }
 surrealdb-types = "=4.1.0"
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "signal"] }
 futures-util = "0.3"
 
 [target.'cfg(unix)'.dependencies]

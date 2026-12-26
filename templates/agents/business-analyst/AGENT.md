@@ -42,3 +42,7 @@ Bridge user needs and implementation work with strict, evidence-grounded rigor. 
 ## Vendor-Agnostic Note
 
 This agent is defined in portable Markdown and can be adopted by any multi-agent workflow.
+
+## Workspace Store
+
+In store mode, read and update specs, sprints, and knowledgebase notes through `tandem spec`, `tandem sprint`, and `tandem kb` (or the `tandem` MCP server) rather than editing or committing `specs/`, `sprints/`, or `knowledgebase/` files directly.

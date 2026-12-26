@@ -84,3 +84,9 @@ If `specs.py` is unavailable or fails, say so and do the same work by hand: read
 - Compile with `specs.py compile`, falling back to the manual steps only when the script is unavailable.
 - If `specs/` has no phases in scope, the output states that no matching specs were found.
 - Report a one-line summary to the user after each compiled file is written: how many phases and tasks were included.
+
+## Store Access
+
+- **CLI**: `tandem spec list | show | read | history`
+- **MCP**: `spec_list`, `spec_read`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

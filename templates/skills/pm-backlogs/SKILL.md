@@ -99,3 +99,9 @@ Upon explicit user confirmation:
 - **Script-First**: All backlog counts, dependency chains, and effort calculations come directly from `sprints.py`.
 - **Boundary Isolation**: Operate strictly within the current workspace and linked codebase.
 - **Manual Fallback**: If `sprints.py` is unavailable, explain the situation and never edit `sprint.md` manually without user approval.
+
+## Store Access
+
+- **CLI**: `tandem sprint backlog`
+- **MCP**: `sprint_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

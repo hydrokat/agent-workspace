@@ -34,7 +34,7 @@ python3 .agents/skills/agent-coordination/scripts/coord.py register --model "<mo
 python3 .agents/skills/agent-coordination/scripts/coord.py overview
 ```
 
-1. If `coord.py` is unavailable or fails, say so explicitly and fall back to manual tracking in `specs/in-progress.md`.
+1. If `coord.py` is unavailable or fails, say so explicitly and fall back to tracking via `tandem spec in-progress` (or `specs/in-progress.md` in folder mode).
 2. Inspect `coord.py overview`: note all active sessions, existing claims, and current worktrees. Identify whether other implementers are actively working in the workspace.
 
 ## Step 2: Choose Execution Mode
@@ -56,7 +56,7 @@ Use this mode when multiple agents or tandem panes are concurrently running `/pm
 3. If the claim succeeds (exit code `0`), proceed to Step 3.
 4. If the claim fails (exit code `1` due to race condition with another agent), immediately re-run `sprints.py next-work` to claim the next eligible candidate.
 5. If another implementer session is active, work in a dedicated git worktree (`git worktree add -b <branch>--<task>`) to isolate working trees.
-6. Record ownership in `specs/in-progress.md` declaring role, session ID, task, and branch/worktree. Mark the task `In Progress` via:
+6. Record ownership via `tandem spec in-progress --note "<role session task branch/worktree>"`. Mark the task `In Progress` via:
    ```bash
    python3 .agents/skills/spec-planner/scripts/specs.py set-status <phase> <task> "In Progress"
    ```
@@ -116,7 +116,7 @@ Every task executed under `/pm-sprint-implement` must satisfy the full `/spec-im
      ```bash
      python3 .agents/skills/agent-coordination/scripts/coord.py release <phase> <task>
      ```
-   - Remove the completed entry from `specs/in-progress.md`.
+   - Clear or update active ownership via `tandem spec in-progress`.
 
 ## Step 4: Sprint Progression Loop & Close Readiness
 
@@ -164,3 +164,9 @@ Every task executed under `/pm-sprint-implement` must satisfy the full `/spec-im
 - **Zero Collision**: Never take over an active claim held by another session without explicit user confirmation via `coord.py ask`.
 - **Quality Gates**: Every task requires automated test validation, code comment cleanup, knowledgebase updates, and clean `specs.py set-status` transitions before release.
 - **Prune Safety**: Prune only the sprint's own phases, only after compile, only with confirmation. Never delete spec directories by hand in manual fallback.
+
+## Store Access
+
+- **CLI**: `tandem sprint next-work | status | lint` and `tandem spec set-status | in-progress`
+- **MCP**: `sprint_status`, `spec_read`, `spec_write`, `spec_set_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

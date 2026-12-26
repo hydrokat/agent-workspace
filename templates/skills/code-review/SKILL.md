@@ -143,3 +143,9 @@ Use `CHANGES REQUESTED` when any unresolved Critical or High severity issue exis
 Use `APPROVED` only when the change appears safe, correct, maintainable, secure, performant, adequately tested, and deployable.
 
 Use `COMMENT ONLY` for non-blocking feedback when approval authority is unclear or the user asked for review comments rather than a merge decision.
+
+## Store Access
+
+- **CLI**: `tandem spec read` and `tandem kb search | show`
+- **MCP**: `spec_read`, `kb_search`, `kb_read`
+- **Notes**: Review code diffs directly from git and consult stored guidelines as reference data.

@@ -67,3 +67,9 @@ Group and list every candidate before taking any action, using the layout in `as
 - **Respect Ignore Rules**: Skip files already covered by `.gitignore` unless they've grown unexpectedly large, duplicated, or old.
 - **Respect Ownership**: Never flag or delete `specs/`, `knowledgebase/business-flows/`, `knowledgebase/context-history/`, or other user-owned content.
 - **Script-First**: Scan and delete with `scan_workspace.py`, falling back to the manual steps only when the script is unavailable. The approval gate is unchanged: the script never deletes on its own.
+
+## Store Access
+
+- **CLI**: `tandem store status`
+- **MCP**: `workspace_status`
+- **Notes**: In store mode (`.factory/workspace.json` sets `"authority": "store"`), `specs/`, `sprints/`, and `knowledgebase/` are not expected on disk.

@@ -1875,7 +1875,61 @@ COMMANDS = {
 }
 
 
+def _resolve_tandem_binary() -> str | None:
+    import os
+    import shutil
+    for var in ("TANDEM_SELF", "TANDEM_BIN"):
+        val = os.environ.get(var, "").strip()
+        if val and Path(val).is_file():
+            return val
+    state_home = os.environ.get("XDG_STATE_HOME", "").strip()
+    base_state = Path(state_home) if state_home else Path.home() / ".local" / "state"
+    bin_name = "tandem.exe" if sys.platform == "win32" else "tandem"
+    candidate = base_state / "tandem" / "bin" / "current" / "tandem" / bin_name
+    if candidate.is_file():
+        return str(candidate)
+    return shutil.which("tandem")
+
+
+def _uses_store_authority(argv: list[str]) -> bool:
+    import os
+    if os.environ.get("TANDEM_AUTHORITY", "").strip().lower() == "store":
+        return True
+    root: Path | None = None
+    for i, token in enumerate(argv):
+        if token == "--root" and i + 1 < len(argv):
+            root = Path(argv[i + 1])
+            break
+        if token.startswith("--root="):
+            root = Path(token.split("=", 1)[1])
+            break
+    if root is None:
+        here = Path.cwd().resolve()
+        for candidate in (here, *here.parents):
+            if (candidate / ".factory").is_dir():
+                root = candidate
+                break
+    if root is None:
+        return False
+    marker = root / ".factory" / "workspace.json"
+    if marker.is_file():
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("authority") == "store":
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
 def main() -> None:
+    argv = sys.argv[1:]
+    if _uses_store_authority(argv):
+        tandem = _resolve_tandem_binary()
+        if not tandem:
+            fail("tandem is required in store mode; install tandem or run ./run.sh", 2)
+        proc = subprocess.run([tandem, "spec", *argv], check=False)
+        sys.exit(proc.returncode)
     args = build_parser().parse_args()
     COMMANDS[args.command](args)
 

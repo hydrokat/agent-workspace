@@ -121,6 +121,7 @@ pub struct Findings {
 struct Unit {
     path: String,
     line: usize,
+    heading: Option<String>,
     text: String,
     words: BTreeSet<String>,
 }
@@ -474,71 +475,206 @@ impl<D: FoundryDb> KbResolver<D> {
         self.scans.fetch_add(1, Ordering::SeqCst);
 
         let (units, files, roots) = self.read_units()?;
-        found.files_scanned = files;
-        let scored: Vec<(usize, &Unit)> = units
-            .iter()
-            .map(|unit| (unit.words.intersection(&wanted).count(), unit))
-            .collect();
-        let best = scored.iter().map(|(score, _)| *score).max().unwrap_or(0);
-        let needed = wanted.len().min(2);
-        if best < needed {
-            found.reason = Some("no guidance found in the knowledgebase".to_string());
-            found.checked_paths = roots;
-            return Ok(found);
+        Ok(evaluate_units(&wanted, &units, files, roots))
+    }
+
+    pub async fn resolve_with_store(
+        &self,
+        question: &KbQuestion,
+    ) -> Result<KbOutcome, OrchestratorError> {
+        let escalate = |reason: &str| KbOutcome::EscalateToUser {
+            kb_checked_paths: Vec::new(),
+            vagueness_reason: reason.to_string(),
+            cache_hit: false,
+        };
+        let lower = question.prompt.to_lowercase();
+        if USER_ONLY_PHRASES.iter().any(|p| lower.contains(p)) {
+            return Ok(escalate(USER_ONLY_REASON));
+        }
+        if question.kind == QuestionKind::CiRunnerIssue {
+            return Ok(escalate(CI_RUNNER_REASON));
         }
 
-        let top: Vec<&Unit> = scored
-            .iter()
-            .filter(|(score, _)| *score == best)
-            .map(|(_, unit)| *unit)
-            .collect();
-        found.checked_paths = top
-            .iter()
-            .map(|u| format!("{}:{}", u.path, u.line))
-            .take(MAX_CHECKED_PATHS)
-            .collect();
-        found.resolution = KbResolution::Vague;
-        let coverage = best as f64 / wanted.len() as f64;
-        if coverage < MIN_COVERAGE {
-            found.reason = Some(format!(
-                "weak match: the closest passage covers {best} of {} terms",
-                wanted.len()
-            ));
-            return Ok(found);
-        }
-        let distinct: BTreeSet<&str> = top.iter().map(|u| u.text.as_str()).collect();
-        if distinct.len() > 1 {
-            let polarities: BTreeSet<Option<bool>> =
-                top.iter().map(|u| polarity(&u.text)).collect();
-            found.reason = Some(
-                if polarities.contains(&Some(true)) && polarities.contains(&Some(false)) {
-                    "conflicting guidance in the knowledgebase".to_string()
-                } else {
-                    "more than one passage matches and they differ".to_string()
+        let key = redact(&normalize(&question.prompt), &self.redaction).into_string();
+        let fingerprint = match self.store_fingerprint().await {
+            Ok(fp) => fp,
+            Err(_) => {
+                return Ok(escalate(
+                    "knowledgebase search is unavailable, so the user decides",
+                ));
+            }
+        };
+        if let Some(entry) = self
+            .repo
+            .kb_lookup(&key, &fingerprint)
+            .await
+            .map_err(storage)?
+        {
+            return Ok(match entry.resolution {
+                KbResolution::Resolved => KbOutcome::AnsweredFromKb {
+                    answer: entry.answer.unwrap_or_default(),
+                    cited_paths: entry.cited_paths,
+                    cache_hit: true,
                 },
-            );
-            return Ok(found);
+                KbResolution::Vague | KbResolution::NotFound => KbOutcome::EscalateToUser {
+                    kb_checked_paths: entry.cited_paths,
+                    vagueness_reason: entry.answer.unwrap_or_default(),
+                    cache_hit: true,
+                },
+            });
         }
-        let unit = top[0];
-        if polarity(&unit.text).is_none() {
-            found.reason = Some("the matching passage states no rule".to_string());
-            return Ok(found);
+
+        let found = match self.scan_with_store(&key).await {
+            Ok(found) => found,
+            Err(_) => {
+                return Ok(escalate(
+                    "knowledgebase search is unavailable, so the user decides",
+                ));
+            }
+        };
+        let stored_answer = match found.resolution {
+            KbResolution::Resolved => found.answer.clone(),
+            _ => found.reason.clone(),
+        };
+        let stored_paths = match found.resolution {
+            KbResolution::Resolved => found.cited_paths.clone(),
+            _ => found.checked_paths.clone(),
+        };
+        self.repo
+            .kb_put(
+                &key,
+                &fingerprint,
+                found.resolution,
+                stored_answer,
+                stored_paths,
+            )
+            .await
+            .map_err(storage)?;
+        Ok(match found.resolution {
+            KbResolution::Resolved => KbOutcome::AnsweredFromKb {
+                answer: found.answer.unwrap_or_default(),
+                cited_paths: found.cited_paths,
+                cache_hit: false,
+            },
+            _ => KbOutcome::EscalateToUser {
+                kb_checked_paths: found.checked_paths,
+                vagueness_reason: found.reason.unwrap_or_default(),
+                cache_hit: false,
+            },
+        })
+    }
+
+    pub async fn scan_with_store(&self, prompt: &str) -> Result<Findings, OrchestratorError> {
+        let wanted = words(prompt);
+        if wanted.is_empty() {
+            return Ok(Findings {
+                resolution: KbResolution::NotFound,
+                answer: None,
+                cited_paths: Vec::new(),
+                checked_paths: Vec::new(),
+                reason: Some("the question has no searchable terms".to_string()),
+                files_scanned: 0,
+            });
         }
-        found.resolution = KbResolution::Resolved;
-        found.answer = Some(shorten(&unit.text));
-        found.cited_paths = vec![format!("{}:{}", unit.path, unit.line)];
-        Ok(found)
+        self.scans.fetch_add(1, Ordering::SeqCst);
+
+        let hits = crate::knowledge::search::search_kb(
+            self.repo.db().as_ref(),
+            prompt,
+            vec!["kb_note".to_string()],
+            None,
+            25,
+        )
+        .await
+        .map_err(storage)?;
+
+        let mut units = Vec::new();
+        let mut seen_docs = BTreeSet::new();
+        let mut doc_bodies: std::collections::BTreeMap<String, Option<String>> =
+            std::collections::BTreeMap::new();
+        let mut roots = vec!["knowledgebase (store)".to_string()];
+        for hit in &hits {
+            seen_docs.insert(hit.document.clone());
+            let body = match doc_bodies.entry(hit.document.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let loaded = self
+                        .repo
+                        .get::<DocumentRecord>(&hit.document)
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|d| !d.deleted)
+                        .map(|d| d.body);
+                    entry.insert(loaded).clone()
+                }
+            };
+            let heading = (!hit.heading_path.trim().is_empty()).then(|| hit.heading_path.clone());
+            let start = hit.start_line.max(1);
+            let slice = body.as_deref().map(|full| {
+                let end = hit.end_line.max(start);
+                full.lines()
+                    .skip(start - 1)
+                    .take(end - start + 1)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+            let text = slice
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&hit.snippet);
+            parse_markdown_units(&hit.document, text, start, heading.as_deref(), &mut units);
+        }
+        let mut files = seen_docs.len();
+        if let Ok((doc_units, doc_files, doc_roots)) = self.read_root_units(&["docs"]) {
+            units.extend(doc_units);
+            files += doc_files;
+            roots.extend(doc_roots);
+        }
+        Ok(evaluate_units(&wanted, &units, files, roots))
+    }
+
+    async fn store_fingerprint(&self) -> Result<String, FoundryDbError> {
+        use sha2::{Digest, Sha256};
+
+        let docs = self.repo.list::<DocumentRecord>().await?;
+        let mut pairs: Vec<(String, u64)> = docs
+            .into_iter()
+            .filter(|d| !d.deleted && d.kind == DocumentKind::KbNote)
+            .map(|d| (d.id, d.revision))
+            .collect();
+        pairs.sort();
+        let mut hasher = Sha256::new();
+        hasher.update(b"kb-store-v1\n");
+        for (id, rev) in pairs {
+            hasher.update(id.as_bytes());
+            hasher.update(b":");
+            hasher.update(rev.to_string().as_bytes());
+            hasher.update(b"\n");
+        }
+        if let Ok(fp) = self.sync.context_fingerprint() {
+            hasher.update(b"disk:");
+            hasher.update(fp.as_bytes());
+        }
+        Ok(format!("{:x}", hasher.finalize()))
     }
 
     /// The passages of every readable file, the number of files read, and the roots
     /// that exist.
     fn read_units(&self) -> Result<(Vec<Unit>, usize, Vec<String>), OrchestratorError> {
+        self.read_root_units(&KB_ROOTS)
+    }
+
+    fn read_root_units(
+        &self,
+        root_names: &[&str],
+    ) -> Result<(Vec<Unit>, usize, Vec<String>), OrchestratorError> {
         let workspace = fs::canonicalize(&self.workspace)
             .map_err(|e| OrchestratorError::Unsafe(format!("{}: {e}", self.workspace.display())))?;
         let mut units = Vec::new();
         let mut files = 0;
         let mut roots = Vec::new();
-        for name in KB_ROOTS {
+        for name in root_names {
             let root = workspace.join(name);
             let Ok(meta) = fs::symlink_metadata(&root) else {
                 continue;
@@ -555,6 +691,81 @@ impl<D: FoundryDb> KbResolver<D> {
             }
         }
         Ok((units, files, roots))
+    }
+}
+
+fn evaluate_units(
+    wanted: &BTreeSet<String>,
+    units: &[Unit],
+    files_scanned: usize,
+    roots: Vec<String>,
+) -> Findings {
+    let mut found = Findings {
+        resolution: KbResolution::NotFound,
+        answer: None,
+        cited_paths: Vec::new(),
+        checked_paths: Vec::new(),
+        reason: None,
+        files_scanned,
+    };
+    let scored: Vec<(usize, &Unit)> = units
+        .iter()
+        .map(|unit| (unit.words.intersection(wanted).count(), unit))
+        .collect();
+    let best = scored.iter().map(|(score, _)| *score).max().unwrap_or(0);
+    let needed = wanted.len().min(2);
+    if best < needed {
+        found.reason = Some("no guidance found in the knowledgebase".to_string());
+        found.checked_paths = roots;
+        return found;
+    }
+
+    let top: Vec<&Unit> = scored
+        .iter()
+        .filter(|(score, _)| *score == best)
+        .map(|(_, unit)| *unit)
+        .collect();
+    found.checked_paths = top
+        .iter()
+        .map(|u| format_citation(u))
+        .take(MAX_CHECKED_PATHS)
+        .collect();
+    found.resolution = KbResolution::Vague;
+    let coverage = best as f64 / wanted.len() as f64;
+    if coverage < MIN_COVERAGE {
+        found.reason = Some(format!(
+            "weak match: the closest passage covers {best} of {} terms",
+            wanted.len()
+        ));
+        return found;
+    }
+    let distinct: BTreeSet<&str> = top.iter().map(|u| u.text.as_str()).collect();
+    if distinct.len() > 1 {
+        let polarities: BTreeSet<Option<bool>> = top.iter().map(|u| polarity(&u.text)).collect();
+        found.reason = Some(
+            if polarities.contains(&Some(true)) && polarities.contains(&Some(false)) {
+                "conflicting guidance in the knowledgebase".to_string()
+            } else {
+                "more than one passage matches and they differ".to_string()
+            },
+        );
+        return found;
+    }
+    let unit = top[0];
+    if polarity(&unit.text).is_none() {
+        found.reason = Some("the matching passage states no rule".to_string());
+        return found;
+    }
+    found.resolution = KbResolution::Resolved;
+    found.answer = Some(shorten(&unit.text));
+    found.cited_paths = vec![format_citation(unit)];
+    found
+}
+
+fn format_citation(unit: &Unit) -> String {
+    match &unit.heading {
+        Some(h) if !h.is_empty() => format!("{}:{} ({h})", unit.path, unit.line),
+        _ => format!("{}:{}", unit.path, unit.line),
     }
 }
 
@@ -601,6 +812,16 @@ fn read_file(workspace: &Path, path: &Path, units: &mut Vec<Unit>) {
         .unwrap_or(path)
         .to_string_lossy()
         .to_string();
+    parse_markdown_units(&relative, &text, 1, None, units);
+}
+
+fn parse_markdown_units(
+    relative: &str,
+    text: &str,
+    start_line: usize,
+    heading: Option<&str>,
+    units: &mut Vec<Unit>,
+) {
     let mut paragraph: Vec<(usize, &str)> = Vec::new();
     let mut flush = |paragraph: &mut Vec<(usize, &str)>| {
         if let Some(&(line, _)) = paragraph.first() {
@@ -609,12 +830,12 @@ fn read_file(workspace: &Path, path: &Path, units: &mut Vec<Unit>) {
                 .map(|(_, l)| clean_line(l))
                 .collect::<Vec<_>>()
                 .join(" ");
-            push_unit(units, &relative, line, joined);
+            push_unit(units, relative, line, heading, joined);
         }
         paragraph.clear();
     };
     for (n, line) in text.lines().enumerate() {
-        let number = n + 1;
+        let number = start_line + n;
         let trimmed = line.trim();
         let bullet = trimmed.starts_with(['-', '*', '+'])
             || trimmed.chars().next().is_some_and(|c| c.is_ascii_digit());
@@ -631,12 +852,13 @@ fn read_file(workspace: &Path, path: &Path, units: &mut Vec<Unit>) {
     flush(&mut paragraph);
 }
 
-fn push_unit(units: &mut Vec<Unit>, path: &str, line: usize, text: String) {
+fn push_unit(units: &mut Vec<Unit>, path: &str, line: usize, heading: Option<&str>, text: String) {
     let words = words(&text);
     if !words.is_empty() {
         units.push(Unit {
             path: path.to_string(),
             line,
+            heading: heading.map(String::from),
             text,
             words,
         });

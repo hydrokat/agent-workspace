@@ -1334,6 +1334,20 @@ main() {
   ORIG_ARGS=("$@")
   parse_args "$@"
 
+  if [ "${PASSTHRU[0]:-}" = "mcp" ]; then
+    local mcp_bin=""
+    if [ -x "$TANDEM_STATE_DIR/bin/current/tandem/$(source_exe_name)" ]; then
+      mcp_bin="$TANDEM_STATE_DIR/bin/current/tandem/$(source_exe_name)"
+    elif [ -x "$(source_build_dir)/release/$(source_exe_name)" ]; then
+      mcp_bin="$(source_build_dir)/release/$(source_exe_name)"
+    elif command -v tandem >/dev/null 2>&1; then
+      mcp_bin="$(command -v tandem)"
+    fi
+    [ -n "$mcp_bin" ] || die 4 "tandem binary not installed; run ./run.sh once first"
+    export TANDEM_SELF="$mcp_bin"
+    exec "$mcp_bin" ${PASSTHRU[@]+"${PASSTHRU[@]}"}
+  fi
+
   if [ "$FETCH_RUNTIME" -eq 1 ]; then
     if ! EXP_VER="$(expected_version)" || [ -z "$EXP_VER" ]; then
       die 4 "Cannot determine expected version"

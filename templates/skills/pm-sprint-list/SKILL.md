@@ -43,3 +43,9 @@ Print the sprint list in chat. If an active sprint exists, suggest `/pm-sprint-e
 
 - **Read-Only**: Never edit sprint or spec files.
 - **Script-First**: All sprint states and phase counts come from `sprints.py`.
+
+## Store Access
+
+- **CLI**: `tandem sprint list`
+- **MCP**: `sprint_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

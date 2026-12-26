@@ -26,9 +26,9 @@ n/a
 
 ### 1. Research-First Approach
 Before modifying code, contributors should:
-- Consult the `knowledgebase/` for relevant patterns.
-- If `codebase-symlinks/` exists, read `knowledgebase/context-history/codebase-map.md` before traversing sibling repos.
-- Review the current `specs/p-###-[repo-or-multi]/impl.md` to understand the broader context.
+- Consult the knowledgebase (`tandem kb search` / `tandem kb show` in store mode, or `knowledgebase/` in folder mode) for relevant patterns.
+- If `codebase-symlinks/` exists, check `tandem kb show knowledgebase/context-history/codebase-map.md` (or `knowledgebase/context-history/codebase-map.md` in folder mode) before traversing sibling repos.
+- Review the current phase plan (`tandem spec show <phase>` or `specs/p-###-[repo-or-multi]/impl.md`) to understand the broader context.
 - Load `WORKFLOW.md` for debugging and development tasks.
 - Review existing tests to prevent regressions.
 
@@ -56,14 +56,13 @@ Compatibility sync rules:
 - Preserve base files over generated files if there is ever a conflict.
 
 ### 4. Documentation Sync
-- **Implementation Plans:** Always update `specs/p-###-[repo-or-multi]/impl.md` when a task status changes.
-- **Task Tracking:** Create a new `t-###.md` for every non-trivial unit of work.
-- **Progress Tracking:** Keep `specs/in-progress.md` current so the user can see what agents are actively working on and prevent collisions.
-  - List every task or spec currently in progress, including the ongoing task and its next step.
-  - Indicate the spec name (e.g. `p-002-agent-workspace` or `p-003-multi`) or label it `adhoc`.
-  - **Explicit Ownership:** Record the active agent's role, conversation ID, and working branch/worktree.
-  - Remove an entry as soon as its task is completed — this file reflects only active work, not history.
-- **Knowledgebase:** If a new pattern or "lesson learned" emerges, document it in `knowledgebase/best-practices/`.
+- **Implementation Plans:** Keep phase plans current via `tandem spec write` / `tandem spec set-status` (in store mode) or `specs/p-###-[repo-or-multi]/impl.md` (in folder mode). Do not commit `specs/`, `sprints/`, or `knowledgebase/` to git in store mode.
+- **Task Tracking:** Create a new `t-###` task via `tandem spec new-task` for every non-trivial unit of work.
+- **Progress Tracking:** Keep active work current via `tandem spec in-progress` (store mode) or `specs/in-progress.md` (folder mode) so collisions are avoided.
+  - List every task or spec currently in progress, including the ongoing task, its next step, owning spec (or `adhoc`), role, session ID, and branch/worktree.
+  - Remove an entry as soon as its task completes.
+- **Knowledgebase:** Record reusable patterns and lessons learned via `tandem kb add` / `tandem kb append` (or under `knowledgebase/best-practices/` in folder mode). Cite notes by `tandem kb show <id>`.
+- **Private Store State:** Never commit `.factory/` or backup bundles; see `docs/workspace-store.md` for recovery, fresh clones, and cloud agents without a store.
 
 ### 5. Engineering Standards
 - **Surgical Updates:** Minimize noise; change only what is necessary to fulfill the objective.

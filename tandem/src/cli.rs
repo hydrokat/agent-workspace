@@ -183,6 +183,21 @@ pub enum Command {
 
     #[command(about = "check what the Foundry needs: tandem, Bun, the agent and Claude Code")]
     SelfCheck(SelfCheckArgs),
+
+    #[command(about = "manage the shared workspace store service")]
+    Store(crate::store_cmd::StoreArgs),
+
+    #[command(about = "manage specs stored in the workspace store")]
+    Spec(crate::spec_cmd::SpecArgs),
+
+    #[command(about = "manage sprints stored in the workspace store")]
+    Sprint(crate::sprint_cmd::SprintArgs),
+
+    #[command(about = "search and manage knowledgebase notes in the workspace store")]
+    Kb(crate::kb_cmd::KbArgs),
+
+    #[command(about = "run the stdio MCP server for specs, sprints, and knowledge")]
+    Mcp(crate::mcp::McpArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -530,6 +545,21 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
             if code != 0 {
                 std::process::exit(code);
             }
+        }
+        Some(Command::Store(args)) => {
+            crate::store_cmd::run_store_cmd(args)?;
+        }
+        Some(Command::Spec(args)) => {
+            crate::spec_cmd::run_spec_cmd(args)?;
+        }
+        Some(Command::Sprint(args)) => {
+            crate::sprint_cmd::run_sprint_cmd(args)?;
+        }
+        Some(Command::Kb(args)) => {
+            crate::kb_cmd::run_kb_cmd(args)?;
+        }
+        Some(Command::Mcp(args)) => {
+            crate::mcp::run_mcp_cmd(args)?;
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;

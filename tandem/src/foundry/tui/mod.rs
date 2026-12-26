@@ -54,11 +54,15 @@ use crate::foundry::orchestrator::verify::{DeployWatch, VerifyGate};
 use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::session::WorkerRunner;
 use crate::foundry::store::bootstrap::{ensure_factory_layout, factory_root};
+#[cfg(unix)]
+use crate::foundry::store::client::{RemoteDb, acquire_dashboard_lock};
 use crate::foundry::store::ipc::IpcServer;
 use crate::foundry::store::live::{EventReceiver, LiveBridge};
 use crate::foundry::store::migrate;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
+#[cfg(unix)]
+use crate::foundry::store::service::{StoreClient, ensure_service_running_with};
 use crate::foundry::store::sync::MarkdownSync;
 use crate::foundry::store::{FoundryDb, FoundryDbError, SurrealKvDb, Table};
 use crate::prs::{Runners, glab};
@@ -662,11 +666,365 @@ fn handle_input(app: &mut FoundryApp, event: Event) {
     }
 }
 
-async fn event_loop(
-    runtime: &Runtime,
+#[cfg(unix)]
+pub struct RemoteRuntime {
+    workspace: PathBuf,
+    _dashboard_lock: std::fs::File,
+    db: Arc<RemoteDb>,
+    repo: Repo<RemoteDb>,
+    sync: Arc<MarkdownSync<RemoteDb>>,
+    bridge: LiveBridge,
+    poller: Option<JoinHandle<()>>,
+    supervisor: Option<(watch::Sender<bool>, JoinHandle<()>)>,
+    notices: Vec<String>,
+    config: FactoryConfig,
+}
+
+#[cfg(unix)]
+impl RemoteRuntime {
+    pub async fn start(workspace: &Path, client: StoreClient) -> Result<Self, FoundryTuiError> {
+        let factory_dir = ensure_factory_layout(workspace)?;
+        let dashboard_lock = acquire_dashboard_lock(workspace)?;
+        let db = Arc::new(RemoteDb::from_client(client));
+        let repo = Repo::new(db.clone());
+        let mut notices =
+            migrate::import_once(workspace, &factory_dir.join(CHECKS_FILE), &repo).await;
+        let state = repo.factory_state().await?;
+        let seed = Seed {
+            token_budget: settings(&factory_dir, BUDGET_FILE, BudgetConfig::parse)
+                .ok()
+                .and_then(|budget| budget.token_limit),
+            ..Seed::from_state(&state)
+        };
+        let config = FactoryConfig::load(&factory_dir, &seed)?;
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), workspace));
+        match sync.sync_all().await {
+            Ok(report) => notices.extend(
+                report
+                    .rejected
+                    .iter()
+                    .map(|(path, error)| format!("{path} was not imported: {error}")),
+            ),
+            Err(error) => notices.push(format!("The plans could not be imported: {error}")),
+        }
+        let overrides = settings(&factory_dir, PERSONAS_FILE, PersonaOverrides::parse)
+            .unwrap_or_else(|error| {
+                notices.push(format!("{PERSONAS_FILE} was not used: {error}"));
+                PersonaOverrides::default()
+            });
+        seed_roster(&repo, &overrides).await?;
+        if let Err(error) = activities::seed(&factory_dir.join(ACTIVITIES_DIR)) {
+            notices.push(format!("The starter activities were not written: {error}"));
+        }
+        let bridge = LiveBridge::start(db.clone()).await?;
+        Ok(Self {
+            workspace: workspace.to_path_buf(),
+            _dashboard_lock: dashboard_lock,
+            db,
+            repo,
+            sync,
+            bridge,
+            poller: None,
+            supervisor: None,
+            notices,
+            config,
+        })
+    }
+
+    pub fn config(&self) -> &FactoryConfig {
+        &self.config
+    }
+
+    pub fn repo(&self) -> &Repo<RemoteDb> {
+        &self.repo
+    }
+
+    pub fn db(&self) -> &Arc<RemoteDb> {
+        &self.db
+    }
+
+    pub fn executor(&self) -> Executor<RemoteDb> {
+        Executor::new(self.repo.clone(), self.sync.clone(), self.workspace.clone())
+            .with_ci_fix_cap(self.config.ci_fix_cap)
+    }
+
+    pub fn subscribe(&self) -> EventReceiver {
+        self.bridge.subscribe()
+    }
+
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
+    pub fn start_polling(&mut self) {
+        let runners = Runners {
+            gh: crate::prs::default_runner(),
+            glab: glab::default_runner(),
+        };
+        let poller = VcsPoller::new(self.repo.clone(), self.workspace.clone(), runners);
+        self.poller = Some(tokio::spawn(async move {
+            loop {
+                let _ = poller.poll_once().await;
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        }));
+    }
+
+    pub fn watch_activities(&mut self, every: Duration) -> mpsc::Receiver<Library> {
+        let dir = factory_root(&self.workspace).join(ACTIVITIES_DIR);
+        let (sender, receiver) = mpsc::channel(1);
+        tokio::task::spawn_blocking(move || {
+            let mut seen = None;
+            while !sender.is_closed() {
+                let now = Library::signature(&dir);
+                if seen.as_ref() != Some(&now) {
+                    if sender.blocking_send(Library::load(&dir)).is_err() {
+                        break;
+                    }
+                    seen = Some(now);
+                }
+                let mut waited = Duration::ZERO;
+                while waited < every && !sender.is_closed() {
+                    std::thread::sleep(INPUT_WAIT.min(every));
+                    waited += INPUT_WAIT.min(every);
+                }
+            }
+        });
+        receiver
+    }
+
+    pub fn budget(&self) -> BudgetConfig {
+        BudgetConfig {
+            token_limit: Some(self.config.token_budget),
+        }
+    }
+
+    pub fn start_supervisor<R: AgentRunner + 'static>(
+        &mut self,
+        workers: Arc<WorkerRunner<RemoteDb, R>>,
+        code: PathBuf,
+    ) -> Option<String> {
+        let git = Arc::new(GitManager::new(
+            code.clone(),
+            factory_root(&self.workspace),
+            SystemGit,
+        ));
+        let base = self
+            .config
+            .base_branch
+            .clone()
+            .or_else(|| git.current_branch().ok());
+        let orchestrator = Arc::new(Orchestrator::new(self.repo.clone(), self.sync.clone()));
+        let mut gate = VerifyGate::new(
+            self.repo.clone(),
+            orchestrator.clone(),
+            self.sync.clone(),
+            self.workspace.clone(),
+            code.clone(),
+            self.config.staging.clone(),
+        );
+        if let (Some(base_ref), Ok(remote)) = (&base, forge::select(&self.config, &code)) {
+            let deploys: Arc<dyn DeployWatch> = match remote.provider {
+                crate::prs::VcsProvider::GitHub => Arc::new(GhCli::system(code.clone(), remote)),
+                crate::prs::VcsProvider::GitLab => Arc::new(GlabCli::system(code.clone(), remote)),
+            };
+            gate = gate.with_deploys(deploys, base_ref.clone());
+        }
+        let recovery = Recovery::new(self.repo.clone(), git.clone());
+        let ci_watch = forge::select(&self.config, &code).ok().map(|remote| {
+            let probe: Arc<dyn MergeProbe> = match remote.provider {
+                crate::prs::VcsProvider::GitHub => Arc::new(GhCli::system(code.clone(), remote)),
+                crate::prs::VcsProvider::GitLab => Arc::new(GlabCli::system(code.clone(), remote)),
+            };
+            CiWatch::new(self.repo.clone(), probe)
+        });
+        let mut cleaner = Cleaner::new(
+            orchestrator,
+            self.repo.clone(),
+            SystemGit,
+            code.clone(),
+            factory_root(&self.workspace),
+            Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64())
+            }),
+        );
+        if let Some(base_ref) = &base {
+            cleaner = cleaner.with_base_branch(base_ref.clone());
+        }
+        let kb = Arc::new(KbResolver::new(
+            self.repo.clone(),
+            self.sync.clone(),
+            self.workspace.clone(),
+        ));
+        let (delivery, warning): (Option<Arc<dyn TaskDelivery>>, Option<String>) = match (&base, forge::select(&self.config, &code)) {
+            (Some(base_ref), Ok(remote)) => {
+                let checks: Arc<dyn HostChecks> =
+                    Arc::new(ConfirmedChecksFile::new(factory_root(&self.workspace)));
+                let config = DeliveryConfig::new(&self.config, base_ref.clone());
+                let task_delivery: Arc<dyn TaskDelivery> = match remote.provider {
+                    crate::prs::VcsProvider::GitHub => Arc::new(
+                        Delivery::new(
+                            self.repo.clone(),
+                            workers.clone(),
+                            Arc::new(GhCli::system(code.clone(), remote)),
+                            git.clone(),
+                            checks,
+                            config,
+                        )
+                        .with_kb(kb.clone())
+                        .with_settings(factory_root(&self.workspace)),
+                    ),
+                    crate::prs::VcsProvider::GitLab => Arc::new(
+                        Delivery::new(
+                            self.repo.clone(),
+                            workers.clone(),
+                            Arc::new(GlabCli::system(code.clone(), remote)),
+                            git.clone(),
+                            checks,
+                            config,
+                        )
+                        .with_kb(kb.clone())
+                        .with_settings(factory_root(&self.workspace)),
+                    ),
+                };
+                (Some(task_delivery), None)
+            }
+            (None, _) => (
+                None,
+                Some("No pull request will be opened: set base_branch in .factory/config.toml or check out a branch.".to_string()),
+            ),
+            (_, Err(error)) => (
+                None,
+                Some(format!("No pull request will be opened: {error}")),
+            ),
+        };
+        let config = SupervisorConfig {
+            base_branch: base.unwrap_or_else(|| "HEAD".to_string()),
+            coders: self.config.max_workers as usize,
+            tick: SUPERVISOR_TICK,
+            max_workers: self.config.max_workers,
+        };
+        let (done_tx, mut done) = mpsc::channel(SUPERVISOR_BUFFER);
+        let mut supervisor =
+            Supervisor::new(self.repo.clone(), workers, git, config, done_tx).with_kb(kb);
+        if let Some(delivery) = delivery {
+            supervisor = supervisor.with_delivery(delivery);
+        }
+        let (stop, stopped) = watch::channel(false);
+        let (nudge, nudges) = mpsc::channel(1);
+        let mut changes = self.bridge.subscribe();
+        let repo = self.repo.clone();
+        let mut verify_stop = stopped.clone();
+        let handle = tokio::spawn(async move {
+            if let Err(error) = recovery.run().await {
+                let _ = gate
+                    .notify(format!("Recovery after the restart stopped: {error}"))
+                    .await;
+            }
+            let verifying = tokio::spawn(async move {
+                let mut reported: Option<String> = None;
+                let mut blocked: Option<String> = None;
+                let mut since_watch = CI_WATCH_EVERY;
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(VERIFY_TICK) => {}
+                        _ = verify_stop.changed() => break,
+                    }
+                    match gate.tick().await {
+                        Ok(_) => reported = None,
+                        Err(error) => {
+                            let text = error.to_string();
+                            if reported.as_deref() != Some(text.as_str()) {
+                                let _ = gate.report(&error).await;
+                                reported = Some(text);
+                            }
+                        }
+                    }
+                    match cleaner.clean_if_due().await {
+                        Ok(Some(_)) => {
+                            blocked = None;
+                            let _ = gate
+                                .notify(
+                                    "Cleanup finished: the sprint is done and the Foundry is idle."
+                                        .into(),
+                                )
+                                .await;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            let text = error.to_string();
+                            if blocked.as_deref() != Some(text.as_str()) {
+                                let _ = gate.notify(format!("Cleanup stopped: {text}")).await;
+                                blocked = Some(text);
+                            }
+                        }
+                    }
+                    since_watch += 1;
+                    if let Some(watch) = &ci_watch
+                        && since_watch >= CI_WATCH_EVERY
+                    {
+                        since_watch = 0;
+                        for card in watch.tick().await.unwrap_or_default() {
+                            let _ = gate.notify(card).await;
+                        }
+                    }
+                }
+            });
+            let forward = tokio::spawn(async move {
+                while changes.recv().await.is_some() {
+                    let _ = nudge.try_send(());
+                }
+            });
+            let record = tokio::spawn(async move {
+                while let Some(finished) = done.recv().await {
+                    let actor = Actor {
+                        kind: ActorKind::System,
+                        id: "supervisor".to_string(),
+                    };
+                    let details = json!({
+                        "slot": finished.slot,
+                        "branch": finished.worktree.branch,
+                        "status": finished.outcome.as_ref().map(|o| o.status.as_str()).unwrap_or("error"),
+                        "delivery": finished.delivery.as_ref().map(|d| match d {
+                            Ok(end) => end.clone(),
+                            Err(error) => format!("error: {error}"),
+                        }),
+                    });
+                    let _ = repo
+                        .audit(actor, "supervisor.coding_done", &finished.task, details)
+                        .await;
+                }
+            });
+            let _ = supervisor.run(nudges, stopped).await;
+            forward.abort();
+            let _ = verifying.await;
+            let _ = record.await;
+        });
+        self.supervisor = Some((stop, handle));
+        warning
+    }
+
+    /// Leaves the store service running for other clients when the dashboard exits.
+    pub async fn shutdown(self) {
+        if let Some((stop, handle)) = self.supervisor {
+            let _ = stop.send(true);
+            let _ = handle.await;
+        }
+        if let Some(poller) = self.poller {
+            poller.abort();
+            let _ = poller.await;
+        }
+        self.bridge.shutdown().await;
+    }
+}
+
+async fn event_loop_generic<D: FoundryDb + 'static>(
+    repo: &Repo<D>,
     app: &mut FoundryApp,
     events: &mut EventReceiver,
-    executor: &Arc<Executor<SurrealKvDb>>,
+    executor: &Arc<Executor<D>>,
     running: &mut JoinSet<()>,
     libraries: &mut mpsc::Receiver<Library>,
     mut statused: mpsc::Receiver<Reply>,
@@ -696,7 +1054,6 @@ async fn event_loop(
             event = events.recv() => {
                 let Some(event) = event else { break };
                 app.apply(event);
-                // Take everything already waiting, so a burst costs one frame.
                 while let Some(Some(event)) = events.recv().now_or_never() {
                     app.apply(event);
                 }
@@ -709,7 +1066,6 @@ async fn event_loop(
             Some(badges) = statused.recv() => app.reply(badges),
             _ = ticks.tick() => app.tick(),
         }
-        // Commands run beside the loop: a merge or a hotfix can take a while.
         for action in app.take_actions() {
             let (executor, reply_to) = (executor.clone(), reply_to.clone());
             running.spawn(async move {
@@ -718,7 +1074,7 @@ async fn event_loop(
         }
         while running.try_join_next().is_some() {}
         if app.needs_resync() {
-            app.load(load_snapshot(runtime.repo()).await?);
+            app.load(load_snapshot(repo).await?);
         }
     }
     stop.store(true, Ordering::SeqCst);
@@ -754,8 +1110,15 @@ pub async fn follow_requests<D: FoundryDb + 'static>(
     }
 }
 
+#[cfg(unix)]
 async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
-    let mut runtime = Runtime::start(workspace).await?;
+    let client = ensure_service_running_with(
+        workspace,
+        env!("CARGO_PKG_VERSION"),
+        crate::store_cmd::spawn_service,
+    )
+    .await?;
+    let mut runtime = RemoteRuntime::start(workspace, client).await?;
     let mut events = runtime.subscribe();
     let mut app = FoundryApp::new(reduced_motion);
     app.load(load_snapshot(runtime.repo()).await?);
@@ -785,8 +1148,8 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
         stopped,
     ));
     let mut libraries = runtime.watch_activities(ACTIVITIES_CHECK);
-    let outcome = event_loop(
-        &runtime,
+    let outcome = event_loop_generic(
+        runtime.repo(),
         &mut app,
         &mut events,
         &executor,
@@ -797,11 +1160,17 @@ async fn serve(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiE
     .await;
     let _ = stop.send(true);
     let _ = following.await;
-    // A merge already under way is finished and recorded before the database closes.
     while running.join_next().await.is_some() {}
     drop((executor, events, libraries));
     runtime.shutdown().await;
     outcome
+}
+
+#[cfg(not(unix))]
+async fn serve(_workspace: &Path, _reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    Err(FoundryTuiError::Db(FoundryDbError::Backend(
+        "tandem foundry needs a Unix system".to_string(),
+    )))
 }
 
 pub fn run(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {

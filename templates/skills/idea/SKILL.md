@@ -138,3 +138,9 @@ Valid statuses: `planned`, `assessed`, `needs-spike`, `not-feasible`, `declined`
 - **Unattended means silent**: with `--auto`, never ask; record defaults; stop instead of guessing.
 - **Last line is the result**: always end with the `idea_result` JSON line, on success and on failure.
 - **Hard blockers stay hard**: a `not-feasible` verdict is never planned, in any mode.
+
+## Store Access
+
+- **CLI**: `tandem spec read | write` (feasibility reports at `specs/feasibility/<slug>.md`)
+- **MCP**: `spec_read`, `spec_write`, `spec_new`
+- **Notes**: Store feasibility reports in the workspace store when `.factory/workspace.json` sets `"authority": "store"`.

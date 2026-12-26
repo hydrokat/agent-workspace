@@ -43,3 +43,9 @@ If `sprints.py` is unavailable:
 1. Open `sprints/s-###-<slug>/sprint.md`.
 2. Change `- **Status**: open` to `- **Status**: locked`.
 3. Append a new timestamped bullet under `## Lock & Audit Log`.
+
+## Store Access
+
+- **CLI**: `tandem sprint lock`
+- **MCP**: `sprint_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

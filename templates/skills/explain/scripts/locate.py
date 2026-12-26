@@ -122,12 +122,31 @@ def discover_repos(start: Path) -> list[Repo]:
             root = top_level(resolved) if resolved.is_dir() else None
             if root is not None and root == resolved and all(r.root != root for r in repos):
                 repos.append(Repo(entry.name, root, True))
-    map_path = main_root / CODEBASE_MAP
-    if map_path.is_file():
-        map_text = map_path.read_text(encoding="utf-8", errors="replace")
+    map_text = read_codebase_map(main_root)
+    if map_text:
         for repo in repos[1:]:
             repo.label = codebase_label(map_text, repo.name)
     return repos
+
+
+def read_codebase_map(main_root: Path) -> str:
+    ws_cfg = main_root / ".factory" / "workspace.json"
+    if ws_cfg.is_file():
+        try:
+            if json.loads(ws_cfg.read_text(encoding="utf-8")).get("authority") == "store":
+                proc = subprocess.run(
+                    ["tandem", "kb", "show", "--root", str(main_root), "--json", str(CODEBASE_MAP)],
+                    capture_output=True, text=True, timeout=15, check=False,
+                )
+                if proc.returncode == 0:
+                    payload = json.loads(proc.stdout)
+                    return str(payload.get("body") or "")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    map_path = main_root / CODEBASE_MAP
+    if map_path.is_file():
+        return map_path.read_text(encoding="utf-8", errors="replace")
+    return ""
 
 
 def tracked_files(repo: Repo) -> list[str]:

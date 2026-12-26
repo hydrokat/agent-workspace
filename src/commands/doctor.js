@@ -6,6 +6,8 @@ import { getProvider } from '../core/providers.js';
 import { load as loadManifest } from '../core/manifest.js';
 import { log, configure } from '../core/log.js';
 import { listAgents, listSkills } from '../core/assets.js';
+import { PROVIDER_MCP_FILES } from '../core/mcp-config.js';
+import { isStoreAuthorized, MIGRATION_RECORD_REL, STORE_FOLDERS } from '../core/store-migration.js';
 
 function check(passed, label) {
   if (passed) log.ok(label);
@@ -133,6 +135,43 @@ export async function run({ flags, cwd }) {
 
   const legacyGeminiSkills = join(cwd, '.gemini', 'skills');
   results.push(check(!existsSync(legacyGeminiSkills), 'No legacy .gemini/skills directory'));
+
+  if (isStoreAuthorized(cwd)) {
+    log.ok('Workspace store authority: store');
+    const migPath = join(cwd, MIGRATION_RECORD_REL);
+    if (existsSync(migPath)) {
+      try {
+        const rec = JSON.parse(readFileSync(migPath, 'utf8'));
+        log.ok(`Store migrated at ${rec.migratedAt ?? 'unknown'} (undo: ${rec.undo ?? 'tandem store export .'})`);
+      } catch {
+        log.warn(`Could not parse ${MIGRATION_RECORD_REL}`);
+      }
+    }
+    for (const folder of STORE_FOLDERS) {
+      if (existsSync(join(cwd, folder))) {
+        log.warn(`Leftover folder present in store mode: ${folder}/ (run /workspace-sync to check)`);
+      }
+    }
+  }
+
+  for (const providerName of providers) {
+    const mcpRel = PROVIDER_MCP_FILES[providerName];
+    if (!mcpRel) continue;
+    const mcpPath = join(cwd, mcpRel);
+    if (!existsSync(mcpPath)) continue;
+    if (mcpRel.endsWith('.json')) {
+      let valid = false;
+      try {
+        JSON.parse(readFileSync(mcpPath, 'utf8'));
+        valid = true;
+      } catch {
+        valid = false;
+      }
+      results.push(check(valid, `[${providerName}] MCP config valid JSON: ${mcpRel}`));
+    } else {
+      results.push(check(true, `[${providerName}] MCP config present: ${mcpRel}`));
+    }
+  }
 
   const knownAgents = allAgents();
   const templateAgents = listAgents();

@@ -235,3 +235,7 @@ If all Yes -> done.
 
 ## Final Mental Model
 > "See problem. Track path. Fix small. Test fast. Leave cave clean."
+
+## Workspace Store Mode
+
+When `.factory/workspace.json` sets `"authority": "store"`, read and update specs, sprints, and knowledgebase notes through `tandem spec`, `tandem sprint`, and `tandem kb` (or the `tandem` MCP server). Never commit `.factory/`, backups, or store-managed `specs/`, `sprints/`, or `knowledgebase/` files to git. See `docs/workspace-store.md` for recovery, fresh clones, and cloud agents without a local store.

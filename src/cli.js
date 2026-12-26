@@ -29,6 +29,7 @@ Options:
   --git / --no-git       init: create (or skip creating) a local git repo without asking
   --commit / --no-commit update: commit (or skip committing) the files the update changed without asking
   --update-clis / --no-update-clis update: update (or skip updating) the installed AI CLIs (claude, agy, codex, opencode) without asking
+  --migrate-store        update: migrate specs/, sprints/, and knowledgebase/ into tandem's shared store
   --bind <ip>            web: bind IP address (e.g. VPN or localhost)
   --port <port>          web: port (default: 3940)
   --list-ips             web: list available network IPs and sources
@@ -70,6 +71,7 @@ function parseArgs(argv) {
     noInstallDeps: false,
     status: false,
     stop: false,
+    migrateStore: false,
   };
   const positional = [];
 
@@ -95,6 +97,7 @@ function parseArgs(argv) {
     else if (arg === '--no-qr') { flags.noQr = true; }
     else if (arg === '--no-install-deps') { flags.noInstallDeps = true; }
     else if (arg === '--stop') { flags.stop = true; }
+    else if (arg === '--migrate-store') { flags.migrateStore = true; }
     else if (arg === '--bind' && argv[i + 1]) { flags.bind = argv[++i]; }
     else if (arg.startsWith('--bind=')) { flags.bind = arg.slice(7); }
     else if (arg === '--port' && argv[i + 1]) { flags.port = argv[++i]; }

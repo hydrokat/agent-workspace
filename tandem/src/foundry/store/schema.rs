@@ -194,4 +194,57 @@ DEFINE FIELD OVERWRITE chosen_option ON idea TYPE option<int>;
 DEFINE FIELD OVERWRITE spec ON idea TYPE option<string>;
 DEFINE FIELD OVERWRITE actor ON idea TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE created_at ON idea TYPE number;
+
+DEFINE TABLE OVERWRITE document SCHEMAFULL;
+DEFINE FIELD OVERWRITE kind ON document TYPE string ASSERT $value INSIDE ['spec_impl', 'spec_task', 'spec_index', 'sprint', 'sprint_doc', 'kb_note', 'kb_index', 'other'];
+DEFINE FIELD OVERWRITE body ON document TYPE string ASSERT string::len($value) <= 2097152;
+DEFINE FIELD OVERWRITE media_type ON document TYPE string ASSERT $value INSIDE ['text/markdown', 'text/html', 'text/plain', 'application/json'];
+DEFINE FIELD OVERWRITE content_hash ON document TYPE string ASSERT string::len($value) == 64;
+DEFINE FIELD OVERWRITE revision ON document TYPE int ASSERT $value >= 1;
+DEFINE FIELD OVERWRITE deleted ON document TYPE option<bool>;
+DEFINE FIELD OVERWRITE meta ON document TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE updated_by ON document TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE updated_at ON document TYPE number;
+DEFINE INDEX IF NOT EXISTS document_kind ON document FIELDS kind;
+
+DEFINE TABLE OVERWRITE document_revision SCHEMAFULL;
+DEFINE FIELD OVERWRITE document ON document_revision TYPE string;
+DEFINE FIELD OVERWRITE revision ON document_revision TYPE int ASSERT $value >= 1;
+DEFINE FIELD OVERWRITE body ON document_revision TYPE string ASSERT string::len($value) <= 2097152;
+DEFINE FIELD OVERWRITE content_hash ON document_revision TYPE string ASSERT string::len($value) == 64;
+DEFINE FIELD OVERWRITE deleted ON document_revision TYPE option<bool>;
+DEFINE FIELD OVERWRITE actor ON document_revision TYPE object FLEXIBLE;
+DEFINE FIELD OVERWRITE at ON document_revision TYPE number;
+DEFINE INDEX IF NOT EXISTS document_revision_document ON document_revision FIELDS document;
+DEFINE INDEX IF NOT EXISTS document_revision_doc_rev ON document_revision FIELDS document, revision UNIQUE;
+
+DEFINE TABLE OVERWRITE workspace_meta SCHEMAFULL;
+DEFINE FIELD OVERWRITE authority ON workspace_meta TYPE string ASSERT $value INSIDE ['files', 'store'];
+DEFINE FIELD OVERWRITE workspace_id ON workspace_meta TYPE string;
+DEFINE FIELD OVERWRITE migrated_at ON workspace_meta TYPE option<number>;
+DEFINE FIELD OVERWRITE migration ON workspace_meta TYPE option<object> FLEXIBLE;
+
+DEFINE ANALYZER OVERWRITE kb_en TOKENIZERS class, punct FILTERS lowercase, snowball(english);
+
+DEFINE TABLE OVERWRITE kb_chunk SCHEMAFULL;
+DEFINE FIELD OVERWRITE document ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE kind ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE title ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE heading_path ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE body ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE start_line ON kb_chunk TYPE int;
+DEFINE FIELD OVERWRITE end_line ON kb_chunk TYPE int;
+DEFINE FIELD OVERWRITE text_hash ON kb_chunk TYPE string;
+DEFINE INDEX IF NOT EXISTS kb_chunk_document ON kb_chunk FIELDS document;
+DEFINE INDEX IF NOT EXISTS kb_chunk_title_ft ON kb_chunk FIELDS title FULLTEXT ANALYZER kb_en BM25 HIGHLIGHTS;
+DEFINE INDEX IF NOT EXISTS kb_chunk_heading_ft ON kb_chunk FIELDS heading_path FULLTEXT ANALYZER kb_en BM25 HIGHLIGHTS;
+DEFINE INDEX IF NOT EXISTS kb_chunk_body_ft ON kb_chunk FIELDS body FULLTEXT ANALYZER kb_en BM25 HIGHLIGHTS;
+
+DEFINE TABLE OVERWRITE doc_link SCHEMAFULL;
+DEFINE FIELD OVERWRITE from_doc ON doc_link TYPE string;
+DEFINE FIELD OVERWRITE to_doc ON doc_link TYPE string;
+DEFINE FIELD OVERWRITE link_text ON doc_link TYPE string;
+DEFINE FIELD OVERWRITE kind ON doc_link TYPE string ASSERT $value INSIDE ['markdown', 'wikilink'];
+DEFINE INDEX IF NOT EXISTS doc_link_from ON doc_link FIELDS from_doc;
+DEFINE INDEX IF NOT EXISTS doc_link_to ON doc_link FIELDS to_doc;
 "#;

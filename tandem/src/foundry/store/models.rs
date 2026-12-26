@@ -4,10 +4,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FoundryDbError, Table};
+use super::{FoundryDbError, MAX_DOCUMENT_BYTES, Table};
 use crate::factory::redact::{RedactContext, redact};
 
 pub const FACTORY_STATE_ID: &str = "main";
+pub const WORKSPACE_META_ID: &str = "main";
 pub const DEFAULT_MAX_WORKERS: u32 = 5;
 
 pub trait Record: Serialize + DeserializeOwned + Send + Sized {
@@ -708,5 +709,151 @@ impl Record for IdeaRecord {
 
     fn validate(&self) -> Result<(), FoundryDbError> {
         require_finite(&[self.created_at])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentKind {
+    SpecImpl,
+    SpecTask,
+    SpecIndex,
+    Sprint,
+    SprintDoc,
+    KbNote,
+    KbIndex,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentMediaType {
+    #[serde(rename = "text/markdown")]
+    Markdown,
+    #[serde(rename = "text/html")]
+    Html,
+    #[serde(rename = "text/plain")]
+    Plain,
+    #[serde(rename = "application/json")]
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAuthority {
+    Files,
+    Store,
+}
+
+fn validate_sha256_hex(hash: &str) -> Result<(), FoundryDbError> {
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+    Err(FoundryDbError::InvalidInput(
+        "content_hash must be a 64-character hex SHA-256 digest".to_string(),
+    ))
+}
+
+fn validate_body_size(body: &str) -> Result<(), FoundryDbError> {
+    if body.len() <= MAX_DOCUMENT_BYTES {
+        return Ok(());
+    }
+    Err(FoundryDbError::InvalidInput(format!(
+        "document body exceeds {MAX_DOCUMENT_BYTES} bytes"
+    )))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocumentRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub kind: DocumentKind,
+    pub body: String,
+    pub media_type: DocumentMediaType,
+    pub content_hash: String,
+    pub revision: u64,
+    #[serde(default)]
+    pub deleted: bool,
+    pub meta: Value,
+    pub updated_by: Actor,
+    pub updated_at: f64,
+}
+
+impl Record for DocumentRecord {
+    const TABLE: Table = Table::Document;
+    record_id!();
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        validate_body_size(&self.body)?;
+        validate_sha256_hex(&self.content_hash)?;
+        if self.revision < 1 {
+            return Err(FoundryDbError::InvalidInput(
+                "document revision must be at least 1".to_string(),
+            ));
+        }
+        if !self.meta.is_object() {
+            return Err(FoundryDbError::InvalidInput(
+                "document meta must be a JSON object".to_string(),
+            ));
+        }
+        require_finite(&[self.updated_at])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocumentRevisionRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub document: String,
+    pub revision: u64,
+    pub body: String,
+    pub content_hash: String,
+    #[serde(default)]
+    pub deleted: bool,
+    pub actor: Actor,
+    pub at: f64,
+}
+
+impl Record for DocumentRevisionRecord {
+    const TABLE: Table = Table::DocumentRevision;
+    record_id!();
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        validate_body_size(&self.body)?;
+        validate_sha256_hex(&self.content_hash)?;
+        if self.revision < 1 {
+            return Err(FoundryDbError::InvalidInput(
+                "document revision must be at least 1".to_string(),
+            ));
+        }
+        require_finite(&[self.at])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceMetaRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub authority: WorkspaceAuthority,
+    pub workspace_id: String,
+    #[serde(default)]
+    pub migrated_at: Option<f64>,
+    #[serde(default)]
+    pub migration: Option<Value>,
+}
+
+impl Record for WorkspaceMetaRecord {
+    const TABLE: Table = Table::WorkspaceMeta;
+    record_id!();
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        if self.workspace_id.is_empty() {
+            return Err(FoundryDbError::InvalidInput(
+                "workspace_id must not be empty".to_string(),
+            ));
+        }
+        if let Some(at) = self.migrated_at {
+            require_finite(&[at])?;
+        }
+        Ok(())
     }
 }
