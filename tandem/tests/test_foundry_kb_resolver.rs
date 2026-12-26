@@ -788,3 +788,81 @@ async fn the_users_answer_requeues_the_task_and_a_dismissal_fails_it() {
         "a settled question cannot be dismissed again"
     );
 }
+
+#[tokio::test]
+async fn store_backed_resolver_answers_rules_and_escalates_conflicts_and_approvals() {
+    use tandem::foundry::store::documents::DocumentStore;
+    use tandem::knowledge::notes::add_note;
+
+    let fx = Fixture::new();
+    let store = DocumentStore::new(fx.repo.clone());
+    let actor = Actor {
+        kind: ActorKind::User,
+        id: "alice".to_string(),
+    };
+    add_note(
+        &store,
+        &fx.repo,
+        "security",
+        "logging",
+        "Logging Policy",
+        Some("# Logging Policy\n\n- Never write access tokens to application logs.\n"),
+        actor.clone(),
+    )
+    .await
+    .unwrap();
+
+    let answered = fx
+        .resolver
+        .resolve_with_store(&KbQuestion {
+            kind: QuestionKind::Decision,
+            prompt: "Should application logs contain access tokens?".to_string(),
+        })
+        .await
+        .unwrap();
+    match answered {
+        KbOutcome::AnsweredFromKb { cited_paths, .. } => {
+            assert!(
+                cited_paths
+                    .iter()
+                    .any(|p| p.starts_with("knowledgebase/security/logging.md:")),
+                "{cited_paths:?}"
+            );
+        }
+        other => panic!("expected AnsweredFromKb, got {other:?}"),
+    }
+
+    let approval = fx
+        .resolver
+        .resolve_with_store(&KbQuestion {
+            kind: QuestionKind::Decision,
+            prompt: "Please approve writing access tokens to application logs.".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(approval, KbOutcome::EscalateToUser { .. }));
+
+    add_note(
+        &store,
+        &fx.repo,
+        "guidelines",
+        "logging-override",
+        "Logging Override",
+        Some("# Logging Override\n\n- Always write access tokens to application logs.\n"),
+        actor,
+    )
+    .await
+    .unwrap();
+    let conflict = fx
+        .resolver
+        .resolve_with_store(&KbQuestion {
+            kind: QuestionKind::Decision,
+            prompt: "Should application logs contain access tokens?".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(conflict, KbOutcome::EscalateToUser { .. }),
+        "expected conflicting notes to escalate, got {conflict:?}"
+    );
+}
