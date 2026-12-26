@@ -82,3 +82,9 @@ If `sprints.py` is unavailable:
 3. Copy `sprint-retrospective.html` and `minutes-of-the-meeting.html` from `.agents/skills/pm-new-sprint/assets/`, fill in the `{{field}}` values by hand, and hold the closing meeting as above.
 4. If unfinished tasks exist and carry-over is approved, note them under `## Deferred Backlog (Won't Have)`.
 5. Link both documents under `## Deliverables`, update `- **Status**: closed`, and append an audit log entry under `## Lock & Audit Log` in the form `YYYY-MM-DD HH:MM:SS: Closed sprint - <outcome>`.
+
+## Store Access
+
+- **CLI**: `tandem sprint close`
+- **MCP**: `sprint_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

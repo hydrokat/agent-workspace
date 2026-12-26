@@ -22,7 +22,7 @@ Determine the requested implementation scope before editing files.
 
 When invoked with **no phase or task argument** (`/spec-implement`):
 1. Query active sprint work first with `python3 .agents/skills/pm-new-sprint/scripts/sprints.py next-work`.
-2. If an active sprint (`open` or `locked`) exists, select the highest-priority pending spec phase and task in that sprint that is **not currently in development** (`coord.py` claims, `In Progress` status, or `specs/in-progress.md`). If every remaining task in the current sprint is already in development by peer agents, report who holds the active claims and stop without colliding.
+2. If an active sprint (`open` or `locked`) exists, select the highest-priority pending spec phase and task in that sprint that is **not currently in development** (`coord.py` claims, `In Progress` status, or `tandem spec in-progress`). If every remaining task in the current sprint is already in development by peer agents, report who holds the active claims and stop without colliding.
 3. If no active sprint exists or `sprints.py` is unavailable, fall back to `specs.py resolve` (it resolves to the latest incomplete phase in `specs/`).
 
 When invoked with an explicit phase argument, resolve the phase argument with `python3 .agents/skills/spec-planner/scripts/specs.py resolve [<phase>]` (it accepts `p-002`, `002`, `2`, the full directory name, or nothing for the latest phase with an incomplete task). If scope is ambiguous, inspect `specs/` and choose the latest `p-###-*` phase with incomplete tasks. Legacy `phase-XXX/task-YYY.md` specs may be read when they already exist, but do not create new legacy spec paths. Tell the user which scope was selected.
@@ -139,7 +139,7 @@ A blocked or failed task only holds back the tasks that depend on it. Unrelated 
 
 ## Step 6: Execute One Task At A Time
 
-Before the first task, run `python3 .agents/skills/agent-coordination/scripts/coord.py whoami` and `register`. If `coord.py` is unavailable or fails, say so and track work in `specs/in-progress.md` only.
+Before the first task, run `python3 .agents/skills/agent-coordination/scripts/coord.py whoami` and `register`. If `coord.py` is unavailable or fails, say so and track work with `tandem spec in-progress --note "<text>"`.
 
 For each task:
 0. Claim it: `coord.py claim <phase> <task> --branch <branch> --worktree <path> --paths <affected paths>`. On a conflict, pick another unblocked task. Never take over a stale claim without asking the user via `coord.py ask`. If `coord.py overview` shows another implementer session is active, work in a dedicated worktree or branch.
@@ -210,3 +210,9 @@ Use these status terms consistently:
 - Never cross project boundaries. The workspace belongs to a specific project only; work strictly within this workspace repository and explicitly linked `codebase-symlinks/`.
 - For no-argument invocations, query `sprints.py next-work` first to implement the highest-priority pending task in the active sprint not currently in development, falling back to `specs.py resolve` when no active sprint exists.
 - Keep changes surgical and scoped to the selected task.
+
+## Store Access
+
+- **CLI**: `tandem spec read | write | set-status | in-progress`
+- **MCP**: `spec_read`, `spec_write`, `spec_set_status`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.

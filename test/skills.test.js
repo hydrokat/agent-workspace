@@ -373,4 +373,20 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(text.includes('result.json'), 'writes result.json');
     assert.match(text, /never uploaded/i, 'enforces local-only screenshots');
   });
+
+  it('keeps spec-* and pm-* skills on the workspace store without direct specs/sprints git commits', () => {
+    const names = [
+      'spec-planner', 'spec-implement', 'spec-explain', 'spec-compile',
+      'pm-backlogs', 'pm-commands', 'pm-new-sprint', 'pm-sprint-cleanup',
+      'pm-sprint-close', 'pm-sprint-explain', 'pm-sprint-implement',
+      'pm-sprint-list', 'pm-sprint-lock', 'pm-sprint-status', 'pm-sprint-unlock',
+    ];
+    for (const name of names) {
+      const text = skill(name);
+      assert.ok(text.includes('## Store Access'), `${name} has ## Store Access`);
+      assert.ok(!/stay git-managed/i.test(text), `${name} must not require committing specs to git`);
+      assert.ok(!/git add .*specs\//i.test(text), `${name} must not tell agents to git add specs/`);
+      assert.ok(!/git add .*sprints\//i.test(text), `${name} must not tell agents to git add sprints/`);
+    }
+  });
 });

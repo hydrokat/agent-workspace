@@ -64,3 +64,9 @@ Print the filled template in chat. Offer next steps: `/spec-implement <phase>` f
 - **Script-First**: Counts, statuses, types, and paths come from `specs.py`, not from free reading.
 - **Honest Gaps**: Say when a section has no data instead of inventing it.
 - **Clear Not-Found**: When the phase is missing, list the valid phases.
+
+## Store Access
+
+- **CLI**: `tandem spec list | show | read`
+- **MCP**: `spec_list`, `spec_read`
+- **Concurrency & Unavailable Store**: Pass `base_revision` on writes and re-read on conflict. Do not write or commit files under `specs/` or `sprints/` directly in store mode; if the store is unavailable, run `tandem store status` and report the error to the user.
