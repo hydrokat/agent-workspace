@@ -171,3 +171,66 @@ fn the_dashboard_pane_is_titled_for_what_it_runs() {
     assert!(render_title(&foundry, "agent").contains("FOUNDRY"));
     assert!(render_title(&pane("placeholder"), "agent").contains("to add one"));
 }
+
+struct Servers(Vec<String>);
+
+impl Drop for Servers {
+    fn drop(&mut self) {
+        for server in &self.0 {
+            let _ = Command::new("tmux")
+                .args(["-L", server, "kill-server"])
+                .output();
+        }
+    }
+}
+
+#[test]
+fn the_dashboard_has_the_keyboard_when_the_session_opens() {
+    if !common::require_tool("tmux") {
+        return;
+    }
+    let dir = TempDir::new();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = workspace.canonicalize().unwrap();
+    let inner = tandem::tmux::client::socket_for(&workspace);
+    let outer = format!("tandem-test-outer-{}", std::process::id());
+    let _servers = Servers(vec![inner.clone(), outer.clone()]);
+
+    let started = Command::new("tmux")
+        .args(["-L", &outer, "-f", "/dev/null", "new-session", "-d"])
+        .args(["-x", "160", "-y", "45", "-c"])
+        .arg(&workspace)
+        .arg(format!(
+            "'{}' --foundry; sleep 30",
+            env!("CARGO_BIN_EXE_tandem")
+        ))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir.path())
+        .env("TANDEM_STATE_DIR", dir.path().join("state"))
+        .env("TANDEM_UPDATE_CHECK", "0")
+        .env("TERM", "xterm-256color")
+        .status()
+        .unwrap();
+    assert!(started.success());
+
+    let mut seen = String::new();
+    for _ in 0..100 {
+        let clients = Command::new("tmux")
+            .args(["-L", &inner, "list-clients"])
+            .output()
+            .unwrap();
+        if clients.status.success() && !clients.stdout.is_empty() {
+            let panes = Command::new("tmux")
+                .args(["-L", &inner, "list-panes", "-t", "tandem:main", "-F"])
+                .arg("#{pane_active} #{@tandem_role}")
+                .output()
+                .unwrap();
+            seen = String::from_utf8_lossy(&panes.stdout).into_owned();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(seen.contains("1 agent"), "panes: {seen:?}");
+}
