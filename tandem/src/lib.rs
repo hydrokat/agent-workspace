@@ -9,6 +9,7 @@ pub mod coordination;
 pub mod factory;
 pub mod foundry;
 pub mod gridbar;
+pub mod kb_cmd;
 pub mod knowledge;
 pub mod net_interfaces;
 pub mod notice;

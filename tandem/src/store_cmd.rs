@@ -57,6 +57,8 @@ pub enum StoreAction {
         )]
         dry_run: bool,
     },
+    #[command(about = "rebuild search passages and link graph from stored documents")]
+    Reindex,
 }
 
 pub fn resolve_root(explicit: Option<&Path>) -> Result<std::path::PathBuf, FoundryDbError> {
@@ -250,6 +252,28 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
             if !report.verified {
                 std::process::exit(1);
             }
+        }
+        StoreAction::Reindex => {
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use crate::knowledge::search::reindex_all;
+            use std::sync::Arc;
+
+            let (docs, chunks) = runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                reindex_all(&repo).await
+            })?;
+            println!(
+                "{}",
+                serde_json::json!({ "documents": docs, "chunks": chunks })
+            );
         }
     }
     Ok(())

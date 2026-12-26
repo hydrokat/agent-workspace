@@ -192,6 +192,9 @@ pub enum Command {
 
     #[command(about = "manage sprints stored in the workspace store")]
     Sprint(crate::sprint_cmd::SprintArgs),
+
+    #[command(about = "search and manage knowledgebase notes in the workspace store")]
+    Kb(crate::kb_cmd::KbArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -548,6 +551,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Sprint(args)) => {
             crate::sprint_cmd::run_sprint_cmd(args)?;
+        }
+        Some(Command::Kb(args)) => {
+            crate::kb_cmd::run_kb_cmd(args)?;
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;
