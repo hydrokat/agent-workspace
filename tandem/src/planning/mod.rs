@@ -2,6 +2,7 @@
 //! document-store trait backed by either the SurrealDB store or a workspace folder.
 
 pub mod html;
+pub mod import;
 pub mod markdown;
 pub mod specs;
 pub mod sprints;

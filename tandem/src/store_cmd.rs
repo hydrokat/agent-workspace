@@ -47,6 +47,16 @@ pub enum StoreAction {
     },
     #[command(about = "verify document hashes and metadata in the store")]
     Verify,
+    #[command(
+        about = "import specs/, sprints/, and knowledgebase/ into the store with byte-for-byte proof"
+    )]
+    Import {
+        #[arg(
+            long,
+            help = "report what would be imported, skipped, and refused without writing"
+        )]
+        dry_run: bool,
+    },
 }
 
 pub fn resolve_root(explicit: Option<&Path>) -> Result<std::path::PathBuf, FoundryDbError> {
@@ -212,6 +222,32 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
             })?;
             println!("{}", serde_json::to_string(&report)?);
             if !report.problems.is_empty() {
+                std::process::exit(1);
+            }
+        }
+        StoreAction::Import { dry_run } => {
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::documents::DocumentStore;
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use crate::planning::import::import_workspace;
+            use crate::spec_cmd::current_actor;
+            use std::sync::Arc;
+
+            let report = runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await
+                .map_err(|e| crate::planning::PlanningError::Invalid(e.to_string()))?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                let store = DocumentStore::new(repo);
+                import_workspace(&workspace, &store, current_actor(), dry_run).await
+            })?;
+            println!("{}", serde_json::to_string(&report)?);
+            if !report.verified {
                 std::process::exit(1);
             }
         }
