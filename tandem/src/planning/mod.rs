@@ -3,6 +3,7 @@
 
 pub mod markdown;
 pub mod specs;
+pub mod sprints;
 pub mod templates;
 pub mod waves;
 

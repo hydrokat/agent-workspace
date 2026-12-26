@@ -189,6 +189,9 @@ pub enum Command {
 
     #[command(about = "manage specs stored in the workspace store")]
     Spec(crate::spec_cmd::SpecArgs),
+
+    #[command(about = "manage sprints stored in the workspace store")]
+    Sprint(crate::sprint_cmd::SprintArgs),
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -542,6 +545,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Spec(args)) => {
             crate::spec_cmd::run_spec_cmd(args)?;
+        }
+        Some(Command::Sprint(args)) => {
+            crate::sprint_cmd::run_sprint_cmd(args)?;
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;
