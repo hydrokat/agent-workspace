@@ -1,0 +1,137 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  checkMigrationPreconditions,
+  migrateWorkspaceToStore,
+  MIGRATION_RECORD_REL,
+  validateBranchName,
+} from '../src/core/store-migration.js';
+
+function withTemp(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'store-mig-'));
+  try {
+    fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function git(cwd, args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function stubTandem(failOn = null) {
+  const calls = [];
+  const fn = (_cwd, args) => {
+    const key = args.slice(0, 2).join(' ');
+    calls.push(key);
+    if (failOn === args[1]) return { ok: false, out: '', err: `injected failure at ${args[1]}`, status: 1 };
+    return { ok: true, out: `${key} ok`, err: '', status: 0 };
+  };
+  return { fn, calls };
+}
+
+test('refuses agent terminals and dirty unrelated files before changing anything', () => {
+  withTemp((dir) => {
+    const agent = checkMigrationPreconditions(dir, { env: { TANDEM_ROLE: 'coder' } });
+    assert.equal(agent.ok, false);
+    assert.match(agent.blockers[0], /TANDEM_ROLE/);
+
+    git(dir, ['init', '-q', '-b', 'trunk']);
+    git(dir, ['config', 'user.name', 'Test']);
+    git(dir, ['config', 'user.email', 'test@local']);
+    mkdirSync(join(dir, 'specs'), { recursive: true });
+    writeFileSync(join(dir, 'specs/README.md'), '# Specs\n');
+    writeFileSync(join(dir, 'notes.txt'), 'dirty\n');
+
+    const dirty = checkMigrationPreconditions(dir, { env: {} });
+    assert.equal(dirty.ok, false);
+    assert.deepEqual(dirty.unrelated, ['notes.txt']);
+  });
+});
+
+test('leaves folders untouched when backup, import, or verify fails', () => {
+  for (const failStage of ['backup', 'import', 'verify']) {
+    withTemp((dir) => {
+      mkdirSync(join(dir, 'specs'), { recursive: true });
+      writeFileSync(join(dir, 'specs/README.md'), '# Keep me\n');
+      const stub = stubTandem(failStage);
+      const res = migrateWorkspaceToStore(dir, { env: {}, runTandem: stub.fn });
+      assert.equal(res.ok, false);
+      assert.equal(res.stage, failStage);
+      assert.ok(existsSync(join(dir, 'specs/README.md')), `${failStage} failure must preserve specs/`);
+    });
+  }
+});
+
+test('migrates, ignores .factory and old folders, writes record, and merges into trunk', () => {
+  withTemp((dir) => {
+    git(dir, ['init', '-q', '-b', 'trunk']);
+    git(dir, ['config', 'user.name', 'Test']);
+    git(dir, ['config', 'user.email', 'test@local']);
+    writeFileSync(join(dir, 'app.js'), 'console.log(1);\n');
+    git(dir, ['add', 'app.js']);
+    git(dir, ['commit', '-q', '-m', 'init']);
+
+    git(dir, ['checkout', '-q', '-b', 'feature/work']);
+    mkdirSync(join(dir, 'specs'), { recursive: true });
+    mkdirSync(join(dir, 'sprints'), { recursive: true });
+    mkdirSync(join(dir, 'knowledgebase'), { recursive: true });
+    writeFileSync(join(dir, 'specs/README.md'), '# Specs\n');
+    writeFileSync(join(dir, 'sprints/README.md'), '# Sprints\n');
+    writeFileSync(join(dir, 'knowledgebase/README.md'), '# KB\n');
+
+    const stub = stubTandem();
+    const res = migrateWorkspaceToStore(dir, { env: {}, runTandem: stub.fn });
+    assert.equal(res.ok, true);
+    assert.equal(res.merged, true);
+    assert.equal(git(dir, ['branch', '--show-current']), 'trunk');
+    assert.ok(!existsSync(join(dir, 'specs')));
+    assert.ok(!existsSync(join(dir, 'sprints')));
+    assert.ok(!existsSync(join(dir, 'knowledgebase')));
+    assert.equal(JSON.parse(readFileSync(join(dir, '.factory/workspace.json'), 'utf8')).authority, 'store');
+    assert.ok(readFileSync(join(dir, '.gitignore'), 'utf8').includes('.factory/'));
+    assert.ok(existsSync(join(dir, MIGRATION_RECORD_REL)));
+    assert.equal(res.undo, 'tandem store export .');
+    assert.deepEqual(stub.calls, ['store backup', 'store import', 'store verify']);
+  });
+});
+
+test('aborts cleanly on merge conflict and stays on current branch with migration committed', () => {
+  withTemp((dir) => {
+    git(dir, ['init', '-q', '-b', 'trunk']);
+    git(dir, ['config', 'user.name', 'Test']);
+    git(dir, ['config', 'user.email', 'test@local']);
+    writeFileSync(join(dir, '.gitignore'), 'node_modules/\n');
+    git(dir, ['add', '.gitignore']);
+    git(dir, ['commit', '-q', '-m', 'init']);
+
+    git(dir, ['checkout', '-q', '-b', 'feature/conflict']);
+    mkdirSync(join(dir, 'specs'), { recursive: true });
+    writeFileSync(join(dir, 'specs/README.md'), '# Specs\n');
+
+    git(dir, ['checkout', '-q', 'trunk']);
+    writeFileSync(join(dir, '.gitignore'), 'dist/\nbuild/\n');
+    git(dir, ['add', '.gitignore']);
+    git(dir, ['commit', '-q', '-m', 'trunk gitignore change']);
+
+    git(dir, ['checkout', '-q', 'feature/conflict']);
+    const stub = stubTandem();
+    const res = migrateWorkspaceToStore(dir, { env: {}, runTandem: stub.fn });
+    assert.equal(res.ok, false);
+    assert.equal(res.mergeConflict, true);
+    assert.equal(git(dir, ['branch', '--show-current']), 'feature/conflict');
+    assert.ok(!existsSync(join(dir, '.git/MERGE_HEAD')), 'merge must be aborted');
+  });
+});
+
+test('rejects unsafe branch names', () => {
+  assert.throws(() => validateBranchName('--exec=evil'));
+  assert.throws(() => validateBranchName('a..b'));
+});

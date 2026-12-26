@@ -1,0 +1,229 @@
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { currentBranch } from './git.js';
+
+export const STORE_FOLDERS = ['specs', 'sprints', 'knowledgebase'];
+export const ROOT_IGNORE_ENTRIES = ['.factory/', '/specs/', '/sprints/', '/knowledgebase/'];
+export const MIGRATION_RECORD_REL = '.agent-workspace/store-migration.json';
+const MAIN_BRANCHES = ['trunk', 'main', 'master'];
+const VALID_BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
+function runGit(cwd, args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), status: r.status ?? 1 };
+}
+
+function defaultRunTandem(cwd, args) {
+  const r = spawnSync('tandem', [...args, '--root', cwd], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), status: r.status ?? 1 };
+}
+
+export function validateBranchName(name) {
+  if (!name || name.includes('..') || name.startsWith('-') || !VALID_BRANCH_RE.test(name)) {
+    throw new Error(`unsafe git branch name: ${name}`);
+  }
+  return name;
+}
+
+export function isStoreAuthorized(cwd) {
+  const wsCfg = join(cwd, '.factory', 'workspace.json');
+  if (!existsSync(wsCfg)) return false;
+  try {
+    return JSON.parse(readFileSync(wsCfg, 'utf8')).authority === 'store';
+  } catch {
+    return false;
+  }
+}
+
+export function hasTrackedFactoryFiles(cwd) {
+  const ls = runGit(cwd, ['ls-files', '--', '.factory']);
+  const staged = runGit(cwd, ['diff', '--cached', '--name-only', '--', '.factory']);
+  return Boolean(ls.out || staged.out);
+}
+
+export function ensureRootGitignore(cwd) {
+  const p = join(cwd, '.gitignore');
+  const existing = existsSync(p) ? readFileSync(p, 'utf8') : '';
+  const lines = existing.split('\n').map((l) => l.trim());
+  const missing = ROOT_IGNORE_ENTRIES.filter((entry) => !lines.includes(entry));
+  if (missing.length === 0) return false;
+  const sep = existing.length === 0 || existing.endsWith('\n') ? '' : '\n';
+  writeFileSync(p, `${existing}${sep}${missing.join('\n')}\n`, 'utf8');
+  return true;
+}
+
+export function detectMainBranch(cwd) {
+  for (const name of MAIN_BRANCHES) {
+    const ref = runGit(cwd, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`]);
+    if (ref.ok) return name;
+  }
+  return 'trunk';
+}
+
+export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent = false } = {}) {
+  const blockers = [];
+  if (env.TANDEM_ROLE && !allowAgent) {
+    blockers.push('Refused in an agent terminal (TANDEM_ROLE is set). Run from your own terminal.');
+    return { ok: false, blockers, unrelated: [] };
+  }
+
+  const inRepo = runGit(cwd, ['rev-parse', '--show-toplevel']).ok;
+  if (inRepo) {
+    if (hasTrackedFactoryFiles(cwd)) {
+      blockers.push('.factory/ contains tracked or staged files; untrack them before migrating.');
+    }
+    const head = runGit(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (!head.ok && runGit(cwd, ['rev-parse', '--verify', 'HEAD']).ok) {
+      blockers.push('HEAD is detached; switch to a branch before migrating.');
+    }
+    const status = runGit(cwd, ['status', '--porcelain', '-z', '-uall']);
+    const unrelated = [];
+    if (status.ok && status.out) {
+      for (const entry of status.out.split('\0').filter(Boolean)) {
+        const rel = entry.slice(3);
+        const insideStore = STORE_FOLDERS.some((f) => rel === f || rel.startsWith(`${f}/`));
+        if (!insideStore && rel !== '.gitignore' && !rel.startsWith('.agent-workspace/')) {
+          unrelated.push(rel);
+        }
+      }
+    }
+    if (unrelated.length > 0) {
+      blockers.push(`Uncommitted unrelated changes: ${unrelated.join(', ')}. Commit or stash them first.`);
+      return { ok: false, blockers, unrelated };
+    }
+  }
+  return { ok: blockers.length === 0, blockers, unrelated: [] };
+}
+
+function ensureLocalIdentity(cwd) {
+  if (!runGit(cwd, ['config', 'user.name']).out) {
+    runGit(cwd, ['config', 'user.name', 'agent-workspace']);
+  }
+  if (!runGit(cwd, ['config', 'user.email']).out) {
+    runGit(cwd, ['config', 'user.email', 'agent-workspace@local']);
+  }
+}
+
+export function migrateWorkspaceToStore(cwd, options = {}) {
+  const {
+    env = process.env,
+    allowAgent = false,
+    runTandem = defaultRunTandem,
+    onStep = () => {},
+  } = options;
+
+  const pre = checkMigrationPreconditions(cwd, { env, allowAgent });
+  if (!pre.ok) {
+    return { ok: false, stage: 'preflight', error: pre.blockers.join(' '), blockers: pre.blockers };
+  }
+
+  let createdRepo = false;
+  if (!runGit(cwd, ['rev-parse', '--show-toplevel']).ok) {
+    const init = runGit(cwd, ['init', '-q', '-b', 'trunk']);
+    if (!init.ok) return { ok: false, stage: 'git-init', error: init.err };
+    ensureLocalIdentity(cwd);
+    createdRepo = true;
+    onStep('git-init');
+  } else {
+    ensureLocalIdentity(cwd);
+  }
+
+  const branch = validateBranchName(currentBranch(cwd) || 'trunk');
+  const existingFolders = STORE_FOLDERS.filter((f) => existsSync(join(cwd, f)));
+  let preCommit = '';
+  if (existingFolders.length > 0) {
+    runGit(cwd, ['add', '-A', '--', ...existingFolders]);
+    if (runGit(cwd, ['diff', '--cached', '--quiet']).status !== 0) {
+      const c = runGit(cwd, ['commit', '-q', '-m', 'chore: snapshot specs, sprints, and knowledgebase before store migration']);
+      if (!c.ok) return { ok: false, stage: 'pre-commit', error: c.err };
+      preCommit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).out;
+    }
+    onStep('pre-commit');
+  }
+
+  const backup = runTandem(cwd, ['store', 'backup']);
+  if (!backup.ok) return { ok: false, stage: 'backup', error: backup.err || backup.out };
+  onStep('backup');
+
+  const imp = runTandem(cwd, ['store', 'import']);
+  if (!imp.ok) return { ok: false, stage: 'import', error: imp.err || imp.out };
+  onStep('import');
+
+  const verify = runTandem(cwd, ['store', 'verify']);
+  if (!verify.ok) return { ok: false, stage: 'verify', error: verify.err || verify.out };
+  onStep('verify');
+
+  mkdirSync(join(cwd, '.factory'), { recursive: true });
+  writeFileSync(join(cwd, '.factory', 'workspace.json'), JSON.stringify({ authority: 'store' }, null, 2) + '\n', 'utf8');
+
+  ensureRootGitignore(cwd);
+  for (const folder of existingFolders) {
+    rmSync(join(cwd, folder), { recursive: true, force: true });
+  }
+  onStep('cleanup');
+
+  if (hasTrackedFactoryFiles(cwd)) {
+    return { ok: false, stage: 'factory-guard', error: 'Refusing to commit because .factory/ is tracked or staged.' };
+  }
+
+  const record = {
+    migratedAt: new Date().toISOString(),
+    authority: 'store',
+    branch,
+    preCommit,
+    createdRepo,
+    backupOutput: backup.out,
+    undo: 'tandem store export .',
+  };
+  mkdirSync(join(cwd, '.agent-workspace'), { recursive: true });
+  writeFileSync(join(cwd, MIGRATION_RECORD_REL), JSON.stringify(record, null, 2) + '\n', 'utf8');
+
+  runGit(cwd, ['add', '-A', '--', '.gitignore', MIGRATION_RECORD_REL, ...existingFolders]);
+  let migrationCommit = '';
+  if (runGit(cwd, ['diff', '--cached', '--quiet']).status !== 0) {
+    const c2 = runGit(cwd, ['commit', '-q', '-m', 'chore: migrate specs, sprints, and knowledgebase into tandem store']);
+    if (!c2.ok) return { ok: false, stage: 'migration-commit', error: c2.err };
+    migrationCommit = runGit(cwd, ['rev-parse', '--short', 'HEAD']).out;
+  }
+  onStep('migration-commit');
+
+  const mainBranch = validateBranchName(detectMainBranch(cwd));
+  let merged = false;
+  let mergeConflict = false;
+  if (branch !== mainBranch) {
+    const co = runGit(cwd, ['checkout', '-q', mainBranch]);
+    if (co.ok) {
+      const m = runGit(cwd, ['merge', '--no-ff', '--no-edit', branch]);
+      if (!m.ok) {
+        runGit(cwd, ['merge', '--abort']);
+        runGit(cwd, ['checkout', '-q', branch]);
+        mergeConflict = true;
+      } else {
+        merged = true;
+      }
+    }
+  }
+
+  return {
+    ok: !mergeConflict,
+    stage: mergeConflict ? 'merge-conflict' : 'done',
+    branch,
+    mainBranch,
+    merged,
+    mergeConflict,
+    preCommit,
+    migrationCommit,
+    undo: 'tandem store export .',
+  };
+}

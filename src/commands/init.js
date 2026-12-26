@@ -14,6 +14,7 @@ import { linkCodebases } from '../core/link-codebases.js';
 import { repoState, initRepo, gitAvailable } from '../core/git.js';
 import { confirm } from '../core/prompts.js';
 import { run as runDoctor } from './doctor.js';
+import { ensureRootGitignore } from '../core/store-migration.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -34,8 +35,15 @@ export async function run({ flags, cwd }) {
   const pkg = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8'));
   const manifest = createManifest({ projectName, providers, version: pkg.version });
 
+  if (process.platform === 'win32') {
+    log.warn('The shared tandem store uses Unix domain sockets; on native Windows, run tandem inside WSL.');
+  }
+
   log.step('Creating directory structure');
-  if (!flags.dryRun) ensureDirs(cwd);
+  if (!flags.dryRun) {
+    ensureDirs(cwd);
+    ensureRootGitignore(cwd);
+  }
 
   log.step('Creating starter files');
   initStarterFiles(cwd, flags.dryRun);

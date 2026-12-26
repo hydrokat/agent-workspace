@@ -16,6 +16,7 @@ import {
   selectClis, detect, checkLatest, updateCommand, applyUpdate, loadMinVersions, belowMinimum,
 } from '../core/ai-clis.js';
 import { run as runDoctor } from './doctor.js';
+import { migrateWorkspaceToStore } from '../core/store-migration.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +36,15 @@ export async function run({ flags, cwd }) {
   }
 
   const ownRepo = repoState(cwd) === 'own';
+  if (flags.migrateStore) {
+    const mig = migrateWorkspaceToStore(cwd, { env: process.env, allowAgent: false });
+    if (!mig.ok) {
+      log.error(`Store migration stopped at ${mig.stage}: ${mig.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    log.created(`Store migration complete (undo: ${mig.undo})`);
+  }
   const before = ownRepo ? snapshot(cwd) : null;
   if (ownRepo && before.size > 0) {
     log.info(`Workspace has ${before.size} uncommitted change(s) already; only files this update touches will be offered for commit.`);
