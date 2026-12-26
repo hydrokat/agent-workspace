@@ -109,7 +109,9 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         | Table::SchemaVersion
         | Table::Document
         | Table::DocumentRevision
-        | Table::WorkspaceMeta => return None,
+        | Table::WorkspaceMeta
+        | Table::KbChunk
+        | Table::DocLink => return None,
     };
     Some(event.unwrap_or(FoundryEvent::ResyncRequired))
 }

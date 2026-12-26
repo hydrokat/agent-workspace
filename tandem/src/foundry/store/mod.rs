@@ -37,6 +37,31 @@ pub use surreal::SurrealKvDb;
 pub(crate) const CHANGE_BUFFER: usize = 1024;
 pub const MAX_RECORD_ID_BYTES: usize = 256;
 pub const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_QUERY_BYTES: usize = 512;
+pub const MAX_SEARCH_LIMIT: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchQuery {
+    pub query: String,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SearchHit {
+    pub id: String,
+    pub document: String,
+    pub kind: String,
+    pub title: String,
+    pub heading_path: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub snippet: String,
+    pub score: f64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Table {
@@ -59,10 +84,12 @@ pub enum Table {
     Document,
     DocumentRevision,
     WorkspaceMeta,
+    KbChunk,
+    DocLink,
 }
 
 impl Table {
-    pub const ALL: [Table; 19] = [
+    pub const ALL: [Table; 21] = [
         Table::FactoryState,
         Table::Spec,
         Table::Sprint,
@@ -82,6 +109,8 @@ impl Table {
         Table::Document,
         Table::DocumentRevision,
         Table::WorkspaceMeta,
+        Table::KbChunk,
+        Table::DocLink,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -105,6 +134,8 @@ impl Table {
             Table::Document => "document",
             Table::DocumentRevision => "document_revision",
             Table::WorkspaceMeta => "workspace_meta",
+            Table::KbChunk => "kb_chunk",
+            Table::DocLink => "doc_link",
         }
     }
 }
@@ -233,6 +264,12 @@ pub trait FoundryDb: Send + Sync + 'static {
         &self,
         tables: &[Table],
     ) -> impl Future<Output = Result<ChangeStream, FoundryDbError>> + Send;
+
+    /// Ranked full-text search across indexed passages.
+    fn search(
+        &self,
+        query: &SearchQuery,
+    ) -> impl Future<Output = Result<Vec<SearchHit>, FoundryDbError>> + Send;
 }
 
 pub(crate) fn validate_id(id: &str) -> Result<(), FoundryDbError> {

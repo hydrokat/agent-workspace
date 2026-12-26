@@ -26,8 +26,8 @@ use super::models::{
 };
 use super::repo::Repo;
 use super::{
-    Change, ChangeAction, FoundryDb, FoundryDbError, SumFilter, SurrealKvDb, Table, Write,
-    private_file,
+    Change, ChangeAction, FoundryDb, FoundryDbError, SearchQuery, SumFilter, SurrealKvDb, Table,
+    Write, private_file,
 };
 
 pub const SERVICE_PROTOCOL_VERSION: u32 = 1;
@@ -187,6 +187,9 @@ pub enum Request {
     },
     DbWatch {
         tables: Vec<String>,
+    },
+    DbSearch {
+        query: SearchQuery,
     },
     RegisterSlot {
         slot: u32,
@@ -398,6 +401,10 @@ impl<D: FoundryDb> Inner<D> {
                 Ok(Value::Null)
             }
             Request::DbWatch { .. } => Err("watch must be handled on its stream".to_string()),
+            Request::DbSearch { query } => {
+                let hits = self.repo.db().search(&query).await.map_err(db_err)?;
+                serde_json::to_value(hits).map_err(|e| e.to_string())
+            }
             Request::QueryState {}
             | Request::SendMessage { .. }
             | Request::ListMessages {}

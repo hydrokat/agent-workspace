@@ -11,8 +11,9 @@ use tokio::task::JoinSet;
 use super::bootstrap::factory_root;
 use super::service::{Request, StoreClient, WireChange, WireSumFilter, WireWrite};
 use super::{
-    CHANGE_BUFFER, ChangeStream, FoundryDb, FoundryDbError, SumFilter, Table, Write, check_batch,
-    guard_symlink, private_dir, private_file, storable, validate_field, validate_id,
+    CHANGE_BUFFER, ChangeStream, FoundryDb, FoundryDbError, SearchHit, SearchQuery, SumFilter,
+    Table, Write, check_batch, guard_symlink, private_dir, private_file, storable, validate_field,
+    validate_id,
 };
 
 pub fn dashboard_lock_path(workspace: &Path) -> PathBuf {
@@ -201,5 +202,16 @@ impl FoundryDb for RemoteDb {
             }
         });
         Ok(ChangeStream::new(receiver, forwarders))
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, FoundryDbError> {
+        let value = self
+            .client
+            .call(&Request::DbSearch {
+                query: query.clone(),
+            })
+            .await?;
+        let hits: Vec<SearchHit> = serde_json::from_value(value)?;
+        Ok(hits)
     }
 }

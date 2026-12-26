@@ -223,4 +223,28 @@ DEFINE FIELD OVERWRITE authority ON workspace_meta TYPE string ASSERT $value INS
 DEFINE FIELD OVERWRITE workspace_id ON workspace_meta TYPE string;
 DEFINE FIELD OVERWRITE migrated_at ON workspace_meta TYPE option<number>;
 DEFINE FIELD OVERWRITE migration ON workspace_meta TYPE option<object> FLEXIBLE;
+
+DEFINE ANALYZER OVERWRITE kb_en TOKENIZERS class, punct FILTERS lowercase, snowball(english);
+
+DEFINE TABLE OVERWRITE kb_chunk SCHEMAFULL;
+DEFINE FIELD OVERWRITE document ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE kind ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE title ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE heading_path ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE body ON kb_chunk TYPE string;
+DEFINE FIELD OVERWRITE start_line ON kb_chunk TYPE int;
+DEFINE FIELD OVERWRITE end_line ON kb_chunk TYPE int;
+DEFINE FIELD OVERWRITE text_hash ON kb_chunk TYPE string;
+DEFINE INDEX IF NOT EXISTS kb_chunk_document ON kb_chunk FIELDS document;
+DEFINE INDEX IF NOT EXISTS kb_chunk_title_ft ON kb_chunk FIELDS title FULLTEXT ANALYZER kb_en BM25 HIGHLIGHTS;
+DEFINE INDEX IF NOT EXISTS kb_chunk_heading_ft ON kb_chunk FIELDS heading_path FULLTEXT ANALYZER kb_en BM25 HIGHLIGHTS;
+DEFINE INDEX IF NOT EXISTS kb_chunk_body_ft ON kb_chunk FIELDS body FULLTEXT ANALYZER kb_en BM25 HIGHLIGHTS;
+
+DEFINE TABLE OVERWRITE doc_link SCHEMAFULL;
+DEFINE FIELD OVERWRITE from_doc ON doc_link TYPE string;
+DEFINE FIELD OVERWRITE to_doc ON doc_link TYPE string;
+DEFINE FIELD OVERWRITE link_text ON doc_link TYPE string;
+DEFINE FIELD OVERWRITE kind ON doc_link TYPE string ASSERT $value INSIDE ['markdown', 'wikilink'];
+DEFINE INDEX IF NOT EXISTS doc_link_from ON doc_link FIELDS from_doc;
+DEFINE INDEX IF NOT EXISTS doc_link_to ON doc_link FIELDS to_doc;
 "#;

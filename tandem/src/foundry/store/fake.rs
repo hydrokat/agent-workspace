@@ -8,8 +8,8 @@ use tokio::task::JoinSet;
 
 use super::{
     CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError,
-    MAX_DOCUMENT_BYTES, SumFilter, Table, Write, check_batch, storable, validate_field,
-    validate_id,
+    MAX_DOCUMENT_BYTES, MAX_QUERY_BYTES, MAX_SEARCH_LIMIT, SearchHit, SearchQuery, SumFilter,
+    Table, Write, check_batch, storable, validate_field, validate_id,
 };
 
 const DOCUMENT_KINDS: &[&str] = &[
@@ -279,5 +279,82 @@ impl FoundryDb for FakeFoundryDb {
         let (sender, receiver) = mpsc::channel(CHANGE_BUFFER);
         locked(&self.watchers).push((tables.to_vec(), sender));
         Ok(ChangeStream::new(receiver, JoinSet::new()))
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, FoundryDbError> {
+        let trimmed: String = query.query.trim().chars().take(MAX_QUERY_BYTES).collect();
+        let terms: Vec<String> = trimmed
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 2)
+            .map(|w| w.to_ascii_lowercase())
+            .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = query.limit.clamp(1, MAX_SEARCH_LIMIT);
+        let records = locked(&self.records);
+        let mut hits = Vec::new();
+        for ((table, id), doc) in records.iter() {
+            if *table != Table::KbChunk {
+                continue;
+            }
+            let document = doc.get("document").and_then(Value::as_str).unwrap_or("");
+            let kind = doc.get("kind").and_then(Value::as_str).unwrap_or("");
+            if !query.kinds.is_empty() && !query.kinds.iter().any(|k| k == kind) {
+                continue;
+            }
+            if let Some(ref prefix) = query.prefix
+                && !document.starts_with(prefix)
+            {
+                continue;
+            }
+            let title = doc.get("title").and_then(Value::as_str).unwrap_or("");
+            let heading_path = doc
+                .get("heading_path")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let body = doc.get("body").and_then(Value::as_str).unwrap_or("");
+            let tl = title.to_ascii_lowercase();
+            let hl = heading_path.to_ascii_lowercase();
+            let bl = body.to_ascii_lowercase();
+            let mut score = 0.0f64;
+            for term in &terms {
+                let stem = term
+                    .trim_end_matches('s')
+                    .trim_end_matches("ing")
+                    .trim_end_matches("ed");
+                let needle = if stem.len() >= 3 { stem } else { term.as_str() };
+                if tl.contains(needle) {
+                    score += 3.0;
+                }
+                if hl.contains(needle) {
+                    score += 2.0;
+                }
+                if bl.contains(needle) {
+                    score += 1.0;
+                }
+            }
+            if score > 0.0 {
+                let snippet: String = body.chars().take(240).collect();
+                hits.push(SearchHit {
+                    id: id.clone(),
+                    document: document.to_string(),
+                    kind: kind.to_string(),
+                    title: title.to_string(),
+                    heading_path: heading_path.to_string(),
+                    start_line: doc.get("start_line").and_then(Value::as_u64).unwrap_or(1) as usize,
+                    end_line: doc.get("end_line").and_then(Value::as_u64).unwrap_or(1) as usize,
+                    snippet,
+                    score,
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.document.cmp(&b.document))
+        });
+        hits.truncate(limit);
+        Ok(hits)
     }
 }

@@ -16,9 +16,9 @@ use tokio::task::JoinSet;
 
 use super::SCHEMA;
 use super::{
-    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, SumFilter, Table,
-    Write, check_batch, guard_symlink, private_dir, private_file, storable, validate_field,
-    validate_id,
+    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError, MAX_QUERY_BYTES,
+    MAX_SEARCH_LIMIT, SearchHit, SearchQuery, SumFilter, Table, Write, check_batch, guard_symlink,
+    private_dir, private_file, storable, validate_field, validate_id,
 };
 
 const ENGINE_RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -69,6 +69,8 @@ const fn live_query(table: Table) -> &'static str {
         Table::Document => "LIVE SELECT * FROM document",
         Table::DocumentRevision => "LIVE SELECT * FROM document_revision",
         Table::WorkspaceMeta => "LIVE SELECT * FROM workspace_meta",
+        Table::KbChunk => "LIVE SELECT * FROM kb_chunk",
+        Table::DocLink => "LIVE SELECT * FROM doc_link",
     }
 }
 
@@ -347,5 +349,79 @@ impl FoundryDb for SurrealKvDb {
             });
         }
         Ok(ChangeStream::new(receiver, forwarders))
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, FoundryDbError> {
+        let q = query.query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let q: String = q.chars().take(MAX_QUERY_BYTES).collect();
+        let limit = query.limit.clamp(1, MAX_SEARCH_LIMIT);
+
+        // SurrealDB 4.1.0 requires projecting arithmetic score expressions as an alias before ORDER BY.
+        let sql = "SELECT id, document, kind, title, heading_path, start_line, end_line, \
+                   (search::score(1) * 3 + search::score(2) * 2 + search::score(3)) AS score, \
+                   search::highlight('<b>', '</b>', 3) AS snippet \
+                   FROM kb_chunk \
+                   WHERE title @1@ $q OR heading_path @2@ $q OR body @3@ $q \
+                   ORDER BY score DESC LIMIT $limit";
+        let mut resp = self
+            .db
+            .query(sql)
+            .bind(("q", q))
+            .bind(("limit", (limit * 4) as i64))
+            .await
+            .and_then(|r| r.check())
+            .map_err(backend)?;
+        let raw: DbValue = resp.take(0).map_err(backend)?;
+        let mut hits = Vec::new();
+        for (id, obj) in rows(raw) {
+            let document = obj
+                .get("document")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let kind = obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !query.kinds.is_empty() && !query.kinds.iter().any(|k| k == &kind) {
+                continue;
+            }
+            if let Some(ref prefix) = query.prefix
+                && !document.starts_with(prefix)
+            {
+                continue;
+            }
+            hits.push(SearchHit {
+                id,
+                document,
+                kind,
+                title: obj
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                heading_path: obj
+                    .get("heading_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                start_line: obj.get("start_line").and_then(Value::as_u64).unwrap_or(1) as usize,
+                end_line: obj.get("end_line").and_then(Value::as_u64).unwrap_or(1) as usize,
+                snippet: obj
+                    .get("snippet")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                score: obj.get("score").and_then(Value::as_f64).unwrap_or(0.0),
+            });
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        Ok(hits)
     }
 }

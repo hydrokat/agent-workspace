@@ -130,7 +130,9 @@ impl Snapshot {
             | Table::DeployRun
             | Table::Document
             | Table::DocumentRevision
-            | Table::WorkspaceMeta => {}
+            | Table::WorkspaceMeta
+            | Table::KbChunk
+            | Table::DocLink => {}
             Table::Idea => {
                 self.ideas.remove(id);
             }
