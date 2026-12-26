@@ -46,6 +46,8 @@ def test_a_short_wait_is_left_alone():
     ("/Users/someone/project", "home folder"),
     ("mail me@example.com now", "email"),
     ("key sk-ant-api03-abc", "key"),
+    ("key AQ." + "x" * 40, "key"),
+    ("key AIza" + "x" * 35, "key"),
     ("\x1b[32m/Us\x1b[0mers/someone", "home folder"),
 ])
 def test_private_text_is_found_through_colour_codes(text, kind):

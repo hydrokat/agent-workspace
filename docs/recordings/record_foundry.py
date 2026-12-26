@@ -27,7 +27,7 @@ ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\x1b\[[0-?]*
 PRIVATE = {
     "home folder": re.compile(r"/Users/|/home/[a-z]", re.I),
     "email": re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", re.I),
-    "key": re.compile(r"sk-ant-|AIza[\w-]{20}|gh[pousr]_\w{16}|github_pat_|AKIA[A-Z0-9]{12}"),
+    "key": re.compile(r"sk-ant-|AIza[\w-]{20}|\bAQ\.[\w-]{16}|gh[pousr]_\w{16}|github_pat_|AKIA[A-Z0-9]{12}"),
 }
 
 
