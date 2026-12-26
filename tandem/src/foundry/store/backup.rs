@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::documents::validate_doc_id;
 use super::models::{
-    Actor, ActorKind, AuditRecord, DocumentRecord, DocumentRevisionRecord, WORKSPACE_META_ID,
+    Actor, ActorKind, DocumentRecord, DocumentRevisionRecord, WORKSPACE_META_ID,
     WorkspaceMetaRecord,
 };
 use super::repo::{Repo, sha256_hex};
