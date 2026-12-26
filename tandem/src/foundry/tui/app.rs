@@ -1215,11 +1215,16 @@ impl FoundryApp {
         let inner = block.inner(area);
         block.render(area, buffer);
         let typing = self.focus == Focus::Input;
+        let state = &self.snapshot.state;
+        let planning = (state.status == FactoryStatus::Planning)
+            .then_some(state.current_spec.as_deref())
+            .flatten();
         self.chat.render(
             inner,
             buffer,
             &self.snapshot.questions,
             &self.snapshot.ideas,
+            planning,
             typing,
         );
         self.card_buttons = card_buttons(buffer, inner);

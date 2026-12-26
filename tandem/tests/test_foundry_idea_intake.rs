@@ -712,6 +712,30 @@ fn an_idea_being_assessed_shows_who_is_working_on_it() {
 }
 
 #[test]
+fn an_idea_being_planned_shows_who_is_working_on_it_until_the_plan_is_ready() {
+    let mut record = assessed_record();
+    record.status = IdeaStatus::Chosen;
+    record.spec = Some("p-001".into());
+    let mut app = FoundryApp::new(false);
+    let mut snapshot = Snapshot::default();
+    snapshot.state.status = FactoryStatus::Planning;
+    snapshot.state.current_spec = Some("p-001".into());
+    app.load(snapshot.clone());
+    app.apply(FoundryEvent::IdeaUpdated(record.clone()));
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("Planning I#1 \"add dark mode to the web dashboard\""),
+        "{shown}"
+    );
+
+    snapshot.state.status = FactoryStatus::PlanReview;
+    let mut app = FoundryApp::new(false);
+    app.load(snapshot);
+    app.apply(FoundryEvent::IdeaUpdated(record));
+    assert!(!screen(&mut app).contains("Planning I#1"));
+}
+
+#[test]
 fn a_digit_on_an_empty_line_picks_that_option_and_free_text_is_a_note() {
     let mut app = app_with(assessed_record());
     app.handle_key(&key(KeyCode::Char('1')));

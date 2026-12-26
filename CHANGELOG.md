@@ -11,6 +11,7 @@
 
 - **`./run.sh --foundry` opened with the keyboard in the status window (Version impact: Patch)**: what you typed never reached the chat until you clicked it. The dashboard now has the keyboard from the start.
 - **A long feasibility card hid its own title and verdict (Version impact: Patch)**: on an ordinary terminal the risks pushed them off the top of the Foundry's chat. The risks now take only the space that is left, and the rest is in the report.
+- **The Foundry's chat said nothing while a plan was being written (Version impact: Patch)**: "planning p-001" only appeared once the plan was ready. The chat now shows the idea being planned, as it does for one being assessed.
 - **The Foundry's planner lost a try to a command tandem refuses (Version impact: Patch)**: its playbook now says which characters a command may not have.
 
 ## [2.0.0] — 2026-12-26

@@ -394,26 +394,36 @@ impl Chat {
         &self,
         questions: &BTreeMap<String, QuestionRecord>,
         ideas: &BTreeMap<String, IdeaRecord>,
+        planning: Option<&str>,
         width: usize,
         height: usize,
     ) -> Vec<(String, Style)> {
         let waiting = self.waiting(questions);
-        let assessing = ideas_in(ideas, IdeaStatus::Assessing);
+        let mut working: Vec<(&str, &IdeaRecord)> = ideas_in(ideas, IdeaStatus::Assessing)
+            .into_iter()
+            .map(|idea| ("Assessing", idea))
+            .collect();
+        working.extend(
+            ideas_in(ideas, IdeaStatus::Chosen)
+                .into_iter()
+                .filter(|idea| planning.is_some() && idea.spec.as_deref() == planning)
+                .map(|idea| ("Planning", idea)),
+        );
         let assessed = ideas_in(ideas, IdeaStatus::Assessed);
         let mut source: Vec<(String, Style)> = self
             .lines
             .iter()
             .map(|line| (line.text.clone(), style_of(line.kind)))
             .collect();
-        if source.is_empty() && waiting.is_empty() && assessing.is_empty() && assessed.is_empty() {
+        if source.is_empty() && waiting.is_empty() && working.is_empty() && assessed.is_empty() {
             source.push(("Welcome to the Foundry.".to_string(), Style::default()));
             source.extend(HELP.iter().map(|h| (h.to_string(), Style::default())));
         }
         let dim = Style::default().fg(Color::DarkGray);
-        for idea in assessing {
+        for (doing, idea) in working {
             source.push((
                 format!(
-                    "Assessing {} \"{}\" (planner @P1)",
+                    "{doing} {} \"{}\" (planner @P1)",
                     label(&idea.id),
                     self.tidy(&idea.title)
                 ),
@@ -502,12 +512,14 @@ impl Chat {
     }
 
     /// Draws the banner, then the newest rows that fit above the input line.
+    /// `planning` is the phase the planner is working on now.
     pub fn render(
         &mut self,
         area: Rect,
         buf: &mut Buffer,
         questions: &BTreeMap<String, QuestionRecord>,
         ideas: &BTreeMap<String, IdeaRecord>,
+        planning: Option<&str>,
         typing: bool,
     ) {
         if area.is_empty() {
@@ -533,7 +545,7 @@ impl Chat {
             area.height = area.height.saturating_sub(1);
         }
         let height = area.height.saturating_sub(2) as usize;
-        let rows = self.rows(questions, ideas, area.width as usize, height);
+        let rows = self.rows(questions, ideas, planning, area.width as usize, height);
         self.page = height.max(1);
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));
         let end = rows.len() - self.scroll;

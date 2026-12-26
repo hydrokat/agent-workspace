@@ -878,7 +878,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             .map_err(text)?
         {
             Choice::Planned { idea, spec } => {
-                let lead = format!("{}: planning {spec} with \"{option}\".", label(&idea));
+                let lead = format!("{}: planned {spec} with \"{option}\".", label(&idea));
                 let result = self.review.plan(&idea).await;
                 self.planned(lead, result).await
             }
