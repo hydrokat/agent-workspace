@@ -1,0 +1,50 @@
+[
+  {
+    "id": "knowledgebase/architecture-decisions/foundry-surrealkv.md",
+    "body": "# Foundry Storage: Embedded SurrealDB\n\n## Decision\nSurrealDB 4.1.0 with SurrealKV is embedded directly in tandem. Only `surreal.rs` may import `surrealdb`.\n\n## Lock Release\nDropping the database handle releases `state.db/LOCK` asynchronously in the background. Callers must poll the lock file.\n\n## Schema Rules\nSchema statements run with OVERWRITE on every open. Every new field on an existing table must be `option<...>`."
+  },
+  {
+    "id": "knowledgebase/best-practices/worktrees.md",
+    "body": "# Parallel Worktrees and Branch Protection\n\n## Branch Rules\nNever commit directly on `main`, `master`, or `trunk`. Create feature worktrees inside the `worktrees/` directory.\n\n## Deterministic Cleanup\nRemove worktrees first, delete local branches second, and delete remote branches last."
+  },
+  {
+    "id": "knowledgebase/guidelines/intent-comments.md",
+    "body": "# Intent-Only Comments\n\n## Guideline\nDo not write comments that narrate what code does. Only explain non-obvious intent, constraints, edge cases, or external quirks.\n\n## Cleanup\nRun `/code-cleanup` before completing a task to remove redundant comments."
+  },
+  {
+    "id": "knowledgebase/architecture-decisions/backup-policy.md",
+    "body": "# Workspace Store Backup and Restore\n\n## Storage Location\nBackups live outside the workspace under `XDG_STATE_HOME/tandem/backups/<workspace-id>` with `0700` directory mode and `0600` file mode.\n\n## Retention\nKeep 14 daily backups and 8 weekly backups.\n\n## Restore Safety\nRestore verifies SHA-256 hashes inside a temporary database before swapping into place."
+  },
+  {
+    "id": "knowledgebase/security/secret-redaction.md",
+    "body": "# Secret Redaction Rules\n\n## Never Log Secrets\nRun detected secrets through `factory::redact` before storing audit logs, chat messages, or search snippets.\n\n## Documents\nDocument bodies are preserved byte for byte; secret findings report line numbers and counts only."
+  },
+  {
+    "id": "knowledgebase/guidelines/sprint-governance.md",
+    "body": "# Sprint Capacity and Locking\n\n## Capacity Limit\nStandard two-week sprints target 10.0 effort-days of AI-assisted capacity.\n\n## Locked Sprints\nLocked sprints refuse new phases unless `--hotfix` and a non-empty reason are provided. Unlocking requires a human caller, `--confirm`, and a reason."
+  },
+  {
+    "id": "knowledgebase/best-practices/parallel-waves.md",
+    "body": "# Parallel Spec Execution Waves\n\n## Disjoint Paths\nTasks in the same wave must have non-overlapping `Affected Paths`. Shared hot files such as `Cargo.toml`, `Cargo.lock`, `package.json`, and `CHANGELOG.md` never run together.\n\n## Delivery Last\nThe delivery task always runs in the final wave after all implementation tasks."
+  },
+  {
+    "id": "knowledgebase/architecture-decisions/auto-merge.md",
+    "body": "# Opt-In Auto-Merge Gate\n\n## Permission Model\nAuto-merge is off by default and requires a typed `CONFIRM` in the settings overlay plus an audit record.\n\n## Conditions\nAuto-merge only merges pull requests opened by the Foundry when every review passed, at least one CI check succeeded, and there are no conflicts."
+  },
+  {
+    "id": "knowledgebase/security/tos-guards.md",
+    "body": "# Terms of Service and Boundary Guards\n\n## Spawn Sites\n`tests/tos_guard.rs` enforces that `src/foundry/` only spawns the agent sidecar from `sidecar.rs`. Other helper spawns live outside `src/foundry/`.\n\n## Network Crates\n`test_no_forbidden_network_crates` checks `Cargo.lock` and bans `ureq` and `curl` outright."
+  },
+  {
+    "id": "knowledgebase/architecture-decisions/antigravity-routing.md",
+    "body": "# Antigravity Runner Routing\n\n## Route Selection\nWhen `GEMINI_API_KEY` is set, Gemini roles use the Antigravity SDK sidecar over stdin. Without a key, signed-in users fall back to `agy`.\n\n## Key Rejection\nOnly a rejected API key falls back to `agy`, and only before the first tool call."
+  },
+  {
+    "id": "knowledgebase/best-practices/test-failures.md",
+    "body": "# Token-Efficient Test Output\n\n## One-Shot Runs\nRun test commands through `scripts/run_tests.py` so only failures enter context and full logs are saved to disk.\n\n## Watch Mode\nWhile iterating, keep one background watcher running with `watch.py` and stop watchers before merging."
+  },
+  {
+    "id": "knowledgebase/architecture-decisions/workspace-store.md",
+    "body": "# SurrealDB 4.1.0 Search Quirks\n\n## ORDER BY Alias\nSurrealDB 4.1.0 rejects parenthesized arithmetic expressions inside `ORDER BY`. Always project the combined score as an alias and order by that alias.\n\n## Full-Text Analyzer\nUse `kb_en` with `snowball(english)` stemming and BM25 highlights."
+  }
+]

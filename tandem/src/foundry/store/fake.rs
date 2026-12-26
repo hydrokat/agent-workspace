@@ -283,10 +283,16 @@ impl FoundryDb for FakeFoundryDb {
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, FoundryDbError> {
         let trimmed: String = query.query.trim().chars().take(MAX_QUERY_BYTES).collect();
+        const STOPWORDS: &[&str] = &[
+            "the", "and", "for", "with", "from", "that", "this", "what", "when", "where", "which",
+            "who", "why", "how", "does", "are", "can", "may", "not", "but", "into", "any", "all",
+            "on", "in", "to", "of", "by", "is", "it", "an", "as", "at", "or", "be", "do",
+        ];
         let terms: Vec<String> = trimmed
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.len() >= 2)
             .map(|w| w.to_ascii_lowercase())
+            .filter(|w| !STOPWORDS.contains(&w.as_str()))
             .collect();
         if terms.is_empty() {
             return Ok(Vec::new());
