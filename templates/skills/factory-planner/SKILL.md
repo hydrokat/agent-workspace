@@ -57,3 +57,9 @@ Claude workers run under tandem's agent host instead of the interactive CLI: nob
    - `ui` is `true` if the slice includes UI/frontend changes, otherwise `false`.
    - `complexity` (optional) is `low`, `medium`, or `high`, and drives which model tier works the slice. Prefer the lowest tier that can do the job: `low` for mechanical or well-specified changes, `medium` for ordinary feature work, and `high` only for security-sensitive, cross-cutting, or ambiguous work. Add `model_rationale` whenever you choose `high`. Optionally set `required_tier` (`economy`, `standard`, or `premium`) to pin a minimum tier. Omitting these fields is valid.
 5. **Write `result.json`.** Write the job's `result.json` with `status: "succeeded"`, `files_changed: []`, a concise `summary`, and `artifacts` listing every generated spec file (`specs/<phase>/impl.md`, `specs/<phase>/t-001.md`, ...) plus `slices.json`.
+
+## Store Access
+
+- **CLI**: `tandem spec new-phase | new-task | write | lint | waves`
+- **MCP**: `spec_new`, `spec_write`, `spec_lint`
+- **Notes**: Factory Mode is deprecated; prefer the Foundry and keep specs in the workspace store in store mode.

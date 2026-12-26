@@ -53,3 +53,9 @@ If the script is missing or fails, say so and fall back to the manual steps: che
 - **Non-Destructive**: Never replace, retarget, or delete an existing entry in `codebase-symlinks/`.
 - **Script-First**: Link with `symlink.py`, falling back to the manual steps only when the script is unavailable.
 - **Boundary Rules Still Apply**: A link makes the codebase reachable; read `knowledgebase/context-history/codebase-map.md` before working in it, as `AGENTS.md` requires.
+
+## Store Access
+
+- **CLI**: `tandem kb write knowledgebase/context-history/codebase-map.md --base-revision <rev>`
+- **MCP**: `kb_read`, `kb_write`
+- **Notes**: Update the codebase map through `tandem kb` in store mode.

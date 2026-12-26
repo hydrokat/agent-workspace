@@ -48,3 +48,9 @@ Follow the `spec-planner` skill in **Unattended Mode** (its Workflow 0b) for the
 ## Revise a plan
 
 Change the phase in `specs/<phase>/` as the user's note asks, with the same rules as planning. Keep `tasks.json` in step with the task files, refresh the waves, and run `specs.py lint <phase>` until it passes. Say in one line what changed.
+
+## Store Access
+
+- **CLI**: `tandem spec new-phase | new-task | write | lint | waves` and `tandem kb search`
+- **MCP**: `spec_new`, `spec_write`, `spec_lint`, `kb_search`
+- **Notes**: Pass `base_revision` on writes and re-read on conflict.

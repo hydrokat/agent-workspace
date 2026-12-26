@@ -87,3 +87,9 @@ After initialization:
 - **Base First**: Create the base workspace files and directories before any compatibility sync.
 - **Ask First**: Ask before linking sibling codebases.
 - **Keep It Minimal**: Create only the starter structure needed to begin using the workspace.
+
+## Store Access
+
+- **CLI**: `tandem store status`
+- **MCP**: `workspace_status`
+- **Notes**: New workspaces use the shared store through `tandem spec`, `tandem sprint`, and `tandem kb`.

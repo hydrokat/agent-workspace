@@ -69,3 +69,9 @@ Print the report in chat first. With `--save`, also write it to `specs/feasibili
 - **Hard Blockers**: Treat ToS, ban, or licensing risk as a blocker, never as a footnote.
 - **One Recommendation**: Always recommend one approach, and say what would change the recommendation.
 - **Honest Unknowns**: List what could not be verified instead of guessing.
+
+## Store Access
+
+- **CLI**: `tandem kb search` and `tandem spec write` (report at `specs/feasibility/<slug>.md`)
+- **MCP**: `kb_search`, `spec_write`
+- **Notes**: Keep feasibility reports in the store in store mode and cite knowledgebase notes with `tandem kb show <id>`.

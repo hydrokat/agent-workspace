@@ -37,3 +37,7 @@ Conduct thorough, evidence-backed research across existing `knowledgebase/` and 
 ## Vendor-Agnostic Note
 
 This definition is runtime-neutral and does not assume a specific AI provider, search backend, or orchestration framework.
+
+## Workspace Store
+
+In store mode, read and update specs, sprints, and knowledgebase notes through `tandem spec`, `tandem sprint`, and `tandem kb` (or the `tandem` MCP server) rather than editing or committing `specs/`, `sprints/`, or `knowledgebase/` files directly.
