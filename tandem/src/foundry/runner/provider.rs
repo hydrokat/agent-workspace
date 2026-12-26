@@ -23,7 +23,7 @@ use super::AgentRunRequest;
 use super::antigravity::locate_sdk;
 use super::env::login_env;
 use super::gemini_key::{GeminiKey, KeySource, KeyStore, system_store};
-use super::sidecar::{SidecarCommand, StopTimings};
+use super::sidecar::{SidecarCommand, StopTimings, spawn_retrying};
 
 /// The variable that holds the user's Gemini API key.
 pub const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
@@ -178,7 +178,7 @@ pub async fn agy_status(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let Ok(child) = command.spawn() else {
+    let Ok(child) = spawn_retrying(&mut command).await else {
         return AgyStatus::Missing;
     };
     wait_for_status(child, timeout).await

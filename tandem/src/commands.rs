@@ -658,6 +658,11 @@ pub fn start(
         let _ = layout.focus("planner");
     }
 
+    if config.mode == LaunchMode::Foundry {
+        // The status pane is split off last and would keep the keyboard.
+        let _ = layout.focus("agent");
+    }
+
     autosave_for(&layout, workspace, config.mode.is_factory());
     let _ = crate::registry::register_or_heartbeat_with_mode(
         &config.state_dir,

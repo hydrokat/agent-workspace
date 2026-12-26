@@ -658,6 +658,42 @@ fn the_feasibility_card_shows_in_the_chat_with_the_recommended_option_first() {
     assert!(shown.contains("[3] Reject the idea"), "{shown}");
 }
 
+/// A real report: long risks and options on the dashboard of a 160 by 45 terminal.
+#[test]
+fn a_long_feasibility_card_still_shows_its_title_verdict_and_every_option() {
+    let mut record = assessed_record();
+    record.verdict = Some("Feasible — fits the existing scripts, no new dependencies".into());
+    record.risks = vec!["r".repeat(150), "s".repeat(150), "t".repeat(150)];
+    record.options = vec![
+        format!("{} (recommended)", "a standalone script ".repeat(7)),
+        "a shared loader module ".repeat(7),
+        "a flag and a wrapper ".repeat(7),
+        REJECT_OPTION.into(),
+    ];
+    let mut app = app_with(record);
+    let area = Rect::new(0, 0, 134, 34);
+    let mut buf = Buffer::empty(area);
+    app.render(area, &mut buf);
+    let shown = (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for wanted in [
+        "[FEASIBILITY] I#1",
+        "Verdict: Feasible",
+        "Risks: ",
+        "more in the report",
+        "[1] ",
+        "[4] Reject the idea",
+    ] {
+        assert!(shown.contains(wanted), "{wanted} is missing:\n{shown}");
+    }
+}
+
 #[test]
 fn an_idea_being_assessed_shows_who_is_working_on_it() {
     let mut record = assessed_record();
@@ -673,6 +709,30 @@ fn an_idea_being_assessed_shows_who_is_working_on_it() {
         !shown.contains("[FEASIBILITY]"),
         "no choice before the report"
     );
+}
+
+#[test]
+fn an_idea_being_planned_shows_who_is_working_on_it_until_the_plan_is_ready() {
+    let mut record = assessed_record();
+    record.status = IdeaStatus::Chosen;
+    record.spec = Some("p-001".into());
+    let mut app = FoundryApp::new(false);
+    let mut snapshot = Snapshot::default();
+    snapshot.state.status = FactoryStatus::Planning;
+    snapshot.state.current_spec = Some("p-001".into());
+    app.load(snapshot.clone());
+    app.apply(FoundryEvent::IdeaUpdated(record.clone()));
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("Planning I#1 \"add dark mode to the web dashboard\""),
+        "{shown}"
+    );
+
+    snapshot.state.status = FactoryStatus::PlanReview;
+    let mut app = FoundryApp::new(false);
+    app.load(snapshot);
+    app.apply(FoundryEvent::IdeaUpdated(record));
+    assert!(!screen(&mut app).contains("Planning I#1"));
 }
 
 #[test]

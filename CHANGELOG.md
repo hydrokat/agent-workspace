@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`./run.sh --tandem` (Version impact: Minor)**: starts tandem mode, the default, by name. It overrides a mode set in the environment, and is refused together with `--foundry` or `--factory`.
+- **A step-by-step Foundry tutorial in the README**: from the first launch to a merged pull request, with every command, key and setting, and a recording of a real run. A test fails when a command or setting is missing from it.
+
+### Fixed
+
+- **`./run.sh --foundry` opened with the keyboard in the status window (Version impact: Patch)**: what you typed never reached the chat until you clicked it. The dashboard now has the keyboard from the start.
+- **A long feasibility card hid its own title and verdict (Version impact: Patch)**: on an ordinary terminal the risks pushed them off the top of the Foundry's chat. The risks now take only the space that is left, and the rest is in the report.
+- **The Foundry's chat said nothing while a plan was being written (Version impact: Patch)**: "planning p-001" only appeared once the plan was ready. The chat now shows the idea being planned, as it does for one being assessed.
+- **`/activity` listed a finished planner without a name (Version impact: Patch)**.
+- **`agy` could be reported as not installed while it was updating itself (Version impact: Patch)**: on Linux, a Foundry run on your `agy` login was then refused. The check now tries again for a moment.
+- **The Foundry's planner lost a try to a command tandem refuses (Version impact: Patch)**: its playbook now says which characters a command may not have.
+
 ## [2.0.0] — 2026-12-26
 
 Introduces the shared workspace store (embedded SurrealDB 4.1.0 with immutable revisions, BM25 knowledge search, CLI commands, and a zero-dependency stdio MCP server), with opt-in workspace migration via `agent-workspace update --migrate-store`. Full `MarkdownSync` removal and automatic folder deletion remain scheduled for `2.1.0`. **Version impact: Major.**

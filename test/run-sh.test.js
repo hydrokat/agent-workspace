@@ -1393,6 +1393,48 @@ describe('run.sh --foundry', () => {
   });
 });
 
+describe('run.sh --tandem', () => {
+  it('launches the default mode without passing the flag on', async () => {
+    const env = setup();
+    const r = await run(env, ['--tandem', '--yes']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.stdout, /TANDEM-BINARY-RAN args=\n/);
+  });
+
+  it('drops the flag after -- too, and keeps the other arguments', async () => {
+    const env = setup();
+    const r = await run(env, ['--tandem', '--yes', '--', '--tandem', '--resume']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.stdout, /TANDEM-BINARY-RAN args=--resume\n/);
+  });
+
+  it('overrides a mode set in the environment, which a plain launch keeps', async () => {
+    const env = setup();
+    const bin = join(env.base, '.local/state/tandem/bin/1.4.0-darwin-arm64/tandem/tandem');
+    writeFileSync(bin, readFileSync(bin, 'utf8') + 'echo "modes=${TANDEM_FACTORY:-}${TANDEM_FOUNDRY:-}"\n');
+    const extraEnv = { TANDEM_FACTORY: '1', TANDEM_FOUNDRY: '1' };
+    assert.match((await run(env, ['--tandem', '--yes'], { extraEnv })).stdout, /modes=\n/);
+    assert.match((await run(env, ['--yes'], { extraEnv })).stdout, /modes=11\n/);
+  });
+
+  it('--help documents it as the default', async () => {
+    const env = setup();
+    assert.match((await run(env, ['--help'])).out, /--tandem\s+Start tandem mode \(the default\)/);
+  });
+
+  for (const other of ['--foundry', '--factory']) {
+    it(`refuses ${other} before checking or launching anything`, async () => {
+      const env = setup();
+      for (const args of [['--tandem', other, '--yes'], [other, '--tandem', '--yes'], ['--tandem', '--yes', '--', other]]) {
+        const r = await run(env, args);
+        assert.equal(r.code, 4, r.out);
+        assert.match(r.out, new RegExp(`--tandem cannot be combined with ${other}`));
+        assert.ok(!/TANDEM-BINARY-RAN/.test(r.stdout), r.stdout);
+      }
+    });
+  }
+});
+
 describe('run.sh always launches the latest local tandem (source fingerprint)', () => {
   const writeSources = (env, body = 'fn main() {}\n') => {
     mkdirSync(join(env.pkg, 'tandem/src/sub'), { recursive: true });

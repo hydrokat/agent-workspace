@@ -148,7 +148,9 @@ impl ActivityPanel {
         }
         for agent in &self.agents {
             let who = if agent.ended {
-                format!("ended · {}", clean(&agent.task))
+                // Only the planner runs without a task.
+                let task = Some(agent.task.as_str()).filter(|task| !task.is_empty());
+                format!("ended · {}", clean(task.unwrap_or("planner")))
             } else {
                 format!(
                     "slot {} {} · {}",

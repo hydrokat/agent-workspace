@@ -18,7 +18,7 @@ use tandem::foundry::runner::env::SignIn;
 use tandem::foundry::runner::events::RunnerEvent;
 use tandem::foundry::runner::gemini_key::NoKeyStore;
 use tandem::foundry::runner::installed::InstalledRunner;
-use tandem::foundry::runner::provider::{Antigravity, route_id};
+use tandem::foundry::runner::provider::{AgyStatus, Antigravity, agy_status, route_id};
 use tandem::foundry::runner::settings::Confirmation;
 use tandem::foundry::runner::sidecar::{SidecarCommand, StopTimings};
 use tandem::foundry::runner::{
@@ -400,6 +400,21 @@ async fn auto_and_skip_need_the_users_confirmation() {
         assert!(desk.route().await.1.contains(mode.name()));
     }
     assert!(FactoryConfig::parse("agy_permissions = \"all\"").is_err());
+}
+
+/// Linux refuses to start a file that is open for writing, as `agy` is while it updates.
+#[tokio::test]
+async fn an_agy_that_is_being_replaced_is_not_reported_as_missing() {
+    let desk = Desk::new();
+    let agy = desk.agy(&done());
+    let writer = fs::OpenOptions::new().append(true).open(&agy).unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(writer);
+    });
+    let status = agy_status(Some(&agy), &[], Duration::from_secs(10)).await;
+    release.await.unwrap();
+    assert_eq!(status, AgyStatus::SignedIn);
 }
 
 #[tokio::test]

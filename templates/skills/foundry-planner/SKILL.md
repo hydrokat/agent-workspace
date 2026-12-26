@@ -22,7 +22,7 @@ Follow the `feasibility` skill with `--save`. Keep the report's fixed parts exac
 
 Follow the `spec-planner` skill in **Unattended Mode** (its Workflow 0b) for the idea and the chosen direction:
 
-1. Create the phase with `specs.py new-phase`. Its number must be the phase id the prompt gives (`p-NNN`): tandem reserved it. If `specs.py next-phase` reports another number, stop and write that under Open Questions.
+1. Create the phase with `specs.py new-phase`. Its number must be the phase id the prompt gives (`p-NNN`): tandem reserved it. If `specs.py next-phase` reports another number, stop and write that under Open Questions. Run each script as one plain command: tandem refuses `<`, `>`, `$`, `*`, `?`, `!`, `~`, `;`, `&`, `|`, backquotes and every kind of bracket, in quotes too. Leave out `--pattern` rather than pass `<type>/<short-description>`.
 2. Add the tasks with `specs.py new-task`, fill every placeholder, then run `specs.py waves <phase> --write`.
 3. Write `specs/<phase>/tasks.json`, the task manifest, with one entry for every task file, the delivery task included:
 
