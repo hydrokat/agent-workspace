@@ -45,6 +45,7 @@ MODE=""
 FRESH=0
 FACTORY=0
 FOUNDRY=0
+TANDEM=0
 WEB_MODE=0
 WEB_BIND=""
 WEB_PORT=""
@@ -78,6 +79,7 @@ Options:
   --yes            Answer yes to every prompt.
   --no             Answer no to every prompt.
   --fresh          Clear coordination directory and start tandem fresh.
+  --tandem         Start tandem mode (the default): your AI CLIs side by side.
   --factory        Start tandem in Factory Mode (deprecated: the Foundry replaces it, ./run.sh foundry).
   --foundry        Open tandem with the Foundry dashboard in the main window.
   --answers y,n,.. Answer prompts in order from a list (automation); missing answers mean no.
@@ -120,6 +122,7 @@ parse_args() {
       --yes) MODE="yes" ;;
       --no) MODE="no" ;;
       --fresh) FRESH=1 ;;
+      --tandem) TANDEM=1 ;;
       --factory) FACTORY=1 ;;
       --foundry) FOUNDRY=1 ;;
       --no-update) NO_UPDATE=1 ;;
@@ -1161,6 +1164,25 @@ add_fresh_passthru() {
   fi
 }
 
+# --tandem is handled here and never passed on: released binaries do not know it.
+select_tandem_mode() {
+  local a kept=()
+  for a in ${PASSTHRU[@]+"${PASSTHRU[@]}"}; do
+    case "$a" in
+      --tandem) TANDEM=1 ;;
+      *) kept+=("$a") ;;
+    esac
+  done
+  [ "$TANDEM" -eq 1 ] || return 0
+  PASSTHRU=(${kept[@]+"${kept[@]}"})
+  [ "$FOUNDRY" -eq 0 ] || die 4 "--tandem cannot be combined with --foundry"
+  [ "$FACTORY" -eq 0 ] || die 4 "--tandem cannot be combined with --factory"
+  for a in ${PASSTHRU[@]+"${PASSTHRU[@]}"}; do
+    case "$a" in --foundry | --factory) die 4 "--tandem cannot be combined with $a" ;; esac
+  done
+  unset TANDEM_FOUNDRY TANDEM_FACTORY
+}
+
 add_factory_passthru() {
   [ "$FACTORY" -eq 1 ] || return 0
   local has_factory=0 a
@@ -1333,6 +1355,7 @@ start_web_if_requested() {
 main() {
   ORIG_ARGS=("$@")
   parse_args "$@"
+  select_tandem_mode
 
   if [ "${PASSTHRU[0]:-}" = "mcp" ]; then
     local mcp_bin=""
