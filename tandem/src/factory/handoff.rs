@@ -801,3 +801,109 @@ pub fn export_specs(
         files,
     })
 }
+
+fn collect_dir_files_no_symlinks(
+    src_root: &Path,
+    src_dir: &Path,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), HandoffError> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(src_dir)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        reject_if_symlink(&path)?;
+        if path.is_dir() {
+            collect_dir_files_no_symlinks(src_root, &path, out)?;
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(src_root)
+                .map_err(|_| HandoffError::InvalidInput("spec path escaped source".to_string()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let body = fs::read_to_string(&path)?;
+            out.push((rel, body));
+        }
+    }
+    Ok(())
+}
+
+/// Exports a run's planned specs into the shared workspace store as one atomic
+/// phase batch, using the store's next phase number so tandem mode and Factory
+/// Mode never collide.
+pub async fn export_specs_to_store<D: crate::foundry::store::FoundryDb>(
+    store: &FactoryStore,
+    workspace: &Path,
+    run_id: &str,
+    caller: &Caller<'_>,
+    doc_store: &crate::foundry::store::documents::DocumentStore<D>,
+    actor: crate::foundry::store::models::Actor,
+) -> Result<ExportSpecsResult, HandoffError> {
+    use crate::foundry::store::documents::{DocWriteOp, ExpectedRevision};
+    use crate::foundry::store::models::{DocumentKind, DocumentMediaType};
+    use crate::planning::StoreDocuments;
+    use crate::planning::specs::next_phase_number;
+
+    require_user(caller)?;
+    if !is_valid_run_id(run_id) {
+        return Err(FactoryError::InvalidInput(format!("invalid run id: {run_id}")).into());
+    }
+    let run = get_run(store, run_id)?.ok_or_else(|| RunError::NotFound(format!("run {run_id}")))?;
+    let artifacts_dir = store.run_dir(run_id).join("artifacts");
+    reject_if_symlink(&artifacts_dir)?;
+    let specs_src = resolve_specs_source(&artifacts_dir.join("specs"))?;
+
+    let mut raw_files = Vec::new();
+    collect_dir_files_no_symlinks(&specs_src, &specs_src, &mut raw_files)?;
+    if raw_files.is_empty() {
+        return Err(HandoffError::InvalidInput(
+            "no spec files found in run artifacts".to_string(),
+        ));
+    }
+
+    let docs = StoreDocuments::new(doc_store.clone(), actor.clone());
+    let num = next_phase_number(&docs)
+        .await
+        .map_err(|e| HandoffError::InvalidInput(e.to_string()))?;
+    let target_raw = run
+        .target
+        .as_deref()
+        .filter(|t| !t.trim().is_empty() && *t != ".")
+        .or_else(|| workspace.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("workspace");
+    let phase_dir = format!("p-{num:03}-{}", sanitize_target_slug(target_raw));
+
+    let mut ops = Vec::with_capacity(raw_files.len());
+    let mut files = Vec::with_capacity(raw_files.len());
+    for (rel, body) in raw_files {
+        let id = format!("specs/{phase_dir}/{rel}");
+        let kind = if rel == "impl.md" {
+            DocumentKind::SpecImpl
+        } else if rel.ends_with(".md") && rel.starts_with("t-") {
+            DocumentKind::SpecTask
+        } else {
+            DocumentKind::SpecIndex
+        };
+        files.push(rel);
+        ops.push(DocWriteOp {
+            id,
+            kind,
+            media_type: DocumentMediaType::Markdown,
+            body,
+            meta: serde_json::json!({ "factory_run": run_id }),
+            expected: ExpectedRevision::New,
+        });
+    }
+    doc_store
+        .batch(ops, actor)
+        .await
+        .map_err(|e| HandoffError::InvalidInput(e.to_string()))?;
+
+    Ok(ExportSpecsResult {
+        destination: PathBuf::from(format!("specs/{phase_dir}")),
+        phase_dir,
+        files,
+    })
+}

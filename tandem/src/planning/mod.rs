@@ -1,6 +1,7 @@
 //! Planning rules shared by the CLI, MCP server, and Foundry over a small
 //! document-store trait backed by either the SurrealDB store or a workspace folder.
 
+pub mod branches;
 pub mod html;
 pub mod import;
 pub mod markdown;

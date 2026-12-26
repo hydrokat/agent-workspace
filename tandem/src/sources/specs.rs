@@ -440,3 +440,43 @@ pub fn load_phases(workspace: &Path) -> Vec<Phase> {
 
     phases
 }
+
+/// Loads phases directly from the shared workspace store without reading disk files.
+pub async fn load_phases_from_store<D: crate::foundry::store::FoundryDb>(
+    docs: &crate::planning::StoreDocuments<D>,
+) -> Result<Vec<Phase>, crate::planning::PlanningError> {
+    use crate::planning::Documents;
+    use crate::planning::specs::parse_phase;
+
+    let entries = docs.list_prefix("specs/").await?;
+    let mut grouped = crate::planning::group_by_dir(entries, "specs");
+    let mut names: Vec<String> = grouped.keys().cloned().collect();
+    names.sort();
+    let mut phases = Vec::new();
+    for name in names {
+        if !is_phase_dir(&name) {
+            continue;
+        }
+        let files = grouped.remove(&name).unwrap_or_default();
+        let parsed = parse_phase(&name, &files);
+        let tasks = parsed
+            .tasks
+            .into_iter()
+            .map(|t| Task::new(t.id, t.title.unwrap_or_default(), t.status))
+            .collect();
+        let mut phase = Phase::new(name, tasks);
+        phase.title = parsed.title.unwrap_or_default();
+        if let Some(branches) = parsed.branches {
+            phase.branch = branches
+                .get("working_branch")
+                .and_then(|v| v.clone())
+                .unwrap_or_default();
+            phase.target = branches
+                .get("merge_target")
+                .and_then(|v| v.clone())
+                .unwrap_or_default();
+        }
+        phases.push(phase);
+    }
+    Ok(phases)
+}

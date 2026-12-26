@@ -1013,4 +1013,89 @@ impl<D: FoundryDb> MarkdownSync<D> {
         sprint.synced_at = self.repo.now();
         Ok(self.repo.put(sprint).await?)
     }
+
+    /// Writes task checklist ticks, task status, plan status, and sprint progress
+    /// into the shared `DocumentStore` in a single compare-and-swap batch without
+    /// touching files on disk.
+    pub async fn write_back_to_store(
+        &self,
+        change: &WriteBack,
+        actor: Actor,
+    ) -> Result<u64, SyncError> {
+        use super::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
+
+        let id = format!("{}/{}", change.spec, change.task);
+        if change.spec.contains('/') || change.task.contains('/') {
+            return Err(SyncError::NoSuchItem(id));
+        }
+        let store = DocumentStore::new(self.repo.clone());
+        let task_doc_id = format!("specs/{}/{}.md", change.spec, change.task);
+        let task_doc = store
+            .get(&task_doc_id)
+            .await
+            .map_err(|e| SyncError::Stale(e.to_string()))?
+            .ok_or_else(|| SyncError::NoSuchItem(task_doc_id.clone()))?;
+        let mut text = task_doc.body.clone();
+        for (section, ordinal) in &change.ticks {
+            text = tick(&text, section.heading_prefix(), *ordinal).ok_or_else(|| {
+                SyncError::NoSuchItem(format!("{task_doc_id} {section:?} checkbox {ordinal}"))
+            })?;
+        }
+        if let Some(status) = change.status {
+            text = set_task_status(&text, status);
+        }
+
+        let mut ops = vec![DocWriteOp {
+            id: task_doc_id.clone(),
+            kind: DocumentKind::SpecTask,
+            media_type: DocumentMediaType::Markdown,
+            body: text.clone(),
+            meta: task_doc.meta,
+            expected: ExpectedRevision::Exact(task_doc.revision),
+        }];
+
+        let plan_doc_id = format!("specs/{}/impl.md", change.spec);
+        if let (Some(status), Some(plan_doc)) = (
+            change.status,
+            store
+                .get(&plan_doc_id)
+                .await
+                .map_err(|e| SyncError::Stale(e.to_string()))?,
+        ) {
+            let updated_plan = set_plan_status(&plan_doc.body, &change.task, status);
+            if updated_plan != plan_doc.body {
+                ops.push(DocWriteOp {
+                    id: plan_doc_id,
+                    kind: DocumentKind::SpecImpl,
+                    media_type: DocumentMediaType::Markdown,
+                    body: updated_plan,
+                    meta: plan_doc.meta,
+                    expected: ExpectedRevision::Exact(plan_doc.revision),
+                });
+            }
+        }
+
+        let outcomes = store
+            .batch(ops, actor)
+            .await
+            .map_err(|e| SyncError::Stale(e.to_string()))?;
+
+        if let Some(mut record) = self.repo.get::<TaskRecord>(&id).await? {
+            if let Some(status) = change.status {
+                record.status = status;
+            }
+            let (done, total) = checklist_counts(
+                scan(&text)
+                    .iter()
+                    .filter(|l| l.section.starts_with("objectives")),
+            );
+            record.content_hash = Some(sha256_hex(text.as_bytes()));
+            record.objectives_done = done;
+            record.objectives_total = total;
+            record.progress_pct = percent(done, total);
+            self.repo.put(record).await?;
+        }
+
+        Ok(outcomes[0].record.revision)
+    }
 }

@@ -15,7 +15,7 @@ use crate::foundry::store::repo::Repo;
 use crate::knowledge::notes::{add_note, append_note, normalize_kb_id};
 use crate::knowledge::search::{index_document, search_kb};
 use crate::planning::specs::{
-    lint_phase, list_phases, new_phase, new_task, parse_phase, resolve_phase_dir, set_task_status,
+    lint_phase, list_phases, new_phase, new_task, resolve_phase_dir, set_task_status,
 };
 use crate::planning::sprints::{
     add_phase, create_sprint, list_sprints, resolve_sprint, sprint_status,

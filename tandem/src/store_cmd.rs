@@ -59,6 +59,15 @@ pub enum StoreAction {
     },
     #[command(about = "rebuild search passages and link graph from stored documents")]
     Reindex,
+    #[command(
+        about = "check specs/, sprints/, and knowledgebase/ across branches without changing git state"
+    )]
+    Check {
+        #[arg(long, help = "scan all local and remote-tracking branches")]
+        all_branches: bool,
+        #[arg(long, help = "print JSON output")]
+        json: bool,
+    },
 }
 
 pub fn resolve_root(explicit: Option<&Path>) -> Result<std::path::PathBuf, FoundryDbError> {
@@ -274,6 +283,31 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
                 "{}",
                 serde_json::json!({ "documents": docs, "chunks": chunks })
             );
+        }
+        StoreAction::Check {
+            all_branches: _,
+            json: _,
+        } => {
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use crate::planning::branches::check_all_branches;
+            use std::sync::Arc;
+
+            let report = runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                check_all_branches(&workspace, &repo).await
+            })?;
+            println!("{}", serde_json::to_string(&report)?);
+            if !report.is_clean() {
+                std::process::exit(1);
+            }
         }
     }
     Ok(())
