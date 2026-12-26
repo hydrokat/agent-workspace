@@ -54,6 +54,12 @@ def speed_up(events: list[list], waits: list[tuple[float, float]], longest: floa
     return [[moved(at), kind, data] for at, kind, data in events]
 
 
+def without_shutdown(events: list[list]) -> list[list]:
+    """Drops the burst in which tmux clears the screen and hands the terminal back."""
+    left = [at for at, kind, data in events if kind == "o" and "\x1b[?1049l" in data]
+    return [event for event in events if event[0] < left[-1] - 0.1] if left else events
+
+
 def refusal(env: dict[str, str], origin: str, expected: str) -> str | None:
     marked = [name for name in AGENT_MARKERS if env.get(name, "").strip()]
     if marked:
@@ -193,7 +199,7 @@ def render(cast: Path, gif: Path, longest: float) -> None:
     header.pop("env", None)
     header.pop("command", None)
     final = gif.with_suffix(".cast")
-    lines = [header, *speed_up(events, waits, longest)]
+    lines = [header, *speed_up(without_shutdown(events), waits, longest)]
     final.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines))
     subprocess.run(["agg", "--theme", "github-dark", "--font-size", "12", "--fps-cap", "10", "--idle-time-limit", "4",
                     str(final), str(gif)], check=True)

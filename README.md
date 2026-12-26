@@ -358,6 +358,13 @@ permission, then checks staging and cleans up. It replaces Factory Mode. It is
 experimental until its live canary has passed, so try it on a repository you can
 afford to break first.
 
+![The Foundry dashboard: an idea is typed, its feasibility card and plan are approved, an agent codes it, another reviews it, and the pull request is ready to merge](docs/images/foundry-idea-to-pr.gif)
+
+*One real run, from an idea to a pull request that is ready to merge, with every agent on
+Gemini. The keys are typed by [a script](docs/recordings/record_foundry.py) at a person's
+speed, and the waits are shortened: the run took 15 minutes. For a smaller, sharper copy, run
+`asciinema play docs/images/foundry-idea-to-pr.cast`.*
+
 This tutorial takes one idea to a merged pull request, then lists every command and
 setting. [docs/foundry.md](docs/foundry.md) is the detailed reference.
 

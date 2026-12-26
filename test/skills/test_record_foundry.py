@@ -56,3 +56,19 @@ def test_private_text_is_found_through_colour_codes(text, kind):
 
 def test_ordinary_text_is_not_private():
     assert rec.private_text("\x1b[1m@P1\x1b[0m assessing I#1, 1 to merge") == []
+
+
+def test_a_recording_ends_on_the_dashboard_not_on_the_closed_terminal():
+    events = [[1.0, "o", "dashboard"], [5.0, "o", "last look"], [9.0, "o", "\x1b[H\x1b[2J"],
+              [9.00002, "o", "\x1b[?1049l\x1b[?2031l"], [9.0003, "o", "[terminated]\r\n"], [9.002, "x", "1"]]
+    assert rec.without_shutdown(events) == events[:2]
+    assert rec.without_shutdown(events[:2]) == events[:2]
+
+
+def test_the_recording_in_the_readme_shows_nothing_private():
+    cast = SCRIPT.parents[1] / "images/foundry-idea-to-pr.cast"
+    header, events = rec.read_cast(cast)
+    assert "env" not in header and "command" not in header
+    shown = "".join(data for _, kind, data in events if kind == "o")
+    assert "Ready to merge" in shown
+    assert rec.private_text(shown) == []
