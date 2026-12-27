@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::links::{extract_links, find_broken_links, rewrite_links_on_move};
-use super::search::{index_document, search_kb};
+use super::search::{index_document, remove_document_chunks, search_kb};
+use crate::planning::markdown::heading_lines;
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::documents::{
     DocWriteOp, DocumentError, DocumentStore, ExpectedRevision, validate_doc_id,
@@ -150,6 +151,106 @@ pub async fn append_note<D: FoundryDb>(
     };
     index_document(repo, &id, kind_str, &body).await?;
     Ok(outcome.record)
+}
+
+pub fn remove_section(body: &str, heading: &str) -> Option<String> {
+    let target = heading.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = body.split('\n').collect();
+    let headings = heading_lines(&lines);
+    let pos = headings
+        .iter()
+        .position(|(_, name)| *name == target || name.starts_with(&target))?;
+    let start = headings[pos].0;
+    let end = headings.get(pos + 1).map_or(lines.len(), |(next, _)| *next);
+    let mut out = Vec::with_capacity(lines.len());
+    out.extend_from_slice(&lines[..start]);
+    while out.last().is_some_and(|l| l.trim().is_empty()) && end < lines.len() {
+        out.pop();
+    }
+    if !out.is_empty() && end < lines.len() {
+        out.push("");
+    }
+    out.extend_from_slice(&lines[end..]);
+    let mut result = out.join("\n");
+    if body.ends_with('\n') && !result.ends_with('\n') && !result.is_empty() {
+        result.push('\n');
+    }
+    Some(result)
+}
+
+pub async fn delete_note<D: FoundryDb>(
+    store: &DocumentStore<D>,
+    repo: &Repo<D>,
+    raw_id: &str,
+    expected: ExpectedRevision,
+    reason: Option<&str>,
+    actor: Actor,
+) -> Result<DocumentRecord, DocumentError> {
+    let id = normalize_kb_id(raw_id)?;
+    let tomb = store.delete(&id, expected, actor.clone()).await?;
+    remove_document_chunks(repo, &id).await?;
+    repo.audit(
+        actor,
+        "kb.delete",
+        &id,
+        json!({ "reason": reason, "revision": tomb.revision }),
+    )
+    .await?;
+    Ok(tomb)
+}
+
+pub async fn forget_section<D: FoundryDb>(
+    store: &DocumentStore<D>,
+    repo: &Repo<D>,
+    raw_id: &str,
+    heading: &str,
+    expected: ExpectedRevision,
+    reason: Option<&str>,
+    actor: Actor,
+) -> Result<(DocumentRecord, bool), DocumentError> {
+    let id = normalize_kb_id(raw_id)?;
+    let existing = store
+        .get(&id)
+        .await?
+        .ok_or_else(|| DocumentError::NotFound(id.clone()))?;
+    if let ExpectedRevision::Exact(rev) = expected
+        && existing.revision != rev
+    {
+        return Err(DocumentError::Conflict {
+            id,
+            expected: ExpectedRevision::Exact(rev),
+            current: Some(existing.revision),
+        });
+    }
+    let Some(next_body) = remove_section(&existing.body, heading) else {
+        return Ok((existing, false));
+    };
+    let outcome = store
+        .put(
+            DocWriteOp {
+                id: id.clone(),
+                kind: existing.kind,
+                media_type: existing.media_type,
+                body: next_body.clone(),
+                meta: existing.meta,
+                expected: ExpectedRevision::Exact(existing.revision),
+            },
+            actor.clone(),
+        )
+        .await?;
+    let kind_str = super::search::kind_name(&outcome.record);
+    index_document(repo, &id, &kind_str, &next_body).await?;
+    repo.audit(
+        actor,
+        "kb.forget_section",
+        &id,
+        json!({ "section": heading, "reason": reason, "revision": outcome.record.revision }),
+    )
+    .await?;
+    Ok((outcome.record, true))
 }
 
 pub async fn move_note<D: FoundryDb>(

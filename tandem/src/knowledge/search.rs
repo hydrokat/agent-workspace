@@ -18,11 +18,9 @@ pub fn kind_name(doc: &DocumentRecord) -> String {
         .unwrap_or_else(|| "other".to_string())
 }
 
-pub async fn build_index_writes<D: FoundryDb>(
+async fn collect_doc_index_deletes<D: FoundryDb>(
     repo: &Repo<D>,
     doc_id: &str,
-    kind: &str,
-    body: &str,
 ) -> Result<Vec<Write>, FoundryDbError> {
     let mut writes = Vec::new();
     for (id, row) in repo.db().list(Table::KbChunk).await? {
@@ -41,6 +39,27 @@ pub async fn build_index_writes<D: FoundryDb>(
             });
         }
     }
+    Ok(writes)
+}
+
+pub async fn remove_document_chunks<D: FoundryDb>(
+    repo: &Repo<D>,
+    doc_id: &str,
+) -> Result<(), FoundryDbError> {
+    let writes = collect_doc_index_deletes(repo, doc_id).await?;
+    if !writes.is_empty() {
+        repo.db().apply(writes).await?;
+    }
+    Ok(())
+}
+
+pub async fn build_index_writes<D: FoundryDb>(
+    repo: &Repo<D>,
+    doc_id: &str,
+    kind: &str,
+    body: &str,
+) -> Result<Vec<Write>, FoundryDbError> {
+    let mut writes = collect_doc_index_deletes(repo, doc_id).await?;
 
     for chunk in split_chunks(doc_id, body, DEFAULT_MAX_CHUNK_CHARS) {
         writes.push(Write::Upsert {

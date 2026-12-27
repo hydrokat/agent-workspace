@@ -198,6 +198,31 @@ pub enum Command {
 
     #[command(about = "run the stdio MCP server for specs, sprints, and knowledge")]
     Mcp(crate::mcp::McpArgs),
+
+    #[command(about = "switch the workspace TUI between tandem and foundry modes")]
+    Mode(ModeArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct ModeArgs {
+    #[arg(value_enum, help = "target workspace TUI mode")]
+    pub mode: TargetMode,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[value(rename_all = "lowercase")]
+pub enum TargetMode {
+    Tandem,
+    Foundry,
+}
+
+impl From<TargetMode> for LaunchMode {
+    fn from(value: TargetMode) -> Self {
+        match value {
+            TargetMode::Tandem => LaunchMode::Tandem,
+            TargetMode::Foundry => LaunchMode::Foundry,
+        }
+    }
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -560,6 +585,11 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Some(Command::Mcp(args)) => {
             crate::mcp::run_mcp_cmd(args)?;
+        }
+        Some(Command::Mode(args)) => {
+            let target: LaunchMode = args.mode.into();
+            let result = crate::commands::switch_mode(&workspace, &config, target)?;
+            println!("{}", serde_json::to_string(&result).map_err(anyhow::Error::from)?);
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;

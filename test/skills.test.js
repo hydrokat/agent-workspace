@@ -35,11 +35,21 @@ describe('script-first skills ship their scripts and templates', () => {
     assert.ok(!skill('pull-request').includes('## Thinking Process'));
   });
 
-  it('knowledge ships entry templates and points at them', () => {
+  it('kb-add, kb-ask, kb-forget, and tandem-mode replace knowledge with templates and strict rules', () => {
+    assert.ok(!fileExists(dir, '.agents/skills/knowledge/SKILL.md'), 'knowledge retired');
     for (const name of ['decision', 'context-note', 'best-practice', 'business-flow']) {
-      has(`knowledge/assets/${name}.md`);
-      assert.ok(skill('knowledge').includes(`assets/${name}.md`), name);
+      has(`kb-add/assets/${name}.md`);
+      assert.ok(skill('kb-add').includes(`assets/${name}.md`), name);
     }
+    for (const name of ['kb-add', 'kb-ask', 'kb-forget', 'tandem-mode']) {
+      has(`${name}/SKILL.md`);
+      has(`${name}/agents/openai.yaml`);
+      assert.ok(skill(name).includes('## Store Access'), `${name} has Store Access`);
+      assert.ok(readFile(dir, `.agents/skills/${name}/agents/openai.yaml`).includes(`default_prompt: "/${name}"`), name);
+    }
+    assert.match(skill('kb-ask'), /knowledgebase does not have this information/i);
+    assert.match(skill('kb-forget'), /kb_delete/);
+    assert.match(skill('tandem-mode'), /tandem_mode_switch/);
   });
 
   it('cleanup is wired into spec-implement and the delivery task', () => {

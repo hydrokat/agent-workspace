@@ -1,0 +1,4 @@
+interface:
+  display_name: "KB Add"
+  short_description: "Add or update knowledgebase notes in the workspace store."
+  default_prompt: "/kb-add"

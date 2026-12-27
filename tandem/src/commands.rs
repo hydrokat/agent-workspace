@@ -183,6 +183,58 @@ pub fn is_foundry_session(workspace: &Path) -> bool {
     session_mode(&crate::registry::resolve_state_dir(), workspace) == LaunchMode::Foundry
 }
 
+pub fn parse_target_mode(raw: &str) -> Result<LaunchMode, anyhow::Error> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "tandem" => Ok(LaunchMode::Tandem),
+        "foundry" => Ok(LaunchMode::Foundry),
+        other => Err(anyhow::anyhow!(
+            "invalid mode {other:?}: choose 'tandem' or 'foundry'"
+        )),
+    }
+}
+
+pub fn switch_mode(
+    workspace: &Path,
+    config: &Config,
+    target: LaunchMode,
+) -> Result<serde_json::Value, anyhow::Error> {
+    if !matches!(target, LaunchMode::Tandem | LaunchMode::Foundry) {
+        return Err(anyhow::anyhow!(
+            "mode switch only supports 'tandem' or 'foundry'"
+        ));
+    }
+    let inspect = inspect_layout(workspace, config);
+    if inspect.exists() {
+        let running = crate::registry::launch_mode(&config.state_dir, workspace);
+        if running == target {
+            return Ok(serde_json::json!({
+                "switched": false,
+                "mode": if target == LaunchMode::Foundry { "foundry" } else { "tandem" },
+                "previous_mode": if running == LaunchMode::Foundry { "foundry" } else { "tandem" },
+                "saved_agents": 0,
+                "already_active": true
+            }));
+        }
+        let saved_agents = terminate_for_mode_switch(&inspect, workspace, &config.state_dir, running)?;
+        return Ok(serde_json::json!({
+            "switched": true,
+            "mode": if target == LaunchMode::Foundry { "foundry" } else { "tandem" },
+            "previous_mode": if running == LaunchMode::Foundry { "foundry" } else { "tandem" },
+            "saved_agents": saved_agents,
+            "already_active": false,
+            "next_command": if target == LaunchMode::Foundry { "./run.sh --foundry" } else { "./run.sh --tandem" }
+        }));
+    }
+    Ok(serde_json::json!({
+        "switched": true,
+        "mode": if target == LaunchMode::Foundry { "foundry" } else { "tandem" },
+        "previous_mode": null,
+        "saved_agents": 0,
+        "already_active": false,
+        "next_command": if target == LaunchMode::Foundry { "./run.sh --foundry" } else { "./run.sh --tandem" }
+    }))
+}
+
 pub fn terminate_for_mode_switch(
     layout: &Layout,
     workspace: &Path,

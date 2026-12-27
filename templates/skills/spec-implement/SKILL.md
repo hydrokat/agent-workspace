@@ -181,7 +181,7 @@ Do not batch multiple task completions without updating progress between them.
 
 Every task must either update the knowledgebase or explicitly document why no knowledgebase update was needed.
 
-Use the `knowledge` skill workflow when making substantive updates:
+Use the `kb-add` skill workflow (or `kb-forget` for obsolete entries) when making substantive updates:
 - `knowledgebase/guidelines/` for operating rules or standards.
 - `knowledgebase/best-practices/` for reusable implementation patterns.
 - `knowledgebase/business-flows/` for product or user workflow changes.

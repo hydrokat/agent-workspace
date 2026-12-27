@@ -1,0 +1,4 @@
+interface:
+  display_name: "KB Ask"
+  short_description: "Query the knowledgebase with strict grounding and no hallucination."
+  default_prompt: "/kb-ask"

@@ -462,8 +462,26 @@ pub async fn create_sprint<D: Documents>(
     end_date: &str,
     capacity_days: f64,
 ) -> Result<SprintModel, PlanningError> {
+    create_sprint_with_status(docs, slug, title, start_date, end_date, capacity_days, "open").await
+}
+
+pub async fn create_sprint_with_status<D: Documents>(
+    docs: &D,
+    slug: &str,
+    title: &str,
+    start_date: &str,
+    end_date: &str,
+    capacity_days: f64,
+    status: &str,
+) -> Result<SprintModel, PlanningError> {
     check_slug(slug)?;
     let title = clean_line(title, "title", 120)?;
+    if !VALID_STATUSES.contains(&status) {
+        return Err(PlanningError::Invalid(format!(
+            "invalid status {status:?}: choose one of {}",
+            VALID_STATUSES.join(", ")
+        )));
+    }
     if !capacity_days.is_finite() || capacity_days <= 0.0 {
         return Err(PlanningError::Invalid(
             "capacity must be positive".to_string(),
@@ -476,14 +494,14 @@ pub async fn create_sprint<D: Documents>(
         number: format!("{num:03}"),
         slug: slug.to_string(),
         title,
-        status: "open".to_string(),
+        status: status.to_string(),
         start_date: start_date.to_string(),
         end_date: end_date.to_string(),
         capacity_days,
         committed_effort: 0.0,
         phases: Vec::new(),
         deliverables: Vec::new(),
-        audit_log: vec![format!("{}: Sprint created with status open", now_stamp())],
+        audit_log: vec![format!("{}: Sprint created with status {status}", now_stamp())],
         custom_sections: BTreeMap::new(),
     };
     docs.apply(vec![DocOp::Put {
@@ -757,6 +775,130 @@ pub async fn backlog<D: Documents>(docs: &D) -> Result<Value, PlanningError> {
         .filter(|p| !p.archived && is_phase_dir(&p.dir) && !assigned.contains(&p.dir))
         .collect();
     Ok(json!({ "unassigned_phases": unassigned }))
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct SprintUpdate {
+    pub title: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub capacity_days: Option<f64>,
+    pub status: Option<String>,
+    pub remove_phase: Option<String>,
+    pub reason: Option<String>,
+}
+
+pub async fn update_sprint<D: Documents>(
+    docs: &D,
+    sprint_arg: Option<&str>,
+    update: SprintUpdate,
+) -> Result<SprintModel, PlanningError> {
+    let mut model = resolve_sprint(docs, sprint_arg).await?;
+    let mut changes = Vec::new();
+    if let Some(title) = update.title {
+        let cleaned = clean_line(&title, "title", 120)?;
+        if model.title != cleaned {
+            model.title = cleaned;
+            changes.push("title".to_string());
+        }
+    }
+    if let Some(start) = update.start_date {
+        model.start_date = clean_line(&start, "start_date", 32)?;
+        changes.push("start_date".to_string());
+    }
+    if let Some(end) = update.end_date {
+        model.end_date = clean_line(&end, "end_date", 32)?;
+        changes.push("end_date".to_string());
+    }
+    if let Some(cap) = update.capacity_days {
+        if !cap.is_finite() || cap <= 0.0 {
+            return Err(PlanningError::Invalid(
+                "capacity must be positive".to_string(),
+            ));
+        }
+        model.capacity_days = cap;
+        changes.push(format!("capacity={cap:.1}"));
+    }
+    if let Some(status) = update.status {
+        if !VALID_STATUSES.contains(&status.as_str()) {
+            return Err(PlanningError::Invalid(format!(
+                "invalid status {status:?}: choose one of {}",
+                VALID_STATUSES.join(", ")
+            )));
+        }
+        model.status = status.clone();
+        changes.push(format!("status={status}"));
+    }
+    if let Some(phase_arg) = update.remove_phase {
+        let phase_dir = resolve_phase_dir(docs, &phase_arg)
+            .await
+            .unwrap_or(phase_arg);
+        let before = model.phases.len();
+        model.phases.retain(|p| p.phase != phase_dir);
+        if model.phases.len() == before {
+            return Err(PlanningError::NotFound(format!(
+                "phase {phase_dir} is not in sprint {}",
+                model.sprint
+            )));
+        }
+        model.committed_effort = model
+            .phases
+            .iter()
+            .filter(|p| p.moscow != "Won't Have")
+            .map(|p| p.effort)
+            .sum();
+        changes.push(format!("removed_phase={phase_dir}"));
+    }
+    if changes.is_empty() {
+        return Ok(model);
+    }
+    let note = update
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    model.audit_log.push(format!(
+        "{}: Updated sprint [{}]{note}",
+        now_stamp(),
+        changes.join(", ")
+    ));
+    docs.apply(vec![DocOp::Put {
+        id: format!("sprints/{}/sprint.md", model.sprint),
+        kind: DocumentKind::Sprint,
+        media_type: DocumentMediaType::Markdown,
+        body: render_sprint_markdown(&model),
+    }])
+    .await?;
+    Ok(model)
+}
+
+pub async fn delete_sprint<D: Documents>(
+    docs: &D,
+    sprint_arg: &str,
+) -> Result<(String, Vec<String>), PlanningError> {
+    let model = resolve_sprint(docs, Some(sprint_arg)).await?;
+    if model.status == "locked" {
+        return Err(PlanningError::Refused(format!(
+            "cannot delete locked sprint {}; unlock it first",
+            model.sprint
+        )));
+    }
+    let entries = docs.list_prefix(&format!("sprints/{}/", model.sprint)).await?;
+    if entries.is_empty() {
+        return Err(PlanningError::NotFound(format!(
+            "sprint not found: {}",
+            model.sprint
+        )));
+    }
+    let deleted: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+    let ops = deleted
+        .iter()
+        .map(|id| DocOp::Delete { id: id.clone() })
+        .collect();
+    docs.apply(ops).await?;
+    Ok((model.sprint, deleted))
 }
 
 pub async fn lint_sprint<D: Documents>(
