@@ -47,6 +47,7 @@ class Repo:
         self.script = skills / "spec-planner/scripts/fresh_start.py"
         self.script.parent.mkdir(parents=True)
         shutil.copy(SCRIPT, self.script)
+        shutil.copy(SCRIPT.with_name("specs.py"), self.script.with_name("specs.py"))
         self.coord = skills / "agent-coordination/scripts/coord.py"
         self.coord.parent.mkdir(parents=True)
         self.sessions([])
@@ -403,6 +404,60 @@ def test_run_stops_before_building_when_the_clean_is_incomplete(repo: Repo) -> N
     (repo.root / "node_modules").symlink_to(repo.tmp)
     assert repo.bad("run")["result"] == "Failed"
     assert repo.commands() == []
+
+
+STORE_TANDEM = """#!{python}
+import json, sys
+db, args = {db!r}, sys.argv[1:]
+root = args[args.index("--root") + 1]
+docs = json.load(open(db))
+def option(name):
+    return args[args.index(name) + 1]
+action, key = args[1], args[2]
+assert args[0] == "spec" and root.endswith("ws"), args
+if key not in docs:
+    sys.exit("document not found: " + key)
+if action == "write":
+    if int(option("--base-revision")) != docs[key]["revision"]:
+        sys.exit("revision conflict")
+    docs[key] = {{"body": open(option("--file")).read(), "revision": docs[key]["revision"] + 1}}
+    json.dump(docs, open(db, "w"))
+print(json.dumps(docs[key]))
+"""
+
+
+def migrated(repo: Repo) -> tuple[Path, str]:
+    """A workspace whose specs are in the database: no specs/ folder, and a tandem that holds the task."""
+    body = fresh_task(repo).read_text()
+    shutil.rmtree(repo.root / "specs")
+    repo.write(".factory/workspace.json", json.dumps({"authority": "store"}))
+    repo.write(".gitignore", IGNORE + ".factory/\n")
+    db = repo.tmp / "db.json"
+    db.write_text(json.dumps({"specs/p-001-demo/t-001.md": {"body": body, "revision": 3}}))
+    tandem = repo.tmp / "tandem"
+    tandem.write_text(STORE_TANDEM.format(python=sys.executable, db=str(db)))
+    tandem.chmod(0o755)
+    return db, str(tandem)
+
+
+def test_in_a_migrated_workspace_the_result_is_recorded_in_the_database(repo: Repo) -> None:
+    node(repo, "", {"test": "t"})
+    db, tandem = migrated(repo)
+    repo.commit()
+    data = repo.ok("run", "--record", "specs/p-001-demo/t-001.md", TANDEM_SELF=tandem)
+    stored = json.loads(db.read_text())["specs/p-001-demo/t-001.md"]
+    assert stored["revision"] == 4
+    assert data["result_text"] in stored["body"] and "Not run yet" not in stored["body"]
+    assert not (repo.root / "specs").exists()
+
+
+def test_a_task_that_is_not_in_the_database_stops_it_before_anything_is_deleted(repo: Repo) -> None:
+    node(repo)
+    _, tandem = migrated(repo)
+    repo.commit()
+    repo.write("node_modules/a.js")
+    assert "p-002" in repo.bad("run", "--record", "specs/p-002-x/t-001.md", code=2, TANDEM_SELF=tandem)["error"]
+    assert repo.commands() == [] and (repo.root / "node_modules/a.js").exists()
 
 
 @pytest.mark.parametrize("target", ["AGENTS.md", "specs/p-001-demo/t-002.md", "../out.md"])
