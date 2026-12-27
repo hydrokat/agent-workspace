@@ -515,6 +515,9 @@ pub fn run_spec_cmd(args: &SpecArgs) -> Result<(), anyhow::Error> {
     use crate::foundry::store::client::RemoteDb;
     use crate::foundry::store::service::ensure_service_running_with;
 
+    if matches!(args.action, SpecAction::Edit { .. }) {
+        require_human_caller("spec edit")?;
+    }
     let workspace = crate::store_cmd::resolve_root(args.root.as_deref())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
