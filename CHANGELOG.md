@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.1.0] — 2026-12-27
+
+Adds `./run.sh --tandem` and a Foundry tutorial with a recording, and fixes what the first live Foundry runs showed. The full `MarkdownSync` removal and automatic folder deletion that the 2.0.0 notes announced for `2.1.0` are **not** in this release; they move to a later one. **Version impact: Minor.**
+
 ### Added
 
 - **`./run.sh --tandem` (Version impact: Minor)**: starts tandem mode, the default, by name. It overrides a mode set in the environment, and is refused together with `--foundry` or `--factory`.
