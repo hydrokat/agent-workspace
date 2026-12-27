@@ -27,9 +27,10 @@ Specs, sprints, and knowledgebase notes live in tandem's embedded SurrealDB stor
 
 ## MCP Server (`tandem mcp`)
 
-`./run.sh mcp` starts a silent stdio JSON-RPC 2.0 MCP server (no stdout banners). It exposes 12 tools (`workspace_status`, `spec_list`, `spec_read`, `spec_write`, `spec_new`, `spec_set_status`, `spec_lint`, `sprint_status`, `sprint_plan`, `kb_search`, `kb_read`, `kb_write`) and read-only `tandem:///<id>` resources.
+`./run.sh mcp` starts a silent stdio JSON-RPC 2.0 MCP server (no stdout banners). It exposes 13 tools (`workspace_status`, `spec_list`, `spec_read`, `spec_write`, `spec_new`, `spec_set_status`, `spec_lint`, `sprint_status`, `sprint_plan`, `kb_search`, `kb_read`, `kb_write`, `kb_sync`) and read-only `tandem:///<id>` resources.
 
 - Every write requires `base_revision`; a stale revision returns the current revision.
+- `kb_sync` moves waiting knowledgebase updates into the database (see below). Foundry workers cannot use it.
 - User-only actions (approve, merge, unlock, cleanup, restore, purge, delete) are not offered.
 - Project-level configs registered on `init`/`update` (never touching home configs or overwriting user edits):
   - Claude Code: `.mcp.json`
@@ -37,6 +38,27 @@ Specs, sprints, and knowledgebase notes live in tandem's embedded SurrealDB stor
   - Antigravity: `.agents/mcp_config.json`
   - opencode: `opencode.json`
 - **Sandbox note**: Agents running inside strict sandboxes must allow Unix domain socket access to `.factory/foundry.sock` (or the fallback `tandem-foundry-<hash>/foundry.sock` directory under the OS temp dir when the workspace path exceeds 100 bytes).
+
+## Knowledgebase updates from the package
+
+A package update can bring new or changed notes. They stay files until you decide to sync them:
+
+1. `agent-workspace update` writes only the notes that are new or changed since your last sync into `knowledgebase/`, and ends with "3 knowledgebase updates are waiting. Type `/workspace-sync` in an agent." `./run.sh` and `doctor` remind you too. Nothing syncs by itself.
+2. Type `/workspace-sync` in Claude, Codex, Antigravity or opencode. The agent uses the MCP tool `kb_sync`, which reads the files itself.
+3. New notes, and changed ones you never edited, go in without a question. For a note you edited or deleted, the agent asks: the package's text, yours, or both merged. The old text stays in the note's history (`tandem kb history <id>`).
+4. Each note is read back and compared before its file is deleted. The folder is deleted when it is empty.
+
+Good to know:
+- The package keeps only `guidelines/` up to date (not its README). Its other notes are starters: you get one if it is missing, and it never replaces yours.
+- Your own `.md`, `.html`, `.json` and `.txt` files in `knowledgebase/` are stored too. What cannot be stored (links, `.bak` files, other types) stays, and the agent names it.
+- If a sync stops halfway, type `/workspace-sync` again. If you delete the folder before syncing, the next `update` writes the waiting notes again.
+- `.factory/knowledge-sync.json` records which package notes were dealt with. Without it, the next `update` delivers every note again and the sync asks where it cannot tell; nothing is lost.
+- The first `update` of a workspace that was migrated with 2.0.0 or 2.1.0 has no such record, so it delivers every package note once.
+- `update` no longer creates `specs/` and `sprints/` in a workspace that uses the database.
+
+## Status pane and tandem-web
+
+Specs, sprints, tasks and active work come from the database, and a change shows within about 2 seconds. If the database stops answering, both keep the last data and say from when it is. Specs that exist only as files in `specs/` (Factory Mode and the Foundry can still write some) are shown with "only a file, not in the database yet".
 
 ## Recovery & Edge Cases
 
