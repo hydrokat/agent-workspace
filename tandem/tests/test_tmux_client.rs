@@ -635,3 +635,56 @@ fn test_capture_worker_passes_lines_and_validates_pane_id_and_run_id() {
         Err(TmuxError::ToS(ToSViolation::RunMismatch))
     ));
 }
+
+struct FailsOnCall {
+    calls: Mutex<Vec<Vec<String>>>,
+    fail_at: usize,
+}
+
+impl TmuxRunner for FailsOnCall {
+    fn run(&self, argv: &[String]) -> Result {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(argv.to_vec());
+        let failed = calls.len() == self.fail_at;
+        Result {
+            code: i32::from(failed),
+            out: format!("{}\n", calls.len()),
+            err: String::new(),
+        }
+    }
+}
+
+#[test]
+fn a_batch_too_long_for_one_tmux_message_is_split_in_order() {
+    let path = "/very/long/path".repeat(60);
+    let commands: Vec<Vec<String>> = (0..40)
+        .map(|i| vec!["bind-key".to_string(), format!("k{i}"), path.clone()])
+        .collect();
+    let run = |fail_at: usize| {
+        let runner = std::sync::Arc::new(FailsOnCall {
+            calls: Mutex::new(Vec::new()),
+            fail_at,
+        });
+        let client = TmuxClient::with_runner("tandem-test", None, runner.clone());
+        let res = client.run_batch(&commands).unwrap();
+        let calls = runner.calls.lock().unwrap().clone();
+        (res, calls)
+    };
+
+    let (res, calls) = run(0);
+    assert!(calls.len() > 1);
+    for call in &calls {
+        let bytes: usize = call.iter().map(|arg| arg.len() + 1).sum();
+        assert!(bytes < 16_000, "{bytes} bytes in one message");
+        assert_ne!(call.last().unwrap(), ";");
+    }
+    assert_eq!((res.code, res.out.lines().count()), (0, calls.len()));
+    let keys: Vec<String> = calls
+        .into_iter()
+        .flatten()
+        .filter(|arg| arg.starts_with('k'))
+        .collect();
+    assert_eq!(keys, (0..40).map(|i| format!("k{i}")).collect::<Vec<_>>());
+    let (res, calls) = run(1);
+    assert_eq!((res.code, calls.len()), (1, 1), "it stops at a failure");
+}
