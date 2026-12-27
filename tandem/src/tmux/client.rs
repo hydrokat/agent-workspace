@@ -45,8 +45,8 @@ pub const ALLOWED: &[&str] = &[
     "show-environment",
 ];
 
-/// tmux refuses a command line of more than 16 KB with "command too long".
-const MAX_BATCH_BYTES: usize = 12_000;
+/// tmux refuses a command line that does not fit in one 16 KB message.
+const MAX_BATCH_BYTES: usize = 16_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Result {

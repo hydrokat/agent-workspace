@@ -675,7 +675,7 @@ fn a_batch_too_long_for_one_tmux_message_is_split_in_order() {
     assert!(calls.len() > 1);
     for call in &calls {
         let bytes: usize = call.iter().map(|arg| arg.len() + 1).sum();
-        assert!(bytes < 16_000, "{bytes} bytes in one message");
+        assert!(bytes <= 16_364, "{bytes} bytes in one message");
         assert_ne!(call.last().unwrap(), ";");
     }
     assert_eq!((res.code, res.out.lines().count()), (0, calls.len()));
