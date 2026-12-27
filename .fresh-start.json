@@ -1,0 +1,5 @@
+{
+  "projects": {
+    ".": { "install": [], "build": [], "test": [["npm", "test"]] }
+  }
+}

@@ -44,6 +44,7 @@ async fn locked_sprint_refuses_new_phase_without_hotfix_and_unlock_requires_conf
         "trunk",
         None,
         None,
+        Some("not under test"),
     )
     .await
     .unwrap();
@@ -56,6 +57,7 @@ async fn locked_sprint_refuses_new_phase_without_hotfix_and_unlock_requires_conf
         "trunk",
         None,
         None,
+        Some("not under test"),
     )
     .await
     .unwrap();

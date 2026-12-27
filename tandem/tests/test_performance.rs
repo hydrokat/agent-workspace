@@ -91,6 +91,7 @@ fn test_measure_baseline_spawn_counts() {
     );
     let mut layout = Layout::new(&client);
     layout.workspace = Some("/mock/workspace".to_string());
+    layout.self_cmd = Some(vec!["/mock/tandem".to_string()]);
 
     let mut sidebar = Launch::new(
         vec!["tandem".to_string(), "sidebar".to_string()],

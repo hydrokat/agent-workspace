@@ -37,6 +37,10 @@ python3 .agents/skills/agent-coordination/scripts/coord.py overview
 1. If `coord.py` is unavailable or fails, say so explicitly and fall back to tracking via `tandem spec in-progress` (or `specs/in-progress.md` in folder mode).
 2. Inspect `coord.py overview`: note all active sessions, existing claims, and current worktrees. Identify whether other implementers are actively working in the workspace.
 
+## Step 1b: Fresh Start Of Each Phase
+
+The first task of a phase cleans, rebuilds and tests its repositories. Before the first other task of each phase, run it as described in Step 1b of `/spec-implement`. It never runs beside another task: finish the running tasks in that checkout first. If it fails, set it `Blocked`, report it, and go on only with phases that use other repositories.
+
 ## Step 2: Choose Execution Mode
 
 Render `assets/execution-plan.md` to communicate active scope and select the appropriate execution mode:

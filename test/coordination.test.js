@@ -50,12 +50,25 @@ describe('coordination skills', () => {
   });
 
   it('spec-planner ships its templates and script and the skill calls them', () => {
-    for (const rel of ['scripts/specs.py', 'assets/impl.md', 'assets/task.md', 'assets/delivery-task.md']) {
+    for (const rel of ['scripts/specs.py', 'scripts/fresh_start.py', 'assets/impl.md', 'assets/task.md', 'assets/fresh-start-task.md', 'assets/delivery-task.md']) {
       assert.ok(fileExists(dir, `.agents/skills/spec-planner/${rel}`), rel);
     }
     const skill = readFile(dir, '.agents/skills/spec-planner/SKILL.md');
     for (const needle of ['specs.py new-phase', 'specs.py new-task', 'specs.py lint', 'assets/']) {
       assert.ok(skill.includes(needle), `mentions ${needle}`);
+    }
+  });
+
+  it('every phase begins with a fresh start, except in the Foundry and Factory', () => {
+    const skill = (name) => readFile(dir, `.agents/skills/${name}/SKILL.md`);
+    const implement = skill('spec-implement');
+    assert.ok(implement.indexOf('## Step 1b: Fresh Start') < implement.indexOf('## Step 2: Read Spec Context'));
+    assert.match(implement, /fresh_start\.py --root <checkout> run --session/);
+    assert.match(implement, /never add `--allow-shared` yourself/);
+    assert.match(skill('pm-sprint-implement'), /Step 1b of `\/spec-implement`/);
+    for (const name of ['foundry-planner', 'factory-planner']) assert.match(skill(name), /--no-fresh-start "/);
+    for (const text of [implement, skill('spec-planner'), readFile(dir, 'knowledgebase/guidelines/fresh-start.md')]) {
+      assert.match(text, /[Nn]ever (use|replace it with) `docker system prune`/);
     }
   });
 

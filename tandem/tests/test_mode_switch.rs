@@ -52,6 +52,7 @@ async fn tandem_foundry_and_factory_share_one_store_and_detect_conflicts() {
         "trunk",
         None,
         None,
+        Some("not under test"),
     )
     .await
     .unwrap();

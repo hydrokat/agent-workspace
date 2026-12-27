@@ -34,6 +34,7 @@ async fn spec_cli_end_to_end_over_fake_store() {
             target: "trunk".to_string(),
             pattern: None,
             pattern_source: None,
+            no_fresh_start: Some("not under test".to_string()),
         },
         &repo,
         user(),
@@ -94,12 +95,17 @@ async fn spec_cli_end_to_end_over_fake_store() {
 
 #[test]
 fn edit_command_refuses_agent_terminal_env() {
+    let workspace = std::env::temp_dir().join(format!("tandem-test-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&workspace).unwrap();
     let exe = env!("CARGO_BIN_EXE_tandem");
     let output = std::process::Command::new(exe)
         .args(["spec", "edit", "specs/p-001/t-001.md"])
         .env("TANDEM_ROLE", "coder")
-        .env("TANDEM_WORKSPACE", std::env::temp_dir())
+        .env("TANDEM_WORKSPACE", &workspace)
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let started: Vec<_> = std::fs::read_dir(&workspace).unwrap().collect();
+    std::fs::remove_dir_all(&workspace).unwrap();
+    assert!(started.is_empty(), "it refuses before it starts the store");
 }

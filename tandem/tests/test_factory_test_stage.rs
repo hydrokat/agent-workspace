@@ -174,6 +174,12 @@ impl Executor for ScriptedExecutor {
 
 #[test]
 fn run_checks_scrubs_env_and_writes_attempt_log() {
+    // A version manager's `python3` is a shell script that exports variables of its own.
+    let found = std::process::Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable, end='')"])
+        .output()
+        .unwrap();
+    let python = String::from_utf8(found.stdout).unwrap();
     let ws = temp_ws("scrub-env");
     let worktree = ws.join("wt");
     let artifact_dir = ws.join("artifacts");
@@ -183,15 +189,13 @@ fn run_checks_scrubs_env_and_writes_attempt_log() {
     let confirmed = confirmed_from(
         "workspace",
         vec![vec![
-            "python3".into(),
+            python,
             "-c".into(),
             "import os, json; print(json.dumps(dict(os.environ)))".into(),
         ]],
         vec![],
         30,
     );
-    // Note: ConfirmedChecks::from_config rejects `python3 -c`? Wait - `python3` is not in SHELL_BINARIES,
-    // so `python3 -c` is allowed!
     let outcomes: Vec<CheckOutcome> =
         run_checks(&confirmed, CheckKind::Test, &worktree, &artifact_dir, 1).unwrap();
     assert_eq!(outcomes.len(), 1);

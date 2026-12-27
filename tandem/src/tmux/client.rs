@@ -45,6 +45,9 @@ pub const ALLOWED: &[&str] = &[
     "show-environment",
 ];
 
+/// tmux refuses a command line that does not fit in one 16 KB message.
+const MAX_BATCH_BYTES: usize = 16_000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Result {
     pub code: i32,
@@ -284,18 +287,32 @@ impl TmuxClient {
                 return Err(ToSViolation::SubcommandNotAllowed(first.to_string()));
             }
         }
-        let mut argv = vec!["tmux".to_string(), "-L".to_string(), self.socket.clone()];
-        if let Some(ref c) = self.conf {
-            argv.push("-f".to_string());
-            argv.push(c.to_string_lossy().into_owned());
+        let mut done = Result {
+            code: 0,
+            out: String::new(),
+            err: String::new(),
+        };
+        let mut rest = commands;
+        while !rest.is_empty() && done.code == 0 {
+            let mut bytes = 0;
+            let fits = rest
+                .iter()
+                .take_while(|cmd| {
+                    bytes += cmd.iter().map(|arg| arg.len() + 1).sum::<usize>() + 2;
+                    bytes <= MAX_BATCH_BYTES
+                })
+                .count()
+                .max(1);
+            let (now, later) = rest.split_at(fits);
+            let joined = now.join(&";".to_string());
+            let args: Vec<&str> = joined.iter().map(String::as_str).collect();
+            let res = self.runner.run(&self.argv(&args));
+            done.code = res.code;
+            done.out.push_str(&res.out);
+            done.err.push_str(&res.err);
+            rest = later;
         }
-        for (i, cmd) in commands.iter().enumerate() {
-            if i > 0 {
-                argv.push(";".to_string());
-            }
-            argv.extend_from_slice(cmd);
-        }
-        Ok(self.runner.run(&argv))
+        Ok(done)
     }
 
     pub fn run_batch_checked(

@@ -38,6 +38,19 @@ Never implement directly on `main`, `master`, or `trunk`.
 3. If the current branch is already a non-protected feature branch, continue on it rather than creating another one.
 4. Name the branch `<type>/<short-description>`, where type is `feature`, `bugfix`, `hotfix`, `refactor`, `chore`, `docs`, or `test`, derived from the selected scope (e.g. `feature/p-002-agent-workspace-t-003`).
 
+## Step 1b: Fresh Start
+
+When the phase has a fresh start task that is not `Done`, run it before anything else, also when the user asked for a later task. It is for local development only, and it runs once per phase.
+
+1. Claim the task and set it `In Progress`. Use the checkout or worktree the phase will be developed in, on the working branch.
+2. List what will be deleted: `python3 .agents/skills/spec-planner/scripts/fresh_start.py --root <checkout> scan`. Show the user the folders, the Docker objects and the total size. Do not ask for confirmation.
+3. Run `python3 .agents/skills/spec-planner/scripts/fresh_start.py --root <checkout> run --session <your session id> --record specs/<phase>/<task>.md`. It can take a long time, so run it in the background when the CLI allows. In store mode leave out `--record`, and save the `result_text` it prints with `tandem spec write specs/<phase>/<task>.md --section "Fresh Start Result"`.
+4. Repeat for every other repository the phase changes.
+5. If it passes, tick the checklists and set the task `Done`. `set-status` refuses while a result is missing or failed.
+6. If it fails, set the task `Blocked`, report what failed and where the log is, and stop. Do not start another task on a broken build. When it reports another active session, ask the user; never add `--allow-shared` yourself.
+
+If the script is unavailable, say so and ask the user how to continue. Never use `docker system prune`, `git clean -X` or a hand-written `rm -rf` instead. See `knowledgebase/guidelines/fresh-start.md`.
+
 ## Step 2: Read Spec Context
 
 Before implementation:
@@ -193,6 +206,7 @@ Use these status terms consistently:
 
 - Never implement directly on `main`, `master`, or `trunk`; always create or switch to a feature branch first.
 - Always read the relevant spec and task files before implementation.
+- Never start another task of a phase before its fresh start is `Done`.
 - Always assign each task to an appropriate agent role and relevant skills.
 - Always use the `caveman` skill whenever possible, and document the reason when it is unavailable or inappropriate.
 - Always include knowledgebase references in each task.

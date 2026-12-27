@@ -117,6 +117,10 @@ pub fn tool_definitions() -> Value {
                     "multi": { "type": "boolean" },
                     "branch": { "type": "string" },
                     "target": { "type": "string" },
+                    "no_fresh_start": {
+                        "type": "string",
+                        "description": "Why this phase leaves out its first task, which cleans and rebuilds everything."
+                    },
                     "phase": { "type": "string" },
                     "task_type": { "type": "string" },
                     "depends": { "type": "array", "items": { "type": "string" } },
@@ -288,6 +292,8 @@ struct SpecNewArgs {
     target: Option<String>,
     #[serde(default)]
     phase: Option<String>,
+    #[serde(default)]
+    no_fresh_start: Option<String>,
     #[serde(default)]
     task_type: Option<String>,
     #[serde(default)]
@@ -597,6 +603,7 @@ pub async fn call_tool<D: FoundryDb>(
                         target,
                         None,
                         None,
+                        args.no_fresh_start.as_deref(),
                     )
                     .await
                     .map_err(|e| (ERR_INVALID_PARAMS, e.to_string()))?;
