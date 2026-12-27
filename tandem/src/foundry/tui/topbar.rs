@@ -109,12 +109,7 @@ pub struct TopbarState<'a> {
     pub focused: bool,
 }
 
-pub fn render_topbar(
-    area: Rect,
-    buf: &mut Buffer,
-    state: &TopbarState<'_>,
-    hits: &mut HitMap,
-) {
+pub fn render_topbar(area: Rect, buf: &mut Buffer, state: &TopbarState<'_>, hits: &mut HitMap) {
     if area.height == 0 || area.width == 0 {
         return;
     }

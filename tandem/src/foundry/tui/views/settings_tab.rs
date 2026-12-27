@@ -47,9 +47,17 @@ pub fn render_settings_tab(
         ("CANVAS", "Path Trails", on_off(state.show_trails)),
         ("CANVAS", "Corridor Packets", on_off(state.show_packets)),
         ("AUTOMATION", "Auto-Assign Tasks", on_off(state.auto_assign)),
-        ("AUTOMATION", "Auto-Merge (CONFIRM)", on_off(state.config.auto_merge)),
+        (
+            "AUTOMATION",
+            "Auto-Merge (CONFIRM)",
+            on_off(state.config.auto_merge),
+        ),
         ("CONSOLE", "Clear Logs", "[CLEAR LOGS]".to_string()),
-        ("CONSOLE", "Reset Factory (CONFIRM)", "[RESET FACTORY]".to_string()),
+        (
+            "CONSOLE",
+            "Reset Factory (CONFIRM)",
+            "[RESET FACTORY]".to_string(),
+        ),
         (
             "REPOS",
             "Add Repository",
@@ -67,7 +75,10 @@ pub fn render_settings_tab(
         y,
         "SETTINGS // Enter/Space toggle · ↑/↓ select · Esc back",
         usize::from(area.width.saturating_sub(2)),
-        Style::default().bg(p.bg_header).fg(p.amber).add_modifier(Modifier::BOLD),
+        Style::default()
+            .bg(p.bg_header)
+            .fg(p.amber)
+            .add_modifier(Modifier::BOLD),
     );
     y += 1;
 
@@ -86,7 +97,10 @@ pub fn render_settings_tab(
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(bg).fg(fg),
         );
-        hits.push(Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1), Hit::Row(HIT_VIEW_ROW_BASE + idx));
+        hits.push(
+            Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1),
+            Hit::Row(HIT_VIEW_ROW_BASE + idx),
+        );
         y += 1;
     }
 
@@ -94,7 +108,12 @@ pub fn render_settings_tab(
         let orch = format!(
             "ORCHESTRATOR: cli={} model={} | SIGN-IN: {:?} | MAX_WORKERS: {} | BUDGET: {}",
             state.config.orchestrator.cli.as_deref().unwrap_or("unset"),
-            state.config.orchestrator.model.as_deref().unwrap_or("default"),
+            state
+                .config
+                .orchestrator
+                .model
+                .as_deref()
+                .unwrap_or("default"),
             state.config.sign_in,
             state.config.max_workers,
             state.config.token_budget
@@ -118,13 +137,16 @@ pub fn render_settings_tab(
             area.bottom() - 1,
             &warn,
             usize::from(area.width.saturating_sub(2)),
-            Style::default().bg(p.bg_header).fg(p.crimson).add_modifier(Modifier::BOLD),
+            Style::default()
+                .bg(p.bg_header)
+                .fg(p.crimson)
+                .add_modifier(Modifier::BOLD),
         );
     } else if let Some(note) = state.notice {
         buf.set_stringn(
             area.x + 1,
             area.bottom() - 1,
-            &clean(note),
+            clean(note),
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_panel).fg(p.cyan),
         );

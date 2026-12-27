@@ -462,7 +462,16 @@ pub async fn create_sprint<D: Documents>(
     end_date: &str,
     capacity_days: f64,
 ) -> Result<SprintModel, PlanningError> {
-    create_sprint_with_status(docs, slug, title, start_date, end_date, capacity_days, "open").await
+    create_sprint_with_status(
+        docs,
+        slug,
+        title,
+        start_date,
+        end_date,
+        capacity_days,
+        "open",
+    )
+    .await
 }
 
 pub async fn create_sprint_with_status<D: Documents>(
@@ -501,7 +510,10 @@ pub async fn create_sprint_with_status<D: Documents>(
         committed_effort: 0.0,
         phases: Vec::new(),
         deliverables: Vec::new(),
-        audit_log: vec![format!("{}: Sprint created with status {status}", now_stamp())],
+        audit_log: vec![format!(
+            "{}: Sprint created with status {status}",
+            now_stamp()
+        )],
         custom_sections: BTreeMap::new(),
     };
     docs.apply(vec![DocOp::Put {
@@ -885,7 +897,9 @@ pub async fn delete_sprint<D: Documents>(
             model.sprint
         )));
     }
-    let entries = docs.list_prefix(&format!("sprints/{}/", model.sprint)).await?;
+    let entries = docs
+        .list_prefix(&format!("sprints/{}/", model.sprint))
+        .await?;
     if entries.is_empty() {
         return Err(PlanningError::NotFound(format!(
             "sprint not found: {}",

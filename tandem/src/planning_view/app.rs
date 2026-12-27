@@ -185,12 +185,10 @@ impl PlanningApp {
             KeyCode::Char('1') => self.set_tab(PlanningTab::Sprints),
             KeyCode::Char('2') => self.set_tab(PlanningTab::Specs),
             KeyCode::Char('3') => self.set_tab(PlanningTab::Tasks),
-            KeyCode::Up | KeyCode::Char('k') => {
-                if self.selected > 0 {
-                    self.selected -= 1;
-                    self.detail_scroll = 0;
-                    self.dirty = true;
-                }
+            KeyCode::Up | KeyCode::Char('k') if self.selected > 0 => {
+                self.selected -= 1;
+                self.detail_scroll = 0;
+                self.dirty = true;
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 let len = self.items().len();
@@ -231,18 +229,12 @@ impl PlanningApp {
         let row = mouse.row;
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(&(_, tab)) = self
-                    .tab_hits
-                    .iter()
-                    .find(|(r, _)| contains(*r, col, row))
+                if let Some(&(_, tab)) = self.tab_hits.iter().find(|(r, _)| contains(*r, col, row))
                 {
                     self.set_tab(tab);
                     return;
                 }
-                if self
-                    .btn_comment_hit
-                    .is_some_and(|r| contains(r, col, row))
-                {
+                if self.btn_comment_hit.is_some_and(|r| contains(r, col, row)) {
                     if self.current_item().is_some() {
                         self.commenting = true;
                         self.comment_input.clear();
@@ -255,10 +247,7 @@ impl PlanningApp {
                     self.reload();
                     return;
                 }
-                if let Some(&(_, idx)) = self
-                    .row_hits
-                    .iter()
-                    .find(|(r, _)| contains(*r, col, row))
+                if let Some(&(_, idx)) = self.row_hits.iter().find(|(r, _)| contains(*r, col, row))
                 {
                     self.selected = idx;
                     self.detail_scroll = 0;

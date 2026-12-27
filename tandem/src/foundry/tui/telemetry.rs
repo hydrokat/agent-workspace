@@ -33,10 +33,7 @@ impl TelemetrySampler {
     }
 
     pub fn snapshot(&self) -> HostMetrics {
-        self.latest
-            .lock()
-            .map(|guard| *guard)
-            .unwrap_or_default()
+        self.latest.lock().map(|guard| *guard).unwrap_or_default()
     }
 
     pub fn spawn_background(&self) {

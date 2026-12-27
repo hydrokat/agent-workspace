@@ -58,7 +58,10 @@ fn tool_registry_matches_definitions_exactly() {
     assert_eq!(arr.len(), TOOL_NAMES.len());
     for def in arr {
         let name = def["name"].as_str().unwrap();
-        assert!(TOOL_NAMES.contains(&name), "missing from TOOL_NAMES: {name}");
+        assert!(
+            TOOL_NAMES.contains(&name),
+            "missing from TOOL_NAMES: {name}"
+        );
         assert_eq!(def["inputSchema"]["additionalProperties"], false, "{name}");
     }
 }
@@ -263,8 +266,22 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     .await;
     assert_eq!(bad_set["result"]["isError"], true);
 
-    call_tool(&repo, orch(), Some(&ws), "foundry_pr_update", json!({ "id": "PR-2", "ci_status": "PASS" })).await;
-    call_tool(&repo, orch(), Some(&ws), "foundry_pr_approve", json!({ "id": "PR-2" })).await;
+    call_tool(
+        &repo,
+        orch(),
+        Some(&ws),
+        "foundry_pr_update",
+        json!({ "id": "PR-2", "ci_status": "PASS" }),
+    )
+    .await;
+    call_tool(
+        &repo,
+        orch(),
+        Some(&ws),
+        "foundry_pr_approve",
+        json!({ "id": "PR-2" }),
+    )
+    .await;
     let good_set = call_tool(
         &repo,
         orch(),

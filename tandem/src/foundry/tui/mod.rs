@@ -1208,7 +1208,9 @@ pub fn run_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), Found
 #[cfg(unix)]
 async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
     use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-    use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
 
     use self::dashboard::{DASHBOARD_TICK, DashboardEffect, FoundryDashboard};
     use self::telemetry::TelemetrySampler;

@@ -110,12 +110,7 @@ fn room_for_slot(slot: &AgentSlot) -> FoundryRoom {
     }
 }
 
-pub fn render_floor6(
-    area: Rect,
-    buf: &mut Buffer,
-    state: &Floor6State<'_>,
-    hits: &mut HitMap,
-) {
+pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits: &mut HitMap) {
     let p = state.palette;
     let void_style = Style::default().bg(p.bg_void).fg(p.slate);
     for y in area.y..area.bottom() {
@@ -147,11 +142,13 @@ pub fn render_floor6(
         area.y,
         &legend,
         usize::from(area.width.saturating_sub(2)),
-        Style::default().bg(p.bg_panel).fg(if state.repo_scope == "ALL" {
-            p.slate
-        } else {
-            p.cyan
-        }),
+        Style::default()
+            .bg(p.bg_panel)
+            .fg(if state.repo_scope == "ALL" {
+                p.slate
+            } else {
+                p.cyan
+            }),
     );
 
     let map_top = area.y + 1;
@@ -203,9 +200,12 @@ pub fn render_floor6(
                 area.right().saturating_sub(2 + pos)
             };
             if px < area.right() {
-                buf[(px, mid_y)]
-                    .set_symbol(&ch.to_string())
-                    .set_style(Style::default().bg(p.bg_void).fg(color).add_modifier(Modifier::BOLD));
+                buf[(px, mid_y)].set_symbol(&ch.to_string()).set_style(
+                    Style::default()
+                        .bg(p.bg_void)
+                        .fg(color)
+                        .add_modifier(Modifier::BOLD),
+                );
             }
         }
     }
@@ -254,7 +254,9 @@ pub fn render_floor6(
 
         for y in (rect.y + 1)..bottom {
             for x in (rect.x + 1)..right {
-                buf[(x, y)].set_symbol(" ").set_style(Style::default().bg(p.bg_panel));
+                buf[(x, y)]
+                    .set_symbol(" ")
+                    .set_style(Style::default().bg(p.bg_panel));
             }
         }
         for x in (rect.x + 1)..right {
@@ -265,14 +267,20 @@ pub fn render_floor6(
             buf[(rect.x, y)].set_symbol("│").set_style(border_style);
             buf[(right, y)].set_symbol("│").set_style(border_style);
         }
-        buf[(rect.x, rect.y)].set_symbol("┌").set_style(border_style);
+        buf[(rect.x, rect.y)]
+            .set_symbol("┌")
+            .set_style(border_style);
         buf[(right, rect.y)].set_symbol("┐").set_style(border_style);
-        buf[(rect.x, bottom)].set_symbol("└").set_style(border_style);
+        buf[(rect.x, bottom)]
+            .set_symbol("└")
+            .set_style(border_style);
         buf[(right, bottom)].set_symbol("┘").set_style(border_style);
 
         let door_x = rect.x + rect.width / 2;
         let door_y = if idx < 3 { bottom } else { rect.y };
-        buf[(door_x, door_y)].set_symbol("╬").set_style(Style::default().bg(p.bg_panel).fg(accent));
+        buf[(door_x, door_y)]
+            .set_symbol("╬")
+            .set_style(Style::default().bg(p.bg_panel).fg(accent));
 
         let title = format!(" {} ", room.id());
         buf.set_stringn(
@@ -300,13 +308,16 @@ pub fn render_floor6(
         hits.push(rect, Hit::Row(HIT_ROOM_BASE + idx));
 
         if let Some(agents) = occupants.get(&idx) {
-            let mut ay = rect.y + 2;
-            for slot in agents {
+            for (agent_row, slot) in agents.iter().enumerate() {
+                let ay = rect.y + 2 + agent_row as u16;
                 if ay >= bottom {
                     break;
                 }
                 let in_scope = state.repo_scope == "ALL"
-                    || slot.repo_id.as_deref().is_none_or(|r| r == state.repo_scope);
+                    || slot
+                        .repo_id
+                        .as_deref()
+                        .is_none_or(|r| r == state.repo_scope);
                 let glyph = match slot.status {
                     SlotStatus::Working => "☺",
                     SlotStatus::BlockedUser => "?",
@@ -353,7 +364,6 @@ pub fn render_floor6(
                     Rect::new(rect.x + 2, ay, rect.width.saturating_sub(4), 1),
                     Hit::Row(HIT_FLOOR_AGENT_BASE + slot.slot_index as usize),
                 );
-                ay += 1;
             }
         }
     }

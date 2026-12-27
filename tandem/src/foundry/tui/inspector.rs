@@ -41,26 +41,46 @@ fn kv(area: Rect, y: &mut u16, buf: &mut Buffer, k: &str, v: &str, p: &Palette) 
     *y += 1;
 }
 
-fn button(area: Rect, y: &mut u16, buf: &mut Buffer, label: &str, color: ratatui::style::Color, hit_id: usize, p: &Palette, hits: &mut HitMap) {
+struct Button<'a> {
+    label: &'a str,
+    color: ratatui::style::Color,
+    hit_id: usize,
+}
+
+fn button(
+    area: Rect,
+    y: &mut u16,
+    buf: &mut Buffer,
+    btn: Button<'_>,
+    p: &Palette,
+    hits: &mut HitMap,
+) {
     if *y >= area.bottom() {
         return;
     }
-    let w = label.chars().count() as u16;
+    let w = btn.label.chars().count() as u16;
     buf.set_stringn(
         area.x + 1,
         *y,
-        label,
+        btn.label,
         usize::from(area.width.saturating_sub(2)),
         Style::default()
             .bg(p.bg_elevated)
-            .fg(color)
+            .fg(btn.color)
             .add_modifier(Modifier::BOLD),
     );
-    hits.push(Rect::new(area.x + 1, *y, w, 1), Hit::Row(hit_id));
+    hits.push(Rect::new(area.x + 1, *y, w, 1), Hit::Row(btn.hit_id));
     *y += 1;
 }
 
-fn draw_text(area: Rect, y: &mut u16, buf: &mut Buffer, text: &str, color: ratatui::style::Color, p: &Palette) {
+fn draw_text(
+    area: Rect,
+    y: &mut u16,
+    buf: &mut Buffer,
+    text: &str,
+    color: ratatui::style::Color,
+    p: &Palette,
+) {
     let width = usize::from(area.width.saturating_sub(2)).max(8);
     for line in wrap(text, width) {
         if *y >= area.bottom() {
@@ -130,13 +150,31 @@ pub fn render_inspector(
                 .filter(|s| s.room.eq_ignore_ascii_case(room))
                 .count();
             kv(area, &mut y, buf, "Agents", &here.to_string(), palette);
-            button(area, &mut y, buf, "[DISPATCH HERE]", palette.cyan, HIT_INSP_PRIMARY, palette, hits);
+            button(
+                area,
+                &mut y,
+                buf,
+                Button {
+                    label: "[DISPATCH HERE]",
+                    color: palette.cyan,
+                    hit_id: HIT_INSP_PRIMARY,
+                },
+                palette,
+                hits,
+            );
         }
         InspectorTarget::Agent(slot_idx) => {
             if let Some(slot) = snapshot.slots.values().find(|s| s.slot_index == *slot_idx) {
                 kv(area, &mut y, buf, "Name", &clean(&slot.dwarf_name), palette);
                 kv(area, &mut y, buf, "Role", &clean(&slot.tech_role), palette);
-                kv(area, &mut y, buf, "Status", &format!("{:?}", slot.status), palette);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Status",
+                    &format!("{:?}", slot.status),
+                    palette,
+                );
                 kv(area, &mut y, buf, "Room", &clean(&slot.room), palette);
                 kv(
                     area,
@@ -155,11 +193,36 @@ pub fn render_inspector(
                     palette,
                 );
                 if !slot.activity.is_empty() {
-                    draw_text(area, &mut y, buf, &clean(&slot.activity), palette.slate, palette);
+                    draw_text(
+                        area,
+                        &mut y,
+                        buf,
+                        &clean(&slot.activity),
+                        palette.slate,
+                        palette,
+                    );
                 }
-                button(area, &mut y, buf, "[INSPECT LOGS]", palette.cyan, HIT_INSP_PRIMARY, palette, hits);
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[INSPECT LOGS]",
+                        color: palette.cyan,
+                        hit_id: HIT_INSP_PRIMARY,
+                    },
+                    palette,
+                    hits,
+                );
             } else {
-                draw_text(area, &mut y, buf, "Agent no longer active.", palette.slate, palette);
+                draw_text(
+                    area,
+                    &mut y,
+                    buf,
+                    "Agent no longer active.",
+                    palette.slate,
+                    palette,
+                );
             }
         }
         InspectorTarget::Repo(repo_id) => {
@@ -170,10 +233,39 @@ pub fn render_inspector(
                 if !repo.stack.is_empty() {
                     kv(area, &mut y, buf, "Stack", &clean(&repo.stack), palette);
                 }
-                button(area, &mut y, buf, "[SCOPE TO REPO]", palette.cyan, HIT_INSP_PRIMARY, palette, hits);
-                button(area, &mut y, buf, "[CLEAR SCOPE]", palette.slate, HIT_INSP_SECONDARY, palette, hits);
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[SCOPE TO REPO]",
+                        color: palette.cyan,
+                        hit_id: HIT_INSP_PRIMARY,
+                    },
+                    palette,
+                    hits,
+                );
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[CLEAR SCOPE]",
+                        color: palette.slate,
+                        hit_id: HIT_INSP_SECONDARY,
+                    },
+                    palette,
+                    hits,
+                );
             } else {
-                draw_text(area, &mut y, buf, "Repository not found.", palette.slate, palette);
+                draw_text(
+                    area,
+                    &mut y,
+                    buf,
+                    "Repository not found.",
+                    palette.slate,
+                    palette,
+                );
             }
         }
         InspectorTarget::Sprint(id) => {
@@ -184,26 +276,104 @@ pub fn render_inspector(
                 .filter(|t| t.sprint.as_deref() == Some(id.as_str()))
                 .collect();
             let done = tasks.iter().filter(|t| t.status.is_finished()).count();
-            kv(area, &mut y, buf, "Tasks", &format!("{done}/{} done", tasks.len()), palette);
-            button(area, &mut y, buf, "[OPEN SPRINTS]", palette.amber, HIT_INSP_PRIMARY, palette, hits);
+            kv(
+                area,
+                &mut y,
+                buf,
+                "Tasks",
+                &format!("{done}/{} done", tasks.len()),
+                palette,
+            );
+            button(
+                area,
+                &mut y,
+                buf,
+                Button {
+                    label: "[OPEN SPRINTS]",
+                    color: palette.amber,
+                    hit_id: HIT_INSP_PRIMARY,
+                },
+                palette,
+                hits,
+            );
         }
         InspectorTarget::Spec(id) => {
             kv(area, &mut y, buf, "Spec", &clean(id), palette);
-            if let Some(prog) = snapshot.progress.get(&(crate::foundry::store::Table::Spec, id.clone())) {
+            if let Some(prog) = snapshot
+                .progress
+                .get(&(crate::foundry::store::Table::Spec, id.clone()))
+            {
                 kv(area, &mut y, buf, "Status", &clean(&prog.status), palette);
-                kv(area, &mut y, buf, "Progress", &format!("{:.0}%", prog.percent), palette);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Progress",
+                    &format!("{:.0}%", prog.percent),
+                    palette,
+                );
             }
-            button(area, &mut y, buf, "[FILTER TASKS]", palette.cyan, HIT_INSP_PRIMARY, palette, hits);
+            button(
+                area,
+                &mut y,
+                buf,
+                Button {
+                    label: "[FILTER TASKS]",
+                    color: palette.cyan,
+                    hit_id: HIT_INSP_PRIMARY,
+                },
+                palette,
+                hits,
+            );
         }
         InspectorTarget::Task(id) => {
             if let Some(task) = snapshot.tasks.get(id) {
                 kv(area, &mut y, buf, "Code", &clean(&task.code), palette);
                 kv(area, &mut y, buf, "Title", &clean(&task.title), palette);
-                kv(area, &mut y, buf, "Status", &format!("{:?}", task.status), palette);
-                kv(area, &mut y, buf, "Repo", task.repo_id.as_deref().unwrap_or("—"), palette);
-                kv(area, &mut y, buf, "Room", task.room_id.as_deref().unwrap_or("—"), palette);
-                kv(area, &mut y, buf, "Assignee", task.assignee.as_deref().unwrap_or("—"), palette);
-                button(area, &mut y, buf, "[CYCLE STATUS]", palette.amber, HIT_INSP_PRIMARY, palette, hits);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Status",
+                    &format!("{:?}", task.status),
+                    palette,
+                );
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Repo",
+                    task.repo_id.as_deref().unwrap_or("—"),
+                    palette,
+                );
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Room",
+                    task.room_id.as_deref().unwrap_or("—"),
+                    palette,
+                );
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Assignee",
+                    task.assignee.as_deref().unwrap_or("—"),
+                    palette,
+                );
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[CYCLE STATUS]",
+                        color: palette.amber,
+                        hit_id: HIT_INSP_PRIMARY,
+                    },
+                    palette,
+                    hits,
+                );
             } else {
                 draw_text(area, &mut y, buf, "Task not found.", palette.slate, palette);
             }
@@ -211,32 +381,103 @@ pub fn render_inspector(
         InspectorTarget::Query(id) => {
             if let Some(q) = snapshot.questions.get(id) {
                 kv(area, &mut y, buf, "Query", &clean(&q.id), palette);
-                kv(area, &mut y, buf, "Status", &format!("{:?}", q.status), palette);
-                kv(area, &mut y, buf, "Repo", q.repo_id.as_deref().unwrap_or("—"), palette);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Status",
+                    &format!("{:?}", q.status),
+                    palette,
+                );
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Repo",
+                    q.repo_id.as_deref().unwrap_or("—"),
+                    palette,
+                );
                 draw_text(area, &mut y, buf, &clean(&q.prompt), palette.white, palette);
                 if let Some(ans) = &q.answer {
                     kv(area, &mut y, buf, "Answer", &clean(ans), palette);
                 }
             } else {
-                draw_text(area, &mut y, buf, "Query resolved or missing.", palette.slate, palette);
+                draw_text(
+                    area,
+                    &mut y,
+                    buf,
+                    "Query resolved or missing.",
+                    palette.slate,
+                    palette,
+                );
             }
         }
         InspectorTarget::Pr(id) => {
             if let Some(pr) = snapshot.prs.get(id) {
-                kv(area, &mut y, buf, "PR", &format!("#{}", pr.pr_number), palette);
-                kv(area, &mut y, buf, "Branch", &clean(&pr.head_branch), palette);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "PR",
+                    &format!("#{}", pr.pr_number),
+                    palette,
+                );
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Branch",
+                    &clean(&pr.head_branch),
+                    palette,
+                );
                 kv(area, &mut y, buf, "CI", &clean(&pr.ci_status), palette);
-                kv(area, &mut y, buf, "Review", &clean(&pr.review_status), palette);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Review",
+                    &clean(&pr.review_status),
+                    palette,
+                );
                 if let Some(group) = &pr.merge_set {
                     kv(area, &mut y, buf, "Set", &clean(group), palette);
                 }
-                button(area, &mut y, buf, "[APPROVE]", palette.cyan, HIT_INSP_PRIMARY, palette, hits);
-                button(area, &mut y, buf, "[MERGE]", palette.emerald, HIT_INSP_SECONDARY, palette, hits);
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[APPROVE]",
+                        color: palette.cyan,
+                        hit_id: HIT_INSP_PRIMARY,
+                    },
+                    palette,
+                    hits,
+                );
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[MERGE]",
+                        color: palette.emerald,
+                        hit_id: HIT_INSP_SECONDARY,
+                    },
+                    palette,
+                    hits,
+                );
                 if let Some(diff) = pr_diff_preview {
                     render_diff_preview(area, &mut y, buf, diff, palette);
                 }
             } else {
-                draw_text(area, &mut y, buf, "Pull request not found.", palette.slate, palette);
+                draw_text(
+                    area,
+                    &mut y,
+                    buf,
+                    "Pull request not found.",
+                    palette.slate,
+                    palette,
+                );
             }
         }
         InspectorTarget::Settings => {

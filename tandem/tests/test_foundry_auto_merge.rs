@@ -82,6 +82,9 @@ fn ready_task(id: &str) -> TaskRecord {
         branch_name: None,
         retry_count: 0,
         review_rounds: 1,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -196,6 +199,15 @@ impl Desk {
                 review_rounds: 1,
                 open_review_issues: Some(0),
                 waiting_ci_since: None,
+                title: None,
+                author: None,
+                repo_id: None,
+                room_id: None,
+                merge_set: None,
+                merge_order: None,
+                additions: 0,
+                deletions: 0,
+                diff_preview: None,
             })
             .await
             .unwrap();
@@ -422,6 +434,11 @@ async fn each_gate_that_needs_the_user_leaves_one_card() {
                 id: "delivery".into(),
             },
             severity: None,
+            progress_pct: 0,
+            resolved_at: None,
+            repo_id: None,
+            room_id: None,
+            priority: None,
         })
         .await
         .unwrap();

@@ -607,6 +607,8 @@ fn assessed_record() -> IdeaRecord {
         spec: None,
         actor: user(),
         created_at: 1.0,
+        sprint: None,
+        task_ids: Vec::new(),
     }
 }
 

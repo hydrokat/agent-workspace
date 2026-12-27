@@ -146,6 +146,9 @@ fn task(id: &str, branch: &str) -> TaskRecord {
         branch_name: Some(branch.into()),
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 

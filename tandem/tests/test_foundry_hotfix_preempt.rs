@@ -182,6 +182,9 @@ fn task(code: &str, status: TaskStatus) -> TaskRecord {
         branch_name: Some(format!("foundry/sprint-s-001-demo-{code}")),
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -204,6 +207,12 @@ fn slot(index: u32, current: Option<&str>, status: SlotStatus) -> AgentSlot {
         mood: "ok".into(),
         last_task: None,
         prs_merged: 0,
+        repo_id: None,
+        cli: None,
+        model: None,
+        tools: Vec::new(),
+        bubble: None,
+        convo_log: Vec::new(),
     }
 }
 

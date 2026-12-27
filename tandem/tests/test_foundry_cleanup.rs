@@ -144,6 +144,9 @@ fn task() -> TaskRecord {
         branch_name: Some(BRANCH.into()),
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -163,6 +166,15 @@ fn pull_request(state: PrState, staging: &str) -> PullRequestRecord {
         review_rounds: 1,
         open_review_issues: Some(0),
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     }
 }
 
@@ -774,6 +786,12 @@ async fn a_finished_hotfix_is_cleaned_and_the_interrupted_sprint_resumes() {
         mood: "ok".into(),
         last_task: None,
         prs_merged: 0,
+        repo_id: None,
+        cli: None,
+        model: None,
+        tools: Vec::new(),
+        bubble: None,
+        convo_log: Vec::new(),
     };
     paused.last_task = Some("p-001-demo/t-001".into());
     fx.repo.put(paused).await.unwrap();

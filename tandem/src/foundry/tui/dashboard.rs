@@ -10,13 +10,17 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::app::Snapshot;
 use super::footer::BudgetConfig;
-use super::fortress::floor6::{Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6};
+use super::fortress::floor6::{
+    Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6,
+};
 use super::inspector::{HIT_INSP_PRIMARY, HIT_INSP_SECONDARY, render_inspector};
 use super::logs_panel::{LogLevel, LogRing, render_logs};
 use super::right_column::{
@@ -30,12 +34,14 @@ use super::topbar::{
     TopbarState, render_topbar,
 };
 use super::views::prs::{filtered_prs, render_prs};
-use super::views::queries::{QueryFilter, QueriesViewState, filtered_queries, render_queries};
+use super::views::queries::{QueriesViewState, QueryFilter, filtered_queries, render_queries};
 use super::views::settings_tab::{SETTINGS_ROWS, SettingsTabState, render_settings_tab};
 use super::views::specs::render_specs;
 use super::views::sprints::render_sprints;
 use super::views::tasks::{TasksViewState, filtered_tasks, render_tasks};
-use super::views::{HIT_VIEW_ACT2_BASE, HIT_VIEW_ACT_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE};
+use super::views::{
+    HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE,
+};
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
@@ -73,15 +79,38 @@ pub enum DashboardEffect {
     Quit,
     ToggleRunning(bool),
     PersistTuiState(FoundryTuiState),
-    SetConfig { key: String, value: String },
-    ConfirmSetting { target: &'static str },
-    AnswerQuery { query_id: String, answer: String },
-    CreateTask { title: String, repo_id: Option<String>, room_id: Option<String> },
-    CycleTaskStatus { task_id: String, next: TaskStatus },
-    ApprovePr { pr_id: String },
-    MergePr { pr_id: String },
-    MergeSet { group: String },
-    LinkRepo { path: String },
+    SetConfig {
+        key: String,
+        value: String,
+    },
+    ConfirmSetting {
+        target: &'static str,
+    },
+    AnswerQuery {
+        query_id: String,
+        answer: String,
+    },
+    CreateTask {
+        title: String,
+        repo_id: Option<String>,
+        room_id: Option<String>,
+    },
+    CycleTaskStatus {
+        task_id: String,
+        next: TaskStatus,
+    },
+    ApprovePr {
+        pr_id: String,
+    },
+    MergePr {
+        pr_id: String,
+    },
+    MergeSet {
+        group: String,
+    },
+    LinkRepo {
+        path: String,
+    },
     ResetFactory,
 }
 
@@ -168,7 +197,12 @@ impl FoundryDashboard {
         self.apply_tui_state(&snapshot.tui_state.clone());
         self.running = !snapshot.state.paused;
         self.snapshot = snapshot;
-        self.logs.push("00:00:00", LogLevel::Info, "x-repo", "Foundry dashboard online.");
+        self.logs.push(
+            "00:00:00",
+            LogLevel::Info,
+            "x-repo",
+            "Foundry dashboard online.",
+        );
     }
 
     pub fn apply_event(&mut self, event: FoundryEvent) {
@@ -212,7 +246,10 @@ impl FoundryDashboard {
                     "LIVE",
                     LogLevel::Handoff,
                     "x-repo",
-                    &format!("PR #{} CI={} REVIEW={}", pr.pr_number, pr.ci_status, pr.review_status),
+                    &format!(
+                        "PR #{} CI={} REVIEW={}",
+                        pr.pr_number, pr.ci_status, pr.review_status
+                    ),
                 );
                 self.snapshot.prs.insert(pr.id.clone(), pr);
             }
@@ -240,7 +277,8 @@ impl FoundryDashboard {
                 );
             }
             FoundryEvent::RepoUpdated(repo) => {
-                self.logs.push("LIVE", LogLevel::Info, &repo.id, "Repository updated.");
+                self.logs
+                    .push("LIVE", LogLevel::Info, &repo.id, "Repository updated.");
                 self.snapshot.repos.insert(repo.id.clone(), repo);
             }
             FoundryEvent::TuiStateUpdated(tui_state) => {
@@ -300,10 +338,10 @@ impl FoundryDashboard {
                 "task" => InspectorTarget::Task(sel_id.clone()),
                 "query" => InspectorTarget::Query(sel_id.clone()),
                 "pr" => InspectorTarget::Pr(sel_id.clone()),
-                "agent" => sel_id
-                    .parse::<u32>()
-                    .ok()
-                    .map_or_else(|| InspectorTarget::Room("FORGE".into()), InspectorTarget::Agent),
+                "agent" => sel_id.parse::<u32>().ok().map_or_else(
+                    || InspectorTarget::Room("FORGE".into()),
+                    InspectorTarget::Agent,
+                ),
                 _ => self.selected.clone(),
             };
         }
@@ -341,7 +379,10 @@ impl FoundryDashboard {
     }
 
     pub fn is_text_input_active(&self) -> bool {
-        self.typing_reply || self.creating_task || self.adding_repo || self.confirm_pending.is_some()
+        self.typing_reply
+            || self.creating_task
+            || self.adding_repo
+            || self.confirm_pending.is_some()
     }
 
     pub fn tick(&mut self) {
@@ -437,8 +478,9 @@ impl FoundryDashboard {
             KeyCode::Char(d @ '1'..='6') => {
                 if self.active_tab == FoundryTab::Queries
                     && matches!(d, '1'..='3')
-                    && let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
-                        .get(self.list_index)
+                    && let Some(q) =
+                        filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
+                            .get(self.list_index)
                     && let Some(opt) = q.options.get((d as u8 - b'1') as usize)
                 {
                     return DashboardEffect::AnswerQuery {
@@ -484,7 +526,9 @@ impl FoundryDashboard {
                 self.new_task_title.clear();
                 DashboardEffect::None
             }
-            KeyCode::Char('c') if self.active_tab == FoundryTab::Tasks => self.cycle_selected_task(),
+            KeyCode::Char('c') if self.active_tab == FoundryTab::Tasks => {
+                self.cycle_selected_task()
+            }
             KeyCode::Char('x') if self.active_tab == FoundryTab::Tasks => {
                 self.spec_filter = None;
                 self.room_filter = None;
@@ -545,8 +589,9 @@ impl FoundryDashboard {
                     self.typing_reply = false;
                     self.reply_input.clear();
                     if !answer.is_empty()
-                        && let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
-                            .get(self.list_index)
+                        && let Some(q) =
+                            filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
+                                .get(self.list_index)
                     {
                         return Some(DashboardEffect::AnswerQuery {
                             query_id: q.id.clone(),
@@ -734,7 +779,8 @@ impl FoundryDashboard {
     fn handle_view_act_click(&mut self, idx: usize, secondary: bool) -> DashboardEffect {
         match self.active_tab {
             FoundryTab::Queries => {
-                if let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter).get(idx)
+                if let Some(q) =
+                    filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter).get(idx)
                     && let Some(opt) = q.options.first()
                 {
                     return DashboardEffect::AnswerQuery {
@@ -766,9 +812,13 @@ impl FoundryDashboard {
             FoundryTab::Prs => {
                 if let Some(pr) = filtered_prs(&self.snapshot, &self.repo_scope).get(idx) {
                     return if secondary {
-                        DashboardEffect::MergePr { pr_id: pr.id.clone() }
+                        DashboardEffect::MergePr {
+                            pr_id: pr.id.clone(),
+                        }
                     } else {
-                        DashboardEffect::ApprovePr { pr_id: pr.id.clone() }
+                        DashboardEffect::ApprovePr {
+                            pr_id: pr.id.clone(),
+                        }
                     };
                 }
                 DashboardEffect::None
@@ -839,7 +889,10 @@ impl FoundryDashboard {
                 self.selected = InspectorTarget::Room(room.id().to_string());
             }
             FoundryTab::Queries => {
-                if let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter).get(self.list_index) {
+                if let Some(q) =
+                    filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
+                        .get(self.list_index)
+                {
                     self.selected = InspectorTarget::Query(q.id.clone());
                 }
             }
@@ -857,7 +910,9 @@ impl FoundryDashboard {
                 }
             }
             FoundryTab::Prs => {
-                if let Some(pr) = filtered_prs(&self.snapshot, &self.repo_scope).get(self.list_index) {
+                if let Some(pr) =
+                    filtered_prs(&self.snapshot, &self.repo_scope).get(self.list_index)
+                {
                     self.selected = InspectorTarget::Pr(pr.id.clone());
                 }
             }
@@ -958,7 +1013,12 @@ impl FoundryDashboard {
 
         let top_h = TOPBAR_ROWS.min(area.height);
         let top_area = Rect::new(area.x, area.y, area.width, top_h);
-        let body = Rect::new(area.x, area.y + top_h, area.width, area.height.saturating_sub(top_h));
+        let body = Rect::new(
+            area.x,
+            area.y + top_h,
+            area.width,
+            area.height.saturating_sub(top_h),
+        );
 
         let pending_queries = self
             .snapshot
@@ -1002,7 +1062,12 @@ impl FoundryDashboard {
         let logs_h = ((u32::from(center.height) * 30) / 100)
             .max(4)
             .min(u32::from(center.height.saturating_sub(4))) as u16;
-        let viewport = Rect::new(center.x, center.y, center.width, center.height.saturating_sub(logs_h));
+        let viewport = Rect::new(
+            center.x,
+            center.y,
+            center.width,
+            center.height.saturating_sub(logs_h),
+        );
         let logs_area = Rect::new(center.x, viewport.bottom(), center.width, logs_h);
 
         match self.active_tab {

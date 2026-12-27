@@ -81,9 +81,21 @@ fn sidebar_has_separator_and_planning_button_below_pull_requests() {
     let tmux = TmuxClient::with_runner("tandem-test", None, Arc::new(MockTmux));
     let mut app = SidebarApp::new(temp.path().to_path_buf(), store, Some(tmux));
 
-    let sep = app.rows.iter().position(|r| *r == SidebarRow::Separator).unwrap();
-    let prs = app.rows.iter().position(|r| *r == SidebarRow::PullRequests).unwrap();
-    let plan = app.rows.iter().position(|r| *r == SidebarRow::Planning).unwrap();
+    let sep = app
+        .rows
+        .iter()
+        .position(|r| *r == SidebarRow::Separator)
+        .unwrap();
+    let prs = app
+        .rows
+        .iter()
+        .position(|r| *r == SidebarRow::PullRequests)
+        .unwrap();
+    let plan = app
+        .rows
+        .iter()
+        .position(|r| *r == SidebarRow::Planning)
+        .unwrap();
     assert!(!SidebarRow::Separator.is_selectable());
     assert_eq!(prs, sep + 1);
     assert_eq!(plan, prs + 1);
@@ -115,7 +127,10 @@ fn planning_view_browses_sprints_specs_tasks_and_saves_comments() {
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     term.draw(|f| app.render(f.area(), f.buffer_mut())).unwrap();
     let screen = screen_text(term.backend().buffer());
-    assert!(screen.contains("Specs, Tasks & Sprints [files]"), "{screen}");
+    assert!(
+        screen.contains("Specs, Tasks & Sprints [files]"),
+        "{screen}"
+    );
     assert!(screen.contains("Demo Sprint"), "{screen}");
 
     app.handle_key(&key(KeyCode::Char('2')));
@@ -168,7 +183,8 @@ fn review_comment_validation_and_append_are_safe() {
     assert!(!valid_planning_doc_id("README.md"));
 
     assert!(append_review_comment("# Title\n", "   ", "2026-12-27 21:20").is_err());
-    let first = append_review_comment("# Title\n\nBody\n", "First note\nline2", "2026-12-27 21:20").unwrap();
+    let first = append_review_comment("# Title\n\nBody\n", "First note\nline2", "2026-12-27 21:20")
+        .unwrap();
     let second = append_review_comment(&first, "Second note", "2026-12-27 21:21").unwrap();
     let comments = parse_review_comments(&second);
     assert_eq!(comments.len(), 2);

@@ -44,6 +44,9 @@ fn task(id: &str, sprint: &str, done: u32, total: u32, status: TaskStatus) -> Ta
         branch_name: None,
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -78,6 +81,15 @@ fn pull(number: u64, provider: VcsProvider, ci: &str, state: PrState) -> PullReq
         review_rounds: 0,
         open_review_issues: None,
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     }
 }
 
@@ -133,6 +145,11 @@ fn busy_snapshot() -> Snapshot {
                 kind: ActorKind::System,
                 id: "poller".into(),
             },
+            progress_pct: 0,
+            resolved_at: None,
+            repo_id: None,
+            room_id: None,
+            priority: None,
         },
     );
     for i in [0, 1, 2] {

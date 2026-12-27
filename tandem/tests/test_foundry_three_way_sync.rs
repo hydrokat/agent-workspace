@@ -135,7 +135,10 @@ fn keyboard_and_mouse_mirror_actions_and_ctrl_g_passes_through() {
     assert_eq!(dash.handle_key(ctrl('g')), DashboardEffect::None);
     assert_eq!(dash.handle_key(key(KeyCode::Tab)), DashboardEffect::None);
     assert_eq!(dash.focus, FocusZone::Logs);
-    assert_eq!(dash.handle_key(key(KeyCode::BackTab)), DashboardEffect::None);
+    assert_eq!(
+        dash.handle_key(key(KeyCode::BackTab)),
+        DashboardEffect::None
+    );
     assert_eq!(dash.focus, FocusZone::Viewport);
 
     assert!(matches!(

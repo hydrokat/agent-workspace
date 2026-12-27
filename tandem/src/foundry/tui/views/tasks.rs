@@ -94,7 +94,10 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
         y,
         "CODE      TITLE                     REPO        ROOM      STATUS",
         usize::from(area.width.saturating_sub(2)),
-        Style::default().bg(p.bg_panel).fg(p.amber).add_modifier(Modifier::BOLD),
+        Style::default()
+            .bg(p.bg_panel)
+            .fg(p.amber)
+            .add_modifier(Modifier::BOLD),
     );
     y += 1;
 
@@ -111,7 +114,11 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
             if y >= area.bottom().saturating_sub(1) {
                 break;
             }
-            let bg = if idx == state.selected { p.bg_elevated } else { p.bg_panel };
+            let bg = if idx == state.selected {
+                p.bg_elevated
+            } else {
+                p.bg_panel
+            };
             let status_color = match t.status {
                 TaskStatus::Merged => p.emerald,
                 TaskStatus::BlockedUser | TaskStatus::Failed => p.crimson,
@@ -137,7 +144,13 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
             let cw = cyc.len() as u16;
             if area.width > cw + 2 {
                 let cx = area.right() - cw - 1;
-                buf.set_stringn(cx, y, cyc, usize::from(cw), Style::default().bg(bg).fg(p.amber));
+                buf.set_stringn(
+                    cx,
+                    y,
+                    cyc,
+                    usize::from(cw),
+                    Style::default().bg(bg).fg(p.amber),
+                );
                 hits.push(Rect::new(cx, y, cw, 1), Hit::Row(HIT_VIEW_ACT_BASE + idx));
             }
             hits.push(
@@ -150,7 +163,10 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
 
     let foot_y = area.bottom() - 1;
     let footer = if state.creating {
-        format!("> NEW TASK TITLE: {}_  (Enter save · Esc cancel)", clean(state.new_task_title))
+        format!(
+            "> NEW TASK TITLE: {}_  (Enter save · Esc cancel)",
+            clean(state.new_task_title)
+        )
     } else {
         "n new task · c cycle status · x clear filters".to_string()
     };
@@ -160,7 +176,11 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
         &footer,
         usize::from(area.width.saturating_sub(2)),
         Style::default()
-            .bg(if state.creating { p.bg_header } else { p.bg_panel })
+            .bg(if state.creating {
+                p.bg_header
+            } else {
+                p.bg_panel
+            })
             .fg(if state.creating { p.emerald } else { p.slate }),
     );
 }

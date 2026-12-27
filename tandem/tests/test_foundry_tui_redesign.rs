@@ -218,12 +218,7 @@ fn topbar_and_six_room_floor_use_foundry_branding_not_bitfortress() {
         "{screen}"
     );
     for room in [
-        "FORGE",
-        "WORKSHOP",
-        "ARCHIVES",
-        "TAVERN",
-        "DEPOT",
-        "BASTION",
+        "FORGE", "WORKSHOP", "ARCHIVES", "TAVERN", "DEPOT", "BASTION",
     ] {
         assert!(screen.contains(room), "missing room {room}:\n{screen}");
     }
@@ -298,7 +293,13 @@ fn logs_ring_is_bounded_filtered_and_redacts_secrets() {
         "core-api",
         "bad token sk-ant-api03-1234567890abcdef1234567890abcdef",
     );
-    let latest = dash.logs.visible("core-api").last().unwrap().message.clone();
+    let latest = dash
+        .logs
+        .visible("core-api")
+        .last()
+        .unwrap()
+        .message
+        .clone();
     assert!(!latest.contains("sk-ant-api03"), "{latest}");
 
     dash.logs.set_filter(Some(LogLevel::Error));

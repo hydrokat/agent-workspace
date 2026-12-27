@@ -100,10 +100,18 @@ pub async fn call_tool<D: FoundryDb>(
                 }
                 state.active_tab = up;
             }
-            if let Some(scope) = args.repo_scope { state.repo_scope = scope; }
-            if let Some(k) = args.selected_kind { state.selected_kind = Some(k); }
-            if let Some(i) = args.selected_id { state.selected_id = Some(i); }
-            if let Some(r) = args.running { state.running = r; }
+            if let Some(scope) = args.repo_scope {
+                state.repo_scope = scope;
+            }
+            if let Some(k) = args.selected_kind {
+                state.selected_kind = Some(k);
+            }
+            if let Some(i) = args.selected_id {
+                state.selected_id = Some(i);
+            }
+            if let Some(r) = args.running {
+                state.running = r;
+            }
             if let Some(theme) = args.theme {
                 let low = theme.to_ascii_lowercase();
                 if !FOUNDRY_THEMES.contains(&low.as_str()) {
@@ -111,14 +119,30 @@ pub async fn call_tool<D: FoundryDb>(
                 }
                 state.theme = low;
             }
-            if let Some(v) = args.show_bubbles { state.show_bubbles = v; }
-            if let Some(v) = args.show_trails { state.show_trails = v; }
-            if let Some(v) = args.show_packets { state.show_packets = v; }
-            if let Some(v) = args.auto_assign { state.auto_assign = v; }
-            if let Some(v) = args.focus_sprint { state.focus_sprint = Some(v); }
-            if let Some(v) = args.focus_spec { state.focus_spec = Some(v); }
-            if let Some(v) = args.focus_task { state.focus_task = Some(v); }
-            if let Some(v) = args.last_room_event { state.last_room_event = Some(v); }
+            if let Some(v) = args.show_bubbles {
+                state.show_bubbles = v;
+            }
+            if let Some(v) = args.show_trails {
+                state.show_trails = v;
+            }
+            if let Some(v) = args.show_packets {
+                state.show_packets = v;
+            }
+            if let Some(v) = args.auto_assign {
+                state.auto_assign = v;
+            }
+            if let Some(v) = args.focus_sprint {
+                state.focus_sprint = Some(v);
+            }
+            if let Some(v) = args.focus_spec {
+                state.focus_spec = Some(v);
+            }
+            if let Some(v) = args.focus_task {
+                state.focus_task = Some(v);
+            }
+            if let Some(v) = args.last_room_event {
+                state.last_room_event = Some(v);
+            }
             repo.put_tui_state(state.clone())
                 .await
                 .map_err(|e| (ERR_INTERNAL, e.to_string()))?;

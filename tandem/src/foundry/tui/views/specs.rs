@@ -33,7 +33,10 @@ pub fn render_specs(
         area.y,
         "SPEC                      SCOPE       STATUS       PROGRESS",
         usize::from(area.width.saturating_sub(2)),
-        Style::default().bg(p.bg_header).fg(p.amber).add_modifier(Modifier::BOLD),
+        Style::default()
+            .bg(p.bg_header)
+            .fg(p.amber)
+            .add_modifier(Modifier::BOLD),
     );
 
     let mut specs: Vec<_> = snapshot
@@ -75,7 +78,11 @@ pub fn render_specs(
         } else {
             "SINGLE"
         };
-        let bg = if idx == selected { p.bg_elevated } else { p.bg_panel };
+        let bg = if idx == selected {
+            p.bg_elevated
+        } else {
+            p.bg_panel
+        };
         let line = format!(
             "{:<24} {:<11} {:<12} {} {:>3.0}%",
             clean(id),
@@ -89,16 +96,27 @@ pub fn render_specs(
             y,
             &line,
             usize::from(area.width.saturating_sub(18)),
-            Style::default().bg(bg).fg(if idx == selected { p.amber } else { p.white }),
+            Style::default()
+                .bg(bg)
+                .fg(if idx == selected { p.amber } else { p.white }),
         );
         let act = "[FILTER TASKS →]";
         let aw = act.chars().count() as u16;
         if area.width > aw + 3 {
             let ax = area.right() - aw - 1;
-            buf.set_stringn(ax, y, act, usize::from(aw), Style::default().bg(bg).fg(p.cyan));
+            buf.set_stringn(
+                ax,
+                y,
+                act,
+                usize::from(aw),
+                Style::default().bg(bg).fg(p.cyan),
+            );
             hits.push(Rect::new(ax, y, aw, 1), Hit::Row(HIT_VIEW_ACT_BASE + idx));
         }
-        hits.push(Rect::new(area.x + 1, y, area.width.saturating_sub(aw + 3), 1), Hit::Row(HIT_VIEW_ROW_BASE + idx));
+        hits.push(
+            Rect::new(area.x + 1, y, area.width.saturating_sub(aw + 3), 1),
+            Hit::Row(HIT_VIEW_ROW_BASE + idx),
+        );
         y += 1;
     }
 }

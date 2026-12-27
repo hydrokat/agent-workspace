@@ -44,7 +44,11 @@ pub struct QueriesViewState<'a> {
     pub palette: &'a Palette,
 }
 
-pub fn filtered_queries<'a>(snapshot: &'a Snapshot, repo_scope: &str, filter: QueryFilter) -> Vec<&'a QuestionRecord> {
+pub fn filtered_queries<'a>(
+    snapshot: &'a Snapshot,
+    repo_scope: &str,
+    filter: QueryFilter,
+) -> Vec<&'a QuestionRecord> {
     let mut items: Vec<_> = snapshot
         .questions
         .values()
@@ -60,7 +64,12 @@ pub fn filtered_queries<'a>(snapshot: &'a Snapshot, repo_scope: &str, filter: Qu
     items
 }
 
-pub fn render_queries(area: Rect, buf: &mut Buffer, state: &QueriesViewState<'_>, hits: &mut HitMap) {
+pub fn render_queries(
+    area: Rect,
+    buf: &mut Buffer,
+    state: &QueriesViewState<'_>,
+    hits: &mut HitMap,
+) {
     let p = state.palette;
     fill_void(area, buf, p);
     if area.height < 3 || area.width < 16 {
@@ -83,7 +92,10 @@ pub fn render_queries(area: Rect, buf: &mut Buffer, state: &QueriesViewState<'_>
             Style::default().bg(p.bg_void).fg(p.slate)
         };
         buf.set_stringn(x, area.y, &label, usize::from(w), style);
-        hits.push(Rect::new(x, area.y, w, 1), Hit::Row(HIT_VIEW_FILTER_BASE + idx));
+        hits.push(
+            Rect::new(x, area.y, w, 1),
+            Hit::Row(HIT_VIEW_FILTER_BASE + idx),
+        );
         x = x.saturating_add(w + 1);
     }
 
@@ -125,15 +137,21 @@ pub fn render_queries(area: Rect, buf: &mut Buffer, state: &QueriesViewState<'_>
             y,
             &header,
             usize::from(area.width.saturating_sub(2)),
-            Style::default().bg(bg).fg(status_tag.1).add_modifier(Modifier::BOLD),
+            Style::default()
+                .bg(bg)
+                .fg(status_tag.1)
+                .add_modifier(Modifier::BOLD),
         );
-        hits.push(Rect::new(area.x + 1, y, area.width.saturating_sub(2), 2), Hit::Row(HIT_VIEW_ROW_BASE + idx));
+        hits.push(
+            Rect::new(area.x + 1, y, area.width.saturating_sub(2), 2),
+            Hit::Row(HIT_VIEW_ROW_BASE + idx),
+        );
         y += 1;
 
         buf.set_stringn(
             area.x + 1,
             y,
-            &clean(&q.prompt),
+            clean(&q.prompt),
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(bg).fg(p.white),
         );
@@ -187,7 +205,10 @@ pub fn render_queries(area: Rect, buf: &mut Buffer, state: &QueriesViewState<'_>
         "Press Enter/r to reply · 1/2/3 pick quick option · f cycle filter".to_string()
     };
     let input_style = if state.typing_reply {
-        Style::default().bg(p.bg_header).fg(p.cyan).add_modifier(Modifier::BOLD)
+        Style::default()
+            .bg(p.bg_header)
+            .fg(p.cyan)
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().bg(p.bg_panel).fg(p.slate)
     };

@@ -78,7 +78,10 @@ pub fn link_codebase_repo(
     let target_canon = std::fs::canonicalize(&target)
         .map_err(|_| format!("target path does not exist: {}", raw_target.display()))?;
     if !target_canon.is_dir() {
-        return Err(format!("target is not a directory: {}", target_canon.display()));
+        return Err(format!(
+            "target is not a directory: {}",
+            target_canon.display()
+        ));
     }
     if target_canon == ws_canon {
         return Err("refusing to link the workspace into itself".to_string());
@@ -139,7 +142,10 @@ fn relative_path(from_dir: &Path, to_path: &Path) -> PathBuf {
     let from_parts: Vec<_> = from_dir.components().collect();
     let to_parts: Vec<_> = to_path.components().collect();
     let mut common = 0;
-    while common < from_parts.len() && common < to_parts.len() && from_parts[common] == to_parts[common] {
+    while common < from_parts.len()
+        && common < to_parts.len()
+        && from_parts[common] == to_parts[common]
+    {
         common += 1;
     }
     let mut rel = PathBuf::new();

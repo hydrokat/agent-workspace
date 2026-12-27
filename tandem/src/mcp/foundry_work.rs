@@ -51,42 +51,136 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct EmptyArgs {}
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct IdArgs { id: String }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct IdeaCreateArgs { title: String, text: String }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct IdeaUpdateArgs {
-    id: String, title: Option<String>, text: Option<String>, status: Option<String>,
-    verdict: Option<String>, effort: Option<String>, risks: Option<Vec<String>>,
-    options: Option<Vec<String>>, sprint: Option<String>, spec: Option<String>, task_ids: Option<Vec<String>>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyArgs {}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdArgs {
+    id: String,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct TaskListArgs {
-    repo_id: Option<String>, room_id: Option<String>, spec: Option<String>, sprint: Option<String>, status: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdeaCreateArgs {
+    title: String,
+    text: String,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct TaskCreateArgs {
-    title: String, code: Option<String>, spec: Option<String>, sprint: Option<String>,
-    repo_id: Option<String>, room_id: Option<String>, assignee: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdeaUpdateArgs {
+    id: String,
+    title: Option<String>,
+    text: Option<String>,
+    status: Option<String>,
+    verdict: Option<String>,
+    effort: Option<String>,
+    risks: Option<Vec<String>>,
+    options: Option<Vec<String>>,
+    sprint: Option<String>,
+    spec: Option<String>,
+    task_ids: Option<Vec<String>>,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct TaskUpdateArgs {
-    id: String, title: Option<String>, status: Option<String>, repo_id: Option<String>,
-    room_id: Option<String>, assignee: Option<String>, spec: Option<String>, sprint: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskListArgs {
+    repo_id: Option<String>,
+    room_id: Option<String>,
+    spec: Option<String>,
+    sprint: Option<String>,
+    status: Option<String>,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct QueryListArgs { status: Option<String>, repo_id: Option<String> }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct QueryCreateArgs {
-    prompt: String, #[serde(default)] options: Vec<String>, task: Option<String>, sprint: Option<String>,
-    repo_id: Option<String>, room_id: Option<String>, priority: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskCreateArgs {
+    title: String,
+    code: Option<String>,
+    spec: Option<String>,
+    sprint: Option<String>,
+    repo_id: Option<String>,
+    room_id: Option<String>,
+    assignee: Option<String>,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct QueryAnswerArgs { id: String, answer: String }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct QueryProgressArgs { id: String, progress_pct: u8 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct ActivityListArgs { repo_id: Option<String>, level: Option<String>, limit: Option<usize> }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct ActivityAppendArgs {
-    action: String, subject: Option<String>, level: Option<String>, repo_id: Option<String>, message: String,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskUpdateArgs {
+    id: String,
+    title: Option<String>,
+    status: Option<String>,
+    repo_id: Option<String>,
+    room_id: Option<String>,
+    assignee: Option<String>,
+    spec: Option<String>,
+    sprint: Option<String>,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct ActivityUpdateArgs { id: String, message: String }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct RepoAddArgs {
-    path: String, name: Option<String>, stack: Option<String>, branch: Option<String>, color: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryListArgs {
+    status: Option<String>,
+    repo_id: Option<String>,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct RepoUpdateArgs {
-    id: String, stack: Option<String>, branch: Option<String>, color: Option<String>, ci_status: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryCreateArgs {
+    prompt: String,
+    #[serde(default)]
+    options: Vec<String>,
+    task: Option<String>,
+    sprint: Option<String>,
+    repo_id: Option<String>,
+    room_id: Option<String>,
+    priority: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryAnswerArgs {
+    id: String,
+    answer: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryProgressArgs {
+    id: String,
+    progress_pct: u8,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityListArgs {
+    repo_id: Option<String>,
+    level: Option<String>,
+    limit: Option<usize>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityAppendArgs {
+    action: String,
+    subject: Option<String>,
+    level: Option<String>,
+    repo_id: Option<String>,
+    message: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityUpdateArgs {
+    id: String,
+    message: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoAddArgs {
+    path: String,
+    name: Option<String>,
+    stack: Option<String>,
+    branch: Option<String>,
+    color: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoUpdateArgs {
+    id: String,
+    stack: Option<String>,
+    branch: Option<String>,
+    color: Option<String>,
+    ci_status: Option<String>,
 }
 
 fn parse_idea_status(raw: &str) -> Result<IdeaStatus, (i64, String)> {
@@ -98,7 +192,6 @@ fn parse_task_status(raw: &str) -> Result<TaskStatus, (i64, String)> {
     serde_json::from_value(json!(raw.to_ascii_uppercase()))
         .map_err(|_| (ERR_INVALID_PARAMS, format!("invalid task status {raw:?}")))
 }
-
 
 fn with_id<R: crate::foundry::store::models::Record>(rec: &R) -> Value {
     let mut val = serde_json::to_value(rec).unwrap_or_else(|_| json!({}));
@@ -124,13 +217,19 @@ pub async fn call_tool<D: FoundryDb>(
         "foundry_idea_list" => {
             let _: EmptyArgs = parse_args(raw_args)?;
             let ideas = repo.list::<IdeaRecord>().await.map_err(internal)?;
-            Ok(ok_json(json!({ "ideas": ideas.iter().map(with_id).collect::<Vec<_>>() }), redaction))
+            Ok(ok_json(
+                json!({ "ideas": ideas.iter().map(with_id).collect::<Vec<_>>() }),
+                redaction,
+            ))
         }
         "foundry_idea_read" => {
             let args: IdArgs = parse_args(raw_args)?;
             match repo.get::<IdeaRecord>(&args.id).await.map_err(internal)? {
                 Some(idea) => Ok(ok_json(json!({ "idea": with_id(&idea) }), redaction)),
-                None => Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction)),
+                None => Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                )),
             }
         }
         "foundry_idea_create" => {
@@ -159,46 +258,102 @@ pub async fn call_tool<D: FoundryDb>(
                 created_at: repo.now(),
             };
             repo.put(idea.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.idea.create", &idea.id, json!({ "title": idea.title })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.idea.create",
+                    &idea.id,
+                    json!({ "title": idea.title }),
+                )
+                .await;
             Ok(ok_json(json!({ "idea": with_id(&idea) }), redaction))
         }
         "foundry_idea_update" => {
             let args: IdeaUpdateArgs = parse_args(raw_args)?;
             let Some(mut idea) = repo.get::<IdeaRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
-            if let Some(v) = args.title { idea.title = v; }
-            if let Some(v) = args.text { idea.text = v; }
-            if let Some(v) = args.status { idea.status = parse_idea_status(&v)?; }
-            if let Some(v) = args.verdict { idea.verdict = Some(v); }
-            if let Some(v) = args.effort { idea.effort = Some(v); }
-            if let Some(v) = args.risks { idea.risks = v; }
-            if let Some(v) = args.options { idea.options = v; }
-            if let Some(v) = args.sprint { idea.sprint = Some(v); }
-            if let Some(v) = args.spec { idea.spec = Some(v); }
-            if let Some(v) = args.task_ids { idea.task_ids = v; }
+            if let Some(v) = args.title {
+                idea.title = v;
+            }
+            if let Some(v) = args.text {
+                idea.text = v;
+            }
+            if let Some(v) = args.status {
+                idea.status = parse_idea_status(&v)?;
+            }
+            if let Some(v) = args.verdict {
+                idea.verdict = Some(v);
+            }
+            if let Some(v) = args.effort {
+                idea.effort = Some(v);
+            }
+            if let Some(v) = args.risks {
+                idea.risks = v;
+            }
+            if let Some(v) = args.options {
+                idea.options = v;
+            }
+            if let Some(v) = args.sprint {
+                idea.sprint = Some(v);
+            }
+            if let Some(v) = args.spec {
+                idea.spec = Some(v);
+            }
+            if let Some(v) = args.task_ids {
+                idea.task_ids = v;
+            }
             repo.put(idea.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.idea.update", &idea.id, json!({ "sprint": idea.sprint, "spec": idea.spec })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.idea.update",
+                    &idea.id,
+                    json!({ "sprint": idea.sprint, "spec": idea.spec }),
+                )
+                .await;
             Ok(ok_json(json!({ "idea": with_id(&idea) }), redaction))
         }
         "foundry_idea_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
-            repo.delete::<IdeaRecord>(&args.id).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.idea.delete", &args.id, json!({})).await;
+            repo.delete::<IdeaRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            let _ = repo
+                .audit(actor, "foundry.idea.delete", &args.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "deleted": args.id }), redaction))
         }
         "foundry_task_list" => {
             let args: TaskListArgs = parse_args(raw_args)?;
             let mut tasks = repo.list::<TaskRecord>().await.map_err(internal)?;
-            if let Some(r) = args.repo_id { tasks.retain(|t| t.repo_id.as_deref() == Some(r.as_str())); }
-            if let Some(r) = args.room_id { tasks.retain(|t| t.room_id.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&r))); }
-            if let Some(s) = args.spec { tasks.retain(|t| t.spec.as_deref() == Some(s.as_str())); }
-            if let Some(s) = args.sprint { tasks.retain(|t| t.sprint.as_deref() == Some(s.as_str())); }
+            if let Some(r) = args.repo_id {
+                tasks.retain(|t| t.repo_id.as_deref() == Some(r.as_str()));
+            }
+            if let Some(r) = args.room_id {
+                tasks.retain(|t| {
+                    t.room_id
+                        .as_deref()
+                        .is_some_and(|x| x.eq_ignore_ascii_case(&r))
+                });
+            }
+            if let Some(s) = args.spec {
+                tasks.retain(|t| t.spec.as_deref() == Some(s.as_str()));
+            }
+            if let Some(s) = args.sprint {
+                tasks.retain(|t| t.sprint.as_deref() == Some(s.as_str()));
+            }
             if let Some(st) = args.status {
                 let parsed = parse_task_status(&st)?;
                 tasks.retain(|t| t.status == parsed);
             }
-            Ok(ok_json(json!({ "tasks": tasks.iter().map(with_id).collect::<Vec<_>>() }), redaction))
+            Ok(ok_json(
+                json!({ "tasks": tasks.iter().map(with_id).collect::<Vec<_>>() }),
+                redaction,
+            ))
         }
         "foundry_task_create" => {
             let args: TaskCreateArgs = parse_args(raw_args)?;
@@ -239,33 +394,68 @@ pub async fn call_tool<D: FoundryDb>(
                 assignee: args.assignee,
             };
             repo.put(task.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.task.create", &id, json!({ "code": task.code, "room_id": task.room_id })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.task.create",
+                    &id,
+                    json!({ "code": task.code, "room_id": task.room_id }),
+                )
+                .await;
             Ok(ok_json(json!({ "task": with_id(&task) }), redaction))
         }
         "foundry_task_update" => {
             let args: TaskUpdateArgs = parse_args(raw_args)?;
             let Some(mut task) = repo.get::<TaskRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
-            if let Some(v) = args.title { task.title = v; }
-            if let Some(v) = args.status { task.status = parse_task_status(&v)?; }
-            if let Some(v) = args.repo_id { task.repo_id = Some(v); }
+            if let Some(v) = args.title {
+                task.title = v;
+            }
+            if let Some(v) = args.status {
+                task.status = parse_task_status(&v)?;
+            }
+            if let Some(v) = args.repo_id {
+                task.repo_id = Some(v);
+            }
             if let Some(v) = args.room_id {
                 let upper = v.to_ascii_uppercase();
-                if !valid_room(&upper) { return Err((ERR_INVALID_PARAMS, format!("invalid room_id {v:?}"))); }
+                if !valid_room(&upper) {
+                    return Err((ERR_INVALID_PARAMS, format!("invalid room_id {v:?}")));
+                }
                 task.room_id = Some(upper);
             }
-            if let Some(v) = args.assignee { task.assignee = Some(v); }
-            if let Some(v) = args.spec { task.spec = Some(v); }
-            if let Some(v) = args.sprint { task.sprint = Some(v); }
+            if let Some(v) = args.assignee {
+                task.assignee = Some(v);
+            }
+            if let Some(v) = args.spec {
+                task.spec = Some(v);
+            }
+            if let Some(v) = args.sprint {
+                task.sprint = Some(v);
+            }
             repo.put(task.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.task.update", &task.id, json!({ "status": task.status, "room_id": task.room_id })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.task.update",
+                    &task.id,
+                    json!({ "status": task.status, "room_id": task.room_id }),
+                )
+                .await;
             Ok(ok_json(json!({ "task": with_id(&task) }), redaction))
         }
         "foundry_task_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
-            repo.delete::<TaskRecord>(&args.id).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.task.delete", &args.id, json!({})).await;
+            repo.delete::<TaskRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            let _ = repo
+                .audit(actor, "foundry.task.delete", &args.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "deleted": args.id }), redaction))
         }
         "foundry_query_list" => {
@@ -273,10 +463,20 @@ pub async fn call_tool<D: FoundryDb>(
             let mut queries = repo.list::<QuestionRecord>().await.map_err(internal)?;
             if let Some(st) = args.status {
                 let upper = st.to_ascii_uppercase();
-                queries.retain(|q| serde_json::to_value(q.status).ok().and_then(|v| v.as_str().map(|s| s == upper)).unwrap_or(false));
+                queries.retain(|q| {
+                    serde_json::to_value(q.status)
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s == upper))
+                        .unwrap_or(false)
+                });
             }
-            if let Some(r) = args.repo_id { queries.retain(|q| q.repo_id.as_deref() == Some(r.as_str())); }
-            Ok(ok_json(json!({ "queries": queries.iter().map(with_id).collect::<Vec<_>>() }), redaction))
+            if let Some(r) = args.repo_id {
+                queries.retain(|q| q.repo_id.as_deref() == Some(r.as_str()));
+            }
+            Ok(ok_json(
+                json!({ "queries": queries.iter().map(with_id).collect::<Vec<_>>() }),
+                redaction,
+            ))
         }
         "foundry_query_create" => {
             let args: QueryCreateArgs = parse_args(raw_args)?;
@@ -307,28 +507,54 @@ pub async fn call_tool<D: FoundryDb>(
                 priority: args.priority.or_else(|| Some("P1".to_string())),
             };
             repo.put(q.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.query.create", &id, json!({ "repo_id": q.repo_id, "room_id": q.room_id })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.query.create",
+                    &id,
+                    json!({ "repo_id": q.repo_id, "room_id": q.room_id }),
+                )
+                .await;
             Ok(ok_json(json!({ "query": with_id(&q) }), redaction))
         }
         "foundry_query_answer" => {
             let args: QueryAnswerArgs = parse_args(raw_args)?;
-            let Some(mut q) = repo.get::<QuestionRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(mut q) = repo
+                .get::<QuestionRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
             q.answer = Some(args.answer);
             q.status = QuestionStatus::Processing;
             q.progress_pct = 10;
             repo.put(q.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.query.answer", &q.id, json!({})).await;
+            let _ = repo
+                .audit(actor, "foundry.query.answer", &q.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "query": with_id(&q) }), redaction))
         }
         "foundry_query_progress" => {
             let args: QueryProgressArgs = parse_args(raw_args)?;
             if args.progress_pct > 100 {
-                return Err((ERR_INVALID_PARAMS, "progress_pct must be 0..=100".to_string()));
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    "progress_pct must be 0..=100".to_string(),
+                ));
             }
-            let Some(mut q) = repo.get::<QuestionRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(mut q) = repo
+                .get::<QuestionRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
             q.progress_pct = args.progress_pct;
             if args.progress_pct >= 100 {
@@ -342,35 +568,58 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_query_resolve" => {
             let args: IdArgs = parse_args(raw_args)?;
-            let Some(mut q) = repo.get::<QuestionRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(mut q) = repo
+                .get::<QuestionRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
             q.status = QuestionStatus::Answered;
             q.progress_pct = 100;
             q.resolved_at = Some(repo.now());
             repo.put(q.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.query.resolve", &q.id, json!({})).await;
+            let _ = repo
+                .audit(actor, "foundry.query.resolve", &q.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "query": with_id(&q) }), redaction))
         }
         "foundry_query_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
-            repo.delete::<QuestionRecord>(&args.id).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.query.delete", &args.id, json!({})).await;
+            repo.delete::<QuestionRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            let _ = repo
+                .audit(actor, "foundry.query.delete", &args.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "deleted": args.id }), redaction))
         }
         "foundry_activity_list" => {
             let args: ActivityListArgs = parse_args(raw_args)?;
             let mut rows = repo.list::<AuditRecord>().await.map_err(internal)?;
             if let Some(ref r) = args.repo_id {
-                rows.retain(|a| a.details.get("repo_id").and_then(Value::as_str) == Some(r.as_str()));
+                rows.retain(|a| {
+                    a.details.get("repo_id").and_then(Value::as_str) == Some(r.as_str())
+                });
             }
             if let Some(ref lv) = args.level {
                 let up = lv.to_ascii_uppercase();
-                rows.retain(|a| a.details.get("level").and_then(Value::as_str).is_some_and(|x| x.eq_ignore_ascii_case(&up)));
+                rows.retain(|a| {
+                    a.details
+                        .get("level")
+                        .and_then(Value::as_str)
+                        .is_some_and(|x| x.eq_ignore_ascii_case(&up))
+                });
             }
             rows.sort_by(|a, b| b.at.total_cmp(&a.at));
             rows.truncate(args.limit.unwrap_or(50).clamp(1, MAX_LIST_LIMIT));
-            Ok(ok_json(json!({ "activities": rows.iter().map(with_id).collect::<Vec<_>>() }), redaction))
+            Ok(ok_json(
+                json!({ "activities": rows.iter().map(with_id).collect::<Vec<_>>() }),
+                redaction,
+            ))
         }
         "foundry_activity_append" => {
             let args: ActivityAppendArgs = parse_args(raw_args)?;
@@ -399,7 +648,10 @@ pub async fn call_tool<D: FoundryDb>(
         "foundry_activity_update" => {
             let args: ActivityUpdateArgs = parse_args(raw_args)?;
             let Some(mut row) = repo.get::<AuditRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
             if let Some(obj) = row.details.as_object_mut() {
                 obj.insert("message".to_string(), json!(args.message));
@@ -411,7 +663,9 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_activity_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
-            repo.delete::<AuditRecord>(&args.id).await.map_err(internal)?;
+            repo.delete::<AuditRecord>(&args.id)
+                .await
+                .map_err(internal)?;
             Ok(ok_json(json!({ "deleted": args.id }), redaction))
         }
         "foundry_activity_clear" => {
@@ -420,7 +674,9 @@ pub async fn call_tool<D: FoundryDb>(
             let mut cleared = 0usize;
             for row in rows {
                 if row.id.starts_with("act-") {
-                    repo.delete::<AuditRecord>(&row.id).await.map_err(internal)?;
+                    repo.delete::<AuditRecord>(&row.id)
+                        .await
+                        .map_err(internal)?;
                     cleared += 1;
                 }
             }
@@ -446,7 +702,10 @@ pub async fn call_tool<D: FoundryDb>(
                 }
             }
             stored.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(ok_json(json!({ "repos": stored.iter().map(with_id).collect::<Vec<_>>() }), redaction))
+            Ok(ok_json(
+                json!({ "repos": stored.iter().map(with_id).collect::<Vec<_>>() }),
+                redaction,
+            ))
         }
         "foundry_repo_add" => {
             let args: RepoAddArgs = parse_args(raw_args)?;
@@ -464,28 +723,60 @@ pub async fn call_tool<D: FoundryDb>(
                 is_symlink: true,
             };
             repo.put(rec.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.repo.add", &name, json!({ "path": rec.path })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.repo.add",
+                    &name,
+                    json!({ "path": rec.path }),
+                )
+                .await;
             Ok(ok_json(json!({ "repo": with_id(&rec) }), redaction))
         }
         "foundry_repo_update" => {
             let args: RepoUpdateArgs = parse_args(raw_args)?;
             let Some(mut rec) = repo.get::<RepoRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
-            if let Some(v) = args.stack { rec.stack = v; }
-            if let Some(v) = args.branch { rec.branch = v; }
-            if let Some(v) = args.color { rec.color = v; }
-            if let Some(v) = args.ci_status { rec.ci_status = v.to_ascii_uppercase(); }
+            if let Some(v) = args.stack {
+                rec.stack = v;
+            }
+            if let Some(v) = args.branch {
+                rec.branch = v;
+            }
+            if let Some(v) = args.color {
+                rec.color = v;
+            }
+            if let Some(v) = args.ci_status {
+                rec.ci_status = v.to_ascii_uppercase();
+            }
             repo.put(rec.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.repo.update", &rec.id, json!({ "ci_status": rec.ci_status })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.repo.update",
+                    &rec.id,
+                    json!({ "ci_status": rec.ci_status }),
+                )
+                .await;
             Ok(ok_json(json!({ "repo": with_id(&rec) }), redaction))
         }
         "foundry_repo_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
-            repo.delete::<RepoRecord>(&args.id).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.repo.delete", &args.id, json!({})).await;
+            repo.delete::<RepoRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            let _ = repo
+                .audit(actor, "foundry.repo.delete", &args.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "deleted": args.id }), redaction))
         }
-        other => Err((ERR_INVALID_PARAMS, format!("unknown foundry work tool: {other}"))),
+        other => Err((
+            ERR_INVALID_PARAMS,
+            format!("unknown foundry work tool: {other}"),
+        )),
     }
 }

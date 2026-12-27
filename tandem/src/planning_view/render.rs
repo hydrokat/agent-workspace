@@ -194,7 +194,11 @@ impl PlanningApp {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             (
-                format!("Status: {}  ·  {}", clean(&item.status), clean(&item.doc_id)),
+                format!(
+                    "Status: {}  ·  {}",
+                    clean(&item.status),
+                    clean(&item.doc_id)
+                ),
                 Style::default().fg(Color::Cyan),
             ),
             ("─".repeat(dw), Style::default().fg(Color::DarkGray)),
@@ -240,7 +244,10 @@ impl PlanningApp {
 
     fn render_footer(&mut self, x: u16, y: u16, width: u16, buf: &mut Buffer) {
         if self.commenting {
-            let prompt = format!("Comment> {}_  (Enter save · Esc cancel)", clean(&self.comment_input));
+            let prompt = format!(
+                "Comment> {}_  (Enter save · Esc cancel)",
+                clean(&self.comment_input)
+            );
             buf.set_string(
                 x,
                 y,
@@ -260,9 +267,10 @@ impl PlanningApp {
         self.btn_reload_hit = Some(Rect::new(rx, y, reload_btn.len() as u16, 1));
         let msg_x = rx + reload_btn.len() as u16 + 2;
         if msg_x < x + width {
-            let msg = self.status_msg.as_deref().unwrap_or(
-                "↑↓ select · J/K scroll · Tab/1-3 switch · q quit",
-            );
+            let msg = self
+                .status_msg
+                .as_deref()
+                .unwrap_or("↑↓ select · J/K scroll · Tab/1-3 switch · q quit");
             buf.set_string(
                 msg_x,
                 y,

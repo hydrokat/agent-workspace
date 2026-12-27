@@ -428,6 +428,12 @@ fn slot(index: u32, task: &str) -> AgentSlot {
         mood: "ok".into(),
         last_task: None,
         prs_merged: 0,
+        repo_id: None,
+        cli: None,
+        model: None,
+        tools: Vec::new(),
+        bubble: None,
+        convo_log: Vec::new(),
     }
 }
 
@@ -453,6 +459,9 @@ async fn running(fx: &Fixture) -> TaskScheduler<FakeFoundryDb> {
             branch_name: None,
             retry_count: 0,
             review_rounds: 0,
+            repo_id: None,
+            room_id: None,
+            assignee: None,
         })
         .await
         .unwrap();
@@ -617,6 +626,11 @@ async fn decided(
                 id: "slot-1".into(),
             },
             severity: Some(severity),
+            progress_pct: 0,
+            resolved_at: None,
+            repo_id: None,
+            room_id: None,
+            priority: None,
         })
         .await
         .unwrap();

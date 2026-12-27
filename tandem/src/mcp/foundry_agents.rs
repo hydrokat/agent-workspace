@@ -247,16 +247,16 @@ pub async fn call_tool<D: FoundryDb>(
             if !valid_cli(&args.cli) {
                 return Err((
                     ERR_INVALID_PARAMS,
-                    format!("invalid cli {:?}: choose agy, claude, or opencode", args.cli),
+                    format!(
+                        "invalid cli {:?}: choose agy, claude, or opencode",
+                        args.cli
+                    ),
                 ));
             }
             if let Some(ref model) = args.model
                 && !valid_model_name(model)
             {
-                return Err((
-                    ERR_INVALID_PARAMS,
-                    format!("invalid model name {model:?}"),
-                ));
+                return Err((ERR_INVALID_PARAMS, format!("invalid model name {model:?}")));
             }
             let room = args
                 .room
@@ -303,9 +303,7 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             }
-            let activity = args
-                .activity
-                .unwrap_or_else(|| format!("Active in {room}"));
+            let activity = args.activity.unwrap_or_else(|| format!("Active in {room}"));
             let slot = AgentSlot {
                 id: id.clone(),
                 slot_index,
@@ -361,7 +359,13 @@ pub async fn call_tool<D: FoundryDb>(
             slot.pid = None;
             slot.activity = "In Quarters (despawned)".to_string();
             slot.bubble = Some("dismissed".to_string());
-            push_convo(&mut slot, format!("Despawned: {}", args.reason.as_deref().unwrap_or("requested")));
+            push_convo(
+                &mut slot,
+                format!(
+                    "Despawned: {}",
+                    args.reason.as_deref().unwrap_or("requested")
+                ),
+            );
             repo.put(slot.clone())
                 .await
                 .map_err(|e| (ERR_INTERNAL, e.to_string()))?;

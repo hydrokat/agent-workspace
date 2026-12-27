@@ -595,7 +595,10 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Mode(args)) => {
             let target: LaunchMode = args.mode.into();
             let result = crate::commands::switch_mode(&workspace, &config, target)?;
-            println!("{}", serde_json::to_string(&result).map_err(anyhow::Error::from)?);
+            println!(
+                "{}",
+                serde_json::to_string(&result).map_err(anyhow::Error::from)?
+            );
         }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;
@@ -620,7 +623,11 @@ fn open_foundry(workspace: &Path, reduced_motion: bool, dashboard: bool) -> Resu
 }
 
 #[cfg(not(unix))]
-fn open_foundry(_workspace: &Path, _reduced_motion: bool, _dashboard: bool) -> Result<(), CliError> {
+fn open_foundry(
+    _workspace: &Path,
+    _reduced_motion: bool,
+    _dashboard: bool,
+) -> Result<(), CliError> {
     Err(anyhow::anyhow!("tandem foundry needs a Unix system").into())
 }
 

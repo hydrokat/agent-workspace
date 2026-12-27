@@ -623,6 +623,9 @@ fn task(id: &str, status: TaskStatus) -> TaskRecord {
         branch_name: Some("foundry/sprint-s-001-t-001".into()),
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -642,6 +645,15 @@ fn pull(rounds: u32, open: Option<u32>, ci: &str, staging: &str) -> PullRequestR
         review_rounds: rounds,
         open_review_issues: open,
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     }
 }
 

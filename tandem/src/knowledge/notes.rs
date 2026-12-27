@@ -7,13 +7,13 @@ use serde_json::json;
 
 use super::links::{extract_links, find_broken_links, rewrite_links_on_move};
 use super::search::{index_document, remove_document_chunks, search_kb};
-use crate::planning::markdown::heading_lines;
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::documents::{
     DocWriteOp, DocumentError, DocumentStore, ExpectedRevision, validate_doc_id,
 };
 use crate::foundry::store::models::{Actor, DocumentKind, DocumentMediaType, DocumentRecord};
 use crate::foundry::store::repo::Repo;
+use crate::planning::markdown::heading_lines;
 use crate::planning::templates::find_template_fields;
 
 pub const CATEGORIES: &[&str] = &[

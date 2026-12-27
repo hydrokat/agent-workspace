@@ -59,15 +59,21 @@ fn foundry_launch_builders_set_expected_tags_and_validate() {
     let coord = ws.join("coord");
     let dash = foundry_dashboard_launch(Some(&["tandem".to_string()]), Some(ws), true);
     assert_eq!(dash.kind, "foundry_dashboard");
-    assert_eq!(dash.env.get("TANDEM_FOUNDRY").map(String::as_str), Some("1"));
+    assert_eq!(
+        dash.env.get("TANDEM_FOUNDRY").map(String::as_str),
+        Some("1")
+    );
     assert!(dash.argv.contains(&"--dashboard".to_string()));
     assert!(dash.argv.contains(&"--reduced-motion".to_string()));
 
-    let orch = foundry_orchestrator_launch("claude", Some("claude-sonnet-5-6"), ws, &coord, None)
-        .unwrap();
+    let orch =
+        foundry_orchestrator_launch("claude", Some("claude-sonnet-5-6"), ws, &coord, None).unwrap();
     assert_eq!(orch.role, "orchestrator");
     assert_eq!(orch.kind, "agent");
-    assert_eq!(orch.env.get("TANDEM_FOUNDRY").map(String::as_str), Some("1"));
+    assert_eq!(
+        orch.env.get("TANDEM_FOUNDRY").map(String::as_str),
+        Some("1")
+    );
     assert_eq!(
         orch.env.get("TANDEM_ROLE").map(String::as_str),
         Some("orchestrator")

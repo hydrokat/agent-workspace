@@ -503,10 +503,7 @@ pub async fn exec_spec_action<D: crate::foundry::store::FoundryDb>(
             )
             .await
             .map_err(|e| PlanningError::Invalid(e.to_string()))?;
-            Ok((
-                json!({ "phase": dir, "task": task, "deleted": deleted }),
-                0,
-            ))
+            Ok((json!({ "phase": dir, "task": task, "deleted": deleted }), 0))
         }
         SpecAction::InProgress { note, clear } => {
             let doc_id = "specs/in-progress.md";

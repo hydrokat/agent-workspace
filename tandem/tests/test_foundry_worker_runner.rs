@@ -122,6 +122,12 @@ fn slot(index: u32, status: SlotStatus) -> AgentSlot {
         mood: "ok".into(),
         last_task: None,
         prs_merged: 0,
+        repo_id: None,
+        cli: None,
+        model: None,
+        tools: Vec::new(),
+        bubble: None,
+        convo_log: Vec::new(),
     }
 }
 

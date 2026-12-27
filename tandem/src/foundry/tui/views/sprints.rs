@@ -42,7 +42,10 @@ pub fn render_sprints(
         area.y,
         "SPRINT                    STATUS       BURNDOWN           TASKS",
         usize::from(area.width.saturating_sub(2)),
-        Style::default().bg(p.bg_header).fg(p.amber).add_modifier(Modifier::BOLD),
+        Style::default()
+            .bg(p.bg_header)
+            .fg(p.amber)
+            .add_modifier(Modifier::BOLD),
     );
 
     if sprints.is_empty() {
@@ -73,7 +76,11 @@ pub fn render_sprints(
         } else {
             prog.percent as f32
         };
-        let bg = if idx == selected { p.bg_elevated } else { p.bg_panel };
+        let bg = if idx == selected {
+            p.bg_elevated
+        } else {
+            p.bg_panel
+        };
         let line = format!(
             "{:<24} {:<12} {} {:>3.0}%   {done}/{total}",
             clean(id),
@@ -86,9 +93,14 @@ pub fn render_sprints(
             y,
             &line,
             usize::from(area.width.saturating_sub(2)),
-            Style::default().bg(bg).fg(if idx == selected { p.amber } else { p.white }),
+            Style::default()
+                .bg(bg)
+                .fg(if idx == selected { p.amber } else { p.white }),
         );
-        hits.push(Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1), Hit::Row(HIT_VIEW_ROW_BASE + idx));
+        hits.push(
+            Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1),
+            Hit::Row(HIT_VIEW_ROW_BASE + idx),
+        );
         y += 1;
     }
 
@@ -109,7 +121,7 @@ pub fn render_sprints(
         buf.set_stringn(
             area.x + 1,
             y,
-            &format!("ROOM WORKLOAD: {summary}"),
+            format!("ROOM WORKLOAD: {summary}"),
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_void).fg(p.cyan),
         );

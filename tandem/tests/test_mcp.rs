@@ -431,10 +431,11 @@ async fn mcp_spec_and_sprint_full_crud_and_worker_guards() {
         }),
     )
     .await;
-    let t1_rev: u64 = serde_json::from_str::<Value>(read_t1["result"]["content"][0]["text"].as_str().unwrap())
-        .unwrap()["revision"]
-        .as_u64()
-        .unwrap();
+    let t1_rev: u64 =
+        serde_json::from_str::<Value>(read_t1["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
 
     let del_task = call_json(
         &repo,
@@ -518,9 +519,15 @@ async fn mcp_spec_and_sprint_full_crud_and_worker_guards() {
         .to_string(),
     )
     .unwrap();
-    let refused_mode = handle_request(&parsed_mode, &repo, worker.clone(), &RedactContext::default(), None)
-        .await
-        .unwrap();
+    let refused_mode = handle_request(
+        &parsed_mode,
+        &repo,
+        worker.clone(),
+        &RedactContext::default(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(refused_mode.error.is_some());
 
     let parsed_del = parse_request_line(
@@ -560,10 +567,11 @@ async fn mcp_spec_and_sprint_full_crud_and_worker_guards() {
         }),
     )
     .await;
-    let impl_rev: u64 = serde_json::from_str::<Value>(show_rev["result"]["content"][0]["text"].as_str().unwrap())
-        .unwrap()["revision"]
-        .as_u64()
-        .unwrap();
+    let impl_rev: u64 =
+        serde_json::from_str::<Value>(show_rev["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
 
     let del_phase = call_json(
         &repo,
@@ -575,5 +583,8 @@ async fn mcp_spec_and_sprint_full_crud_and_worker_guards() {
         }),
     )
     .await;
-    assert_eq!(del_phase["result"]["isError"], false, "del_phase: {del_phase}");
+    assert_eq!(
+        del_phase["result"]["isError"], false,
+        "del_phase: {del_phase}"
+    );
 }

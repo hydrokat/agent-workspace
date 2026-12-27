@@ -811,7 +811,8 @@ pub async fn call_tool<D: FoundryDb>(
     let store = DocumentStore::new(repo.clone());
     let docs = StoreDocuments::new(store.clone(), actor.clone());
 
-    if super::tool_policy(name) == super::ToolPolicy::OrchestratorOrUser && is_foundry_worker(&actor)
+    if super::tool_policy(name) == super::ToolPolicy::OrchestratorOrUser
+        && is_foundry_worker(&actor)
     {
         let _ = repo
             .audit(
@@ -1114,9 +1115,10 @@ pub async fn call_tool<D: FoundryDb>(
                         .as_deref()
                         .ok_or((ERR_INVALID_PARAMS, "create requires 'end_date'".to_string()))?;
                     let cap = args.capacity_days.unwrap_or(10.0);
-                    let model = create_sprint_with_status(&docs, slug, title, start, end, cap, "open")
-                        .await
-                        .map_err(|e| (ERR_INVALID_PARAMS, e.to_string()))?;
+                    let model =
+                        create_sprint_with_status(&docs, slug, title, start, end, cap, "open")
+                            .await
+                            .map_err(|e| (ERR_INVALID_PARAMS, e.to_string()))?;
                     Ok(ok_json(
                         serde_json::to_value(model).map_err(|e| (ERR_INTERNAL, e.to_string()))?,
                         redaction,

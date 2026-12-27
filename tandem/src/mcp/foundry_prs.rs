@@ -27,18 +27,50 @@ pub fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct ListArgs { repo_id: Option<String>, state: Option<String>, merge_set: Option<String> }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct IdArgs { id: String }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct DiffArgs { id: String, max_chars: Option<usize> }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct UpdateArgs {
-    id: String, title: Option<String>, merge_set: Option<String>, merge_order: Option<u32>,
-    room_id: Option<String>, ci_status: Option<String>, review_status: Option<String>, diff_preview: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    repo_id: Option<String>,
+    state: Option<String>,
+    merge_set: Option<String>,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct MergeArgs {
-    id: String, expected_head_sha: String, #[serde(default)] force: bool, ack: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdArgs {
+    id: String,
 }
-#[derive(Debug, Deserialize)] #[serde(deny_unknown_fields)] struct MergeSetArgs { merge_set: String }
-
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffArgs {
+    id: String,
+    max_chars: Option<usize>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateArgs {
+    id: String,
+    title: Option<String>,
+    merge_set: Option<String>,
+    merge_order: Option<u32>,
+    room_id: Option<String>,
+    ci_status: Option<String>,
+    review_status: Option<String>,
+    diff_preview: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeArgs {
+    id: String,
+    expected_head_sha: String,
+    #[serde(default)]
+    force: bool,
+    ack: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeSetArgs {
+    merge_set: String,
+}
 
 fn with_id<R: crate::foundry::store::models::Record>(rec: &R) -> Value {
     let mut val = serde_json::to_value(rec).unwrap_or_else(|_| json!({}));
@@ -53,7 +85,10 @@ fn internal(e: impl std::fmt::Display) -> (i64, String) {
 }
 
 fn is_ci_pass(status: &str) -> bool {
-    matches!(status.to_ascii_uppercase().as_str(), "PASS" | "PASSED" | "SUCCESS")
+    matches!(
+        status.to_ascii_uppercase().as_str(),
+        "PASS" | "PASSED" | "SUCCESS"
+    )
 }
 
 fn is_approved(status: &str) -> bool {
@@ -92,28 +127,57 @@ pub async fn call_tool<D: FoundryDb>(
         "foundry_pr_list" => {
             let args: ListArgs = parse_args(raw_args)?;
             let mut prs = repo.list::<PullRequestRecord>().await.map_err(internal)?;
-            if let Some(r) = args.repo_id { prs.retain(|p| p.repo_id.as_deref() == Some(r.as_str())); }
-            if let Some(ms) = args.merge_set { prs.retain(|p| p.merge_set.as_deref() == Some(ms.as_str())); }
+            if let Some(r) = args.repo_id {
+                prs.retain(|p| p.repo_id.as_deref() == Some(r.as_str()));
+            }
+            if let Some(ms) = args.merge_set {
+                prs.retain(|p| p.merge_set.as_deref() == Some(ms.as_str()));
+            }
             if let Some(st) = args.state {
                 let up = st.to_ascii_uppercase();
-                prs.retain(|p| serde_json::to_value(p.state).ok().and_then(|v| v.as_str().map(|s| s == up)).unwrap_or(false));
+                prs.retain(|p| {
+                    serde_json::to_value(p.state)
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s == up))
+                        .unwrap_or(false)
+                });
             }
             prs.sort_by_key(|p| (p.merge_order.unwrap_or(u32::MAX), p.pr_number));
-            Ok(ok_json(json!({ "prs": prs.iter().map(with_id).collect::<Vec<_>>() }), redaction))
+            Ok(ok_json(
+                json!({ "prs": prs.iter().map(with_id).collect::<Vec<_>>() }),
+                redaction,
+            ))
         }
         "foundry_pr_read" => {
             let args: IdArgs = parse_args(raw_args)?;
-            match repo.get::<PullRequestRecord>(&args.id).await.map_err(internal)? {
+            match repo
+                .get::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            {
                 Some(pr) => Ok(ok_json(json!({ "pr": with_id(&pr) }), redaction)),
-                None => Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction)),
+                None => Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                )),
             }
         }
         "foundry_pr_diff" => {
             let args: DiffArgs = parse_args(raw_args)?;
-            let Some(pr) = repo.get::<PullRequestRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(pr) = repo
+                .get::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
-            let cap = args.max_chars.unwrap_or(MAX_TOOL_OUTPUT_CHARS).clamp(1, MAX_TOOL_OUTPUT_CHARS);
+            let cap = args
+                .max_chars
+                .unwrap_or(MAX_TOOL_OUTPUT_CHARS)
+                .clamp(1, MAX_TOOL_OUTPUT_CHARS);
             let raw = pr.diff_preview.unwrap_or_default();
             let truncated = raw.chars().count() > cap;
             let diff: String = raw.chars().take(cap).collect();
@@ -124,44 +188,94 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_pr_update" => {
             let args: UpdateArgs = parse_args(raw_args)?;
-            let Some(mut pr) = repo.get::<PullRequestRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(mut pr) = repo
+                .get::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
-            if let Some(v) = args.title { pr.title = Some(v); }
-            if let Some(v) = args.merge_set { pr.merge_set = if v.is_empty() { None } else { Some(v) }; }
-            if let Some(v) = args.merge_order { pr.merge_order = Some(v); }
+            if let Some(v) = args.title {
+                pr.title = Some(v);
+            }
+            if let Some(v) = args.merge_set {
+                pr.merge_set = if v.is_empty() { None } else { Some(v) };
+            }
+            if let Some(v) = args.merge_order {
+                pr.merge_order = Some(v);
+            }
             if let Some(v) = args.room_id {
                 let up = v.to_ascii_uppercase();
-                if !valid_room(&up) { return Err((ERR_INVALID_PARAMS, format!("invalid room_id {v:?}"))); }
+                if !valid_room(&up) {
+                    return Err((ERR_INVALID_PARAMS, format!("invalid room_id {v:?}")));
+                }
                 pr.room_id = Some(up);
             }
-            if let Some(v) = args.ci_status { pr.ci_status = v.to_ascii_uppercase(); }
-            if let Some(v) = args.review_status { pr.review_status = v.to_ascii_uppercase(); }
-            if let Some(v) = args.diff_preview { pr.diff_preview = Some(v); }
+            if let Some(v) = args.ci_status {
+                pr.ci_status = v.to_ascii_uppercase();
+            }
+            if let Some(v) = args.review_status {
+                pr.review_status = v.to_ascii_uppercase();
+            }
+            if let Some(v) = args.diff_preview {
+                pr.diff_preview = Some(v);
+            }
             repo.put(pr.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.pr.update", &pr.id, json!({ "merge_set": pr.merge_set })).await;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.pr.update",
+                    &pr.id,
+                    json!({ "merge_set": pr.merge_set }),
+                )
+                .await;
             Ok(ok_json(json!({ "pr": with_id(&pr) }), redaction))
         }
         "foundry_pr_approve" => {
             let args: IdArgs = parse_args(raw_args)?;
-            let Some(mut pr) = repo.get::<PullRequestRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(mut pr) = repo
+                .get::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
             if pr.state != PrState::Open {
-                return Ok(err_json(json!({ "error": "not_open", "id": args.id }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "not_open", "id": args.id }),
+                    redaction,
+                ));
             }
             pr.review_status = "APPROVED".to_string();
             repo.put(pr.clone()).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.pr.approve", &pr.id, json!({})).await;
+            let _ = repo
+                .audit(actor, "foundry.pr.approve", &pr.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "pr": with_id(&pr) }), redaction))
         }
         "foundry_pr_merge" => {
             let args: MergeArgs = parse_args(raw_args)?;
-            let Some(mut pr) = repo.get::<PullRequestRecord>(&args.id).await.map_err(internal)? else {
-                return Ok(err_json(json!({ "error": "not_found", "id": args.id }), redaction));
+            let Some(mut pr) = repo
+                .get::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
             };
             if pr.state != PrState::Open {
-                return Ok(err_json(json!({ "error": "not_open", "id": args.id }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "not_open", "id": args.id }),
+                    redaction,
+                ));
             }
             if pr.head_sha != args.expected_head_sha {
                 return Ok(err_json(
@@ -170,24 +284,28 @@ pub async fn call_tool<D: FoundryDb>(
                 ));
             }
             let ready = is_ci_pass(&pr.ci_status) && is_approved(&pr.review_status);
-            if !ready {
-                if !args.force || args.ack.as_deref().map(str::trim).unwrap_or("").is_empty() {
-                    return Ok(err_json(
-                        json!({
-                            "error": "not_ready",
-                            "ci_status": pr.ci_status,
-                            "review_status": pr.review_status,
-                            "hint": "All checks must be CI:PASS and APPROVED, or pass force:true with a non-empty ack reason."
-                        }),
-                        redaction,
-                    ));
-                }
+            if !ready
+                && (!args.force || args.ack.as_deref().map(str::trim).unwrap_or("").is_empty())
+            {
+                return Ok(err_json(
+                    json!({
+                        "error": "not_ready",
+                        "ci_status": pr.ci_status,
+                        "review_status": pr.review_status,
+                        "hint": "All checks must be CI:PASS and APPROVED, or pass force:true with a non-empty ack reason."
+                    }),
+                    redaction,
+                ));
             }
             mark_merged(
                 repo,
                 &mut pr,
                 actor,
-                if ready { "foundry.pr.merge" } else { "foundry.pr.force_merge" },
+                if ready {
+                    "foundry.pr.merge"
+                } else {
+                    "foundry.pr.force_merge"
+                },
                 json!({ "head_sha": args.expected_head_sha, "force": args.force, "ack": args.ack }),
             )
             .await?;
@@ -200,10 +318,16 @@ pub async fn call_tool<D: FoundryDb>(
                 .await
                 .map_err(internal)?
                 .into_iter()
-                .filter(|p| p.merge_set.as_deref() == Some(args.merge_set.as_str()) && p.state == PrState::Open)
+                .filter(|p| {
+                    p.merge_set.as_deref() == Some(args.merge_set.as_str())
+                        && p.state == PrState::Open
+                })
                 .collect();
             if set.is_empty() {
-                return Ok(err_json(json!({ "error": "empty_set", "merge_set": args.merge_set }), redaction));
+                return Ok(err_json(
+                    json!({ "error": "empty_set", "merge_set": args.merge_set }),
+                    redaction,
+                ));
             }
             set.sort_by_key(|p| (p.merge_order.unwrap_or(u32::MAX), p.pr_number));
             let blockers: Vec<Value> = set
@@ -237,8 +361,12 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_pr_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
-            repo.delete::<PullRequestRecord>(&args.id).await.map_err(internal)?;
-            let _ = repo.audit(actor, "foundry.pr.delete", &args.id, json!({})).await;
+            repo.delete::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            let _ = repo
+                .audit(actor, "foundry.pr.delete", &args.id, json!({}))
+                .await;
             Ok(ok_json(json!({ "deleted": args.id }), redaction))
         }
         other => Err((ERR_INVALID_PARAMS, format!("unknown pr tool: {other}"))),

@@ -215,7 +215,8 @@ pub fn switch_mode(
                 "already_active": true
             }));
         }
-        let saved_agents = terminate_for_mode_switch(&inspect, workspace, &config.state_dir, running)?;
+        let saved_agents =
+            terminate_for_mode_switch(&inspect, workspace, &config.state_dir, running)?;
         return Ok(serde_json::json!({
             "switched": true,
             "mode": if target == LaunchMode::Foundry { "foundry" } else { "tandem" },
@@ -668,7 +669,13 @@ pub fn foundry_orchestrator_launch(
         name: Some("Foundry Orchestrator".to_string()),
         idea: None,
     };
-    let mut launch = agent_launch(&spec, &coord_dir.to_string_lossy(), workspace, false, claude_dir);
+    let mut launch = agent_launch(
+        &spec,
+        &coord_dir.to_string_lossy(),
+        workspace,
+        false,
+        claude_dir,
+    );
     launch
         .env
         .insert("TANDEM_FOUNDRY".to_string(), "1".to_string());

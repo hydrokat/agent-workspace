@@ -126,7 +126,9 @@ pub fn append_review_comment(body: &str, comment: &str, timestamp: &str) -> Resu
         return Err("Comment cannot be empty.".to_string());
     }
     if cleaned.chars().count() > MAX_COMMENT_CHARS {
-        return Err(format!("Comment must be {MAX_COMMENT_CHARS} characters or fewer."));
+        return Err(format!(
+            "Comment must be {MAX_COMMENT_CHARS} characters or fewer."
+        ));
     }
     let entry = format!("- [{timestamp}] (user, open): {cleaned}");
     let lines: Vec<&str> = body.split('\n').collect();
@@ -142,7 +144,10 @@ pub fn append_review_comment(body: &str, comment: &str, timestamp: &str) -> Resu
         while insert_at > sec_idx + 1 && lines[insert_at - 1].trim().is_empty() {
             insert_at -= 1;
         }
-        let mut out: Vec<String> = lines[..insert_at].iter().map(|s| (*s).to_string()).collect();
+        let mut out: Vec<String> = lines[..insert_at]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         if insert_at == sec_idx + 1 {
             out.push(String::new());
         }
@@ -239,10 +244,7 @@ pub async fn load_from_docs<D: Documents>(
                     .file
                     .clone()
                     .unwrap_or_else(|| format!("specs/{}/{}.md", summary.dir, task.id));
-                let file_name = task_doc_id
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&task_doc_id);
+                let file_name = task_doc_id.rsplit('/').next().unwrap_or(&task_doc_id);
                 let task_body = files.get(file_name).cloned().unwrap_or_default();
                 snap.tasks.push(PlanningItem {
                     tab: PlanningTab::Tasks,
@@ -286,7 +288,9 @@ pub fn load_workspace(workspace: &Path) -> Result<PlanningSnapshot, String> {
 
 pub fn save_comment(workspace: &Path, doc_id: &str, comment: &str) -> Result<(), String> {
     if !valid_planning_doc_id(doc_id) {
-        return Err(format!("Refusing to comment on invalid document path: {doc_id}"));
+        return Err(format!(
+            "Refusing to comment on invalid document path: {doc_id}"
+        ));
     }
     let ts = current_timestamp();
     if database_is_in_charge(workspace) {
@@ -300,7 +304,8 @@ pub fn save_comment(workspace: &Path, doc_id: &str, comment: &str) -> Result<(),
         }
     }
     let target = workspace.join(doc_id);
-    let meta = std::fs::symlink_metadata(&target).map_err(|e| format!("Cannot read {doc_id}: {e}"))?;
+    let meta =
+        std::fs::symlink_metadata(&target).map_err(|e| format!("Cannot read {doc_id}: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(format!("Refusing to edit non-regular file: {doc_id}"));
     }

@@ -41,7 +41,15 @@ pub struct RightColumnState<'a> {
     pub focused: bool,
 }
 
-pub fn render_header(area: Rect, y: u16, buf: &mut Buffer, title: &str, right: &str, right_color: ratatui::style::Color, p: &Palette) {
+pub fn render_header(
+    area: Rect,
+    y: u16,
+    buf: &mut Buffer,
+    title: &str,
+    right: &str,
+    right_color: ratatui::style::Color,
+    p: &Palette,
+) {
     if y >= area.bottom() || area.width == 0 {
         return;
     }
@@ -171,7 +179,10 @@ pub fn render_overview(
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_void).fg(p.cyan),
         );
-        hits.push(Rect::new(area.x, y, area.width, 1), Hit::Row(HIT_TELEM_SPRINT));
+        hits.push(
+            Rect::new(area.x, y, area.width, 1),
+            Hit::Row(HIT_TELEM_SPRINT),
+        );
         y += 1;
     }
 
@@ -190,7 +201,10 @@ pub fn render_overview(
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_void).fg(p.cyan),
         );
-        hits.push(Rect::new(area.x, y, area.width, 1), Hit::Row(HIT_TELEM_SPEC));
+        hits.push(
+            Rect::new(area.x, y, area.width, 1),
+            Hit::Row(HIT_TELEM_SPEC),
+        );
         y += 1;
     }
 
@@ -209,7 +223,10 @@ pub fn render_overview(
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_void).fg(p.cyan),
         );
-        hits.push(Rect::new(area.x, y, area.width, 1), Hit::Row(HIT_TELEM_TASK));
+        hits.push(
+            Rect::new(area.x, y, area.width, 1),
+            Hit::Row(HIT_TELEM_TASK),
+        );
         y += 1;
     }
 
@@ -248,7 +265,13 @@ pub fn render_overview(
                 buf[(x, y)].set_symbol(" ").set_style(row_style);
             }
             let dot_color = parse_hex_color(&repo.color, p.cyan);
-            buf.set_stringn(area.x + 1, y, "●", 1, Style::default().bg(row_bg).fg(dot_color));
+            buf.set_stringn(
+                area.x + 1,
+                y,
+                "●",
+                1,
+                Style::default().bg(row_bg).fg(dot_color),
+            );
             let label = format!(" {} ({})", clean(&repo.name), clean(&repo.branch));
             buf.set_stringn(
                 area.x + 2,
@@ -270,10 +293,16 @@ pub fn render_overview(
                     y,
                     &ci,
                     usize::from(ci_w),
-                    Style::default().bg(row_bg).fg(ci_color).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .bg(row_bg)
+                        .fg(ci_color)
+                        .add_modifier(Modifier::BOLD),
                 );
             }
-            hits.push(Rect::new(area.x, y, area.width, 1), Hit::Row(HIT_REPO_BASE + idx));
+            hits.push(
+                Rect::new(area.x, y, area.width, 1),
+                Hit::Row(HIT_REPO_BASE + idx),
+            );
             y += 1;
         }
     }
@@ -283,8 +312,7 @@ pub fn render_overview(
         .slots
         .values()
         .filter(|s| {
-            state.repo_scope == "ALL"
-                || s.repo_id.as_deref().is_none_or(|r| r == state.repo_scope)
+            state.repo_scope == "ALL" || s.repo_id.as_deref().is_none_or(|r| r == state.repo_scope)
         })
         .collect();
     slots.sort_by_key(|s| s.slot_index);
@@ -314,7 +342,9 @@ pub fn render_overview(
             _ => p.slate,
         };
         for x in area.x..area.right() {
-            buf[(x, y)].set_symbol(" ").set_style(Style::default().bg(row_bg));
+            buf[(x, y)]
+                .set_symbol(" ")
+                .set_style(Style::default().bg(row_bg));
         }
         let room = clean(&slot.room);
         let name = clean(&slot.dwarf_name);

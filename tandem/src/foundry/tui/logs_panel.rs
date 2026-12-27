@@ -93,7 +93,13 @@ impl Default for LogRing {
 }
 
 impl LogRing {
-    pub fn push(&mut self, ts: impl Into<String>, level: LogLevel, repo: impl Into<String>, raw: &str) {
+    pub fn push(
+        &mut self,
+        ts: impl Into<String>,
+        level: LogLevel,
+        repo: impl Into<String>,
+        raw: &str,
+    ) {
         let ctx = RedactContext::from_env();
         let cleaned = redact(&clean(raw), &ctx).to_string();
         let entry = LogEntry {
@@ -193,7 +199,13 @@ pub fn render_logs(
     };
     let mut x = area.x + 1;
     let title = "REAL-TIME AGENT LOGS";
-    buf.set_stringn(x, area.y, title, usize::from(area.right().saturating_sub(x)), title_style);
+    buf.set_stringn(
+        x,
+        area.y,
+        title,
+        usize::from(area.right().saturating_sub(x)),
+        title_style,
+    );
     x = x.saturating_add(title.len() as u16 + 1);
 
     if repo_scope != "ALL" && x + 10 < area.right() {
@@ -253,7 +265,12 @@ pub fn render_logs(
         hits.push(Rect::new(ax, area.y, auto_w, 1), Hit::Row(10_099));
     }
 
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height.saturating_sub(1));
+    let body = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    );
     let bg = Style::default().bg(palette.bg_void).fg(palette.white);
     for y in body.y..body.bottom() {
         for bx in body.x..body.right() {
