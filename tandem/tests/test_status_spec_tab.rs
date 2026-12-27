@@ -283,3 +283,36 @@ fn test_responsive_task_title_truncation() {
 
     assert!(text.contains('…'));
 }
+
+#[test]
+fn old_data_is_shown_with_a_notice_and_no_data_is_not_called_empty() {
+    let notice = "Database not answering. Showing data from 14:02.";
+    let phase = Phase::new("p-059-demo", vec![Task::new("t-001", "One", "Pending")]);
+    let mut snapshot = StatusSnapshot {
+        phases: vec![phase.clone()],
+        ongoing_specs: vec![OngoingSpec {
+            phase,
+            next_up: false,
+        }],
+        planning_notice: Some(notice.to_string()),
+        ..Default::default()
+    };
+    let text = render_lines_to_text(&spec_tab::lines(&snapshot, 80), 80, 6);
+    assert!(
+        text.contains(notice) && text.contains("p-059-demo"),
+        "{text}"
+    );
+    let narrow = render_lines_to_text(&spec_tab::lines(&snapshot, 30), 30, 6);
+    assert!(narrow.contains("Showing data from 14:02."), "{narrow}");
+
+    snapshot.phases.clear();
+    snapshot.ongoing_specs.clear();
+    for lines in [
+        spec_tab::lines(&snapshot, 80),
+        tandem::status::sprint_tab::lines(&snapshot, 80),
+        tandem::status::task_tab::lines(&snapshot, 80),
+    ] {
+        let text = render_lines_to_text(&lines, 80, 6);
+        assert!(text.contains(notice) && !text.contains("No "), "{text}");
+    }
+}

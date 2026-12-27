@@ -6,6 +6,7 @@ import { ResponsiveAppShell } from "@/components/layout/responsive-app-shell";
 import { type NavTabId } from "@/components/layout/mobile-bottom-nav";
 import { AgentGrid } from "@/components/agents/agent-grid";
 import { StatusOverviewPanel } from "@/components/views/status-overview-panel";
+import { PlanningNotice } from "@/components/views/planning-notice";
 import { SprintProgressPanel } from "@/components/views/sprint-progress-panel";
 import { SpecProgressPanel } from "@/components/views/spec-progress-panel";
 import { TaskProgressPanel } from "@/components/views/task-progress-panel";
@@ -393,6 +394,12 @@ export default function DashboardPage() {
     />
   );
 
+  const planningNotice = snapshot?.snapshot?.planning_notice;
+  const planningUnknown =
+    Boolean(planningNotice) &&
+    !snapshot?.snapshot?.phases?.length &&
+    !snapshot?.snapshot?.sprint;
+
   const unreadQueries = snapshot?.snapshot?.queries?.length || 0;
 
   const terminalVisible =
@@ -517,6 +524,8 @@ export default function DashboardPage() {
 
       {/* Main Content Panels */}
       <div className="flex flex-col gap-6">
+        <PlanningNotice notice={planningNotice} />
+
         {/* Status view: AgentGrid + StatusOverviewPanel */}
         {((desktopTab === "status" && isDesktop) || activeTab === "status") && (
           <div className="flex flex-col gap-6">
@@ -531,11 +540,13 @@ export default function DashboardPage() {
         )}
 
         {/* Sprint view */}
-        {((desktopTab === "sprint" && isDesktop) || (activeTab === "work" && desktopTab === "sprint")) &&
+        {!planningUnknown &&
+          ((desktopTab === "sprint" && isDesktop) || (activeTab === "work" && desktopTab === "sprint")) &&
           renderSprint()}
 
         {/* Spec view */}
-        {((desktopTab === "spec" && isDesktop) || (activeTab === "work" && desktopTab === "spec")) && (
+        {!planningUnknown &&
+          ((desktopTab === "spec" && isDesktop) || (activeTab === "work" && desktopTab === "spec")) && (
           <SpecProgressPanel
             phases={snapshot?.snapshot?.phases}
             ongoingSpecs={snapshot?.snapshot?.ongoing_specs}
@@ -543,7 +554,8 @@ export default function DashboardPage() {
         )}
 
         {/* Task view */}
-        {((desktopTab === "task" && isDesktop) || (activeTab === "work" && desktopTab === "task")) && (
+        {!planningUnknown &&
+          ((desktopTab === "task" && isDesktop) || (activeTab === "work" && desktopTab === "task")) && (
           <TaskProgressPanel
             claims={snapshot?.snapshot?.claims}
             ongoingTasks={snapshot?.snapshot?.ongoing_tasks}
@@ -551,7 +563,7 @@ export default function DashboardPage() {
         )}
 
         {/* Mobile "work" combined view */}
-        {activeTab === "work" && !["sprint", "spec", "task"].includes(desktopTab) && (
+        {!planningUnknown && activeTab === "work" && !["sprint", "spec", "task"].includes(desktopTab) && (
           <div className="flex flex-col gap-6">
             {renderSprint()}
             <SpecProgressPanel

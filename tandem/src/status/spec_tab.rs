@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 
 use crate::sanitize::clean;
 use crate::snapshot::StatusSnapshot;
-use crate::status::render::bar;
+use crate::status::render::{bar, with_planning_notice};
 
 fn truncate_with_ellipsis(text: &str, max_len: usize) -> String {
     if max_len == 0 {
@@ -21,6 +21,10 @@ fn truncate_with_ellipsis(text: &str, max_len: usize) -> String {
 }
 
 pub fn lines(snapshot: &StatusSnapshot, width: u16) -> Vec<Line<'static>> {
+    with_planning_notice(snapshot, width, body(snapshot, width))
+}
+
+fn body(snapshot: &StatusSnapshot, width: u16) -> Vec<Line<'static>> {
     if snapshot.ongoing_specs.is_empty() {
         return vec![Line::from(vec![Span::styled(
             "No ongoing spec.",

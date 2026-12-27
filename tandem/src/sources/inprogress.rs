@@ -24,8 +24,10 @@ pub fn parse_in_progress(path: &Path) -> Vec<InProgressEntry> {
     if file.by_ref().take(MAX_BYTES).read_to_end(&mut buf).is_err() {
         return Vec::new();
     }
-    let text = String::from_utf8_lossy(&buf);
+    parse_in_progress_text(&String::from_utf8_lossy(&buf))
+}
 
+pub fn parse_in_progress_text(text: &str) -> Vec<InProgressEntry> {
     let mut entries = Vec::new();
     let mut current: Option<(String, String, BTreeMap<String, String>)> = None;
 

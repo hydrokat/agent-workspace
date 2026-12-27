@@ -4,19 +4,20 @@ use std::sync::Arc;
 use tandem::factory::approval::Caller;
 use tandem::factory::model::Run;
 use tandem::factory::store::FactoryStore;
-use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
 use tandem::foundry::store::models::{
     Actor, ActorKind, DocumentKind, DocumentMediaType, TaskStatus,
 };
 use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::{MarkdownSync, Section, WriteBack};
+use tandem::foundry::store::{FakeFoundryDb, FoundryDb};
 use tandem::knowledge::notes::add_note;
 use tandem::planning::StoreDocuments;
 use tandem::planning::import::export_specs_to_store;
 use tandem::planning::specs::{new_phase, new_task};
 use tandem::planning::sprints::create_sprint;
-use tandem::sources::specs::load_phases_from_store;
+use tandem::sources::planning::PlanningText;
+use tandem::sources::specs::Phase;
 
 fn agent(name: &str) -> Actor {
     Actor {
@@ -33,6 +34,13 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+async fn stored_phases<D: FoundryDb>(store: &DocumentStore<D>) -> Vec<Phase> {
+    let docs = store.list_prefix("specs/", false).await.unwrap();
+    PlanningText::from_documents(docs.into_iter().map(|d| (d.id, d.body)))
+        .view()
+        .phases
 }
 
 #[tokio::test]
@@ -89,7 +97,7 @@ async fn tandem_foundry_and_factory_share_one_store_and_detect_conflicts() {
         .unwrap();
     assert!(new_rev >= 2);
 
-    let phases = load_phases_from_store(&docs).await.unwrap();
+    let phases = stored_phases(&doc_store).await;
     assert_eq!(phases.len(), 1);
     let found_task = phases[0].tasks.iter().find(|t| t.id == task_id).unwrap();
     assert_eq!(found_task.status, "In Progress");
@@ -161,7 +169,7 @@ async fn tandem_foundry_and_factory_share_one_store_and_detect_conflicts() {
         exported.phase_dir
     );
 
-    let after_handoff = load_phases_from_store(&docs).await.unwrap();
+    let after_handoff = stored_phases(&doc_store).await;
     assert_eq!(after_handoff.len(), 2);
 
     let _ = fs::remove_dir_all(&workspace);

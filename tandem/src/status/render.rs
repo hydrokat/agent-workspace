@@ -1,6 +1,8 @@
 use crate::sanitize::clean;
 use crate::snapshot::StatusSnapshot;
 use crate::sources::gitinfo::GitInfo;
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -245,6 +247,36 @@ pub fn in_progress_text(s: &StatusSnapshot) -> String {
     }
 
     lines.join("\n")
+}
+
+/// Puts the notice about old data above `body`, or in place of it when there is no data at all.
+pub fn with_planning_notice(
+    snapshot: &StatusSnapshot,
+    width: u16,
+    body: Vec<Line<'static>>,
+) -> Vec<Line<'static>> {
+    let Some(notice) = snapshot.planning_notice.as_deref() else {
+        return body;
+    };
+    let mut lines = planning_notice_lines(notice, width);
+    if !(snapshot.phases.is_empty() && snapshot.sprint.is_none()) {
+        lines.extend(body);
+    }
+    lines
+}
+
+pub fn planning_notice_lines(notice: &str, width: u16) -> Vec<Line<'static>> {
+    let text = format!("⚠ {notice}");
+    let parts = match text.split_once(". ") {
+        Some((first, rest)) if UnicodeWidthStr::width(text.as_str()) > usize::from(width) => {
+            vec![format!("{first}."), format!("  {rest}")]
+        }
+        _ => vec![text],
+    };
+    parts
+        .into_iter()
+        .map(|part| Line::styled(part, Style::default().fg(Color::Yellow)))
+        .collect()
 }
 
 pub fn phases_text(s: &StatusSnapshot) -> String {

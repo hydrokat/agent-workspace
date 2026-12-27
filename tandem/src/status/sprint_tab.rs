@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use crate::sanitize::clean;
 use crate::snapshot::StatusSnapshot;
 use crate::sources::ongoing::phase_matches;
-use crate::status::render::{bar, days_left};
+use crate::status::render::{bar, days_left, with_planning_notice};
 
 fn format_date(d: &str) -> String {
     if let Ok(date) = chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d") {
@@ -57,6 +57,10 @@ fn truncate_with_ellipsis(text: &str, max_len: usize) -> String {
 }
 
 pub fn lines(snapshot: &StatusSnapshot, width: u16) -> Vec<Line<'static>> {
+    with_planning_notice(snapshot, width, body(snapshot, width))
+}
+
+fn body(snapshot: &StatusSnapshot, width: u16) -> Vec<Line<'static>> {
     let Some(sprint) = snapshot.sprint.as_ref() else {
         return vec![Line::from(vec![Span::styled(
             "No active sprint. Plan one with /pm-new-sprint.",

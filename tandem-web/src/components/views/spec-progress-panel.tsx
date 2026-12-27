@@ -98,6 +98,9 @@ export function SpecProgressPanel({
                     {phase.title && (
                       <span className="text-xs text-muted-foreground">{phase.title}</span>
                     )}
+                    {phase.warning && (
+                      <span className="text-[11px] text-amber-500">{phase.warning}</span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3 text-muted-foreground font-mono text-[11px]">
