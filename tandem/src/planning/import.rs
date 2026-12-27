@@ -92,29 +92,36 @@ fn classify_file(rel: &str) -> Option<(DocumentKind, DocumentMediaType)> {
     Some((kind, media))
 }
 
-struct ScannedEntry {
-    rel: String,
-    kind: DocumentKind,
-    media_type: DocumentMediaType,
-    body: String,
+pub(crate) struct ScannedEntry {
+    pub rel: String,
+    pub kind: DocumentKind,
+    pub media_type: DocumentMediaType,
+    pub body: String,
 }
 
-fn scan_dir(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    total_files: &mut usize,
-    entries: &mut Vec<ScannedEntry>,
-    skipped: &mut Vec<String>,
-    refused: &mut Vec<RefusedFile>,
-) {
+#[derive(Default)]
+pub(crate) struct Scan {
+    pub entries: Vec<ScannedEntry>,
+    pub skipped: Vec<String>,
+    pub refused: Vec<RefusedFile>,
+    total_files: usize,
+}
+
+/// Reads the documents under `workspace/folder` without following links.
+pub(crate) fn scan_folder(workspace: &Path, folder: &str) -> Scan {
+    let mut scan = Scan::default();
+    scan_dir(workspace, &workspace.join(folder), 0, &mut scan);
+    scan
+}
+
+fn scan_dir(root: &Path, dir: &Path, depth: usize, scan: &mut Scan) {
     if depth > MAX_IMPORT_DEPTH {
         let rel = dir
             .strip_prefix(root)
             .unwrap_or(dir)
             .to_string_lossy()
             .replace('\\', "/");
-        refused.push(RefusedFile {
+        scan.refused.push(RefusedFile {
             path: rel,
             reason: format!("exceeds maximum directory depth ({MAX_IMPORT_DEPTH})"),
         });
@@ -129,7 +136,7 @@ fn scan_dir(
             .unwrap_or(dir)
             .to_string_lossy()
             .replace('\\', "/");
-        refused.push(RefusedFile {
+        scan.refused.push(RefusedFile {
             path: rel,
             reason: "symlinked directory refused".to_string(),
         });
@@ -148,79 +155,71 @@ fn scan_dir(
             .to_string_lossy()
             .replace('\\', "/");
         let Ok(meta) = fs::symlink_metadata(&path) else {
-            refused.push(RefusedFile {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: "unreadable metadata".to_string(),
             });
             continue;
         };
         if meta.file_type().is_symlink() {
-            refused.push(RefusedFile {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: "symlink refused".to_string(),
             });
             continue;
         }
         if meta.is_dir() {
-            scan_dir(
-                root,
-                &path,
-                depth + 1,
-                total_files,
-                entries,
-                skipped,
-                refused,
-            );
+            scan_dir(root, &path, depth + 1, scan);
             continue;
         }
         if is_known_junk(name) {
-            skipped.push(rel);
+            scan.skipped.push(rel);
             continue;
         }
         if !meta.is_file() {
-            refused.push(RefusedFile {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: "not a regular file".to_string(),
             });
             continue;
         }
-        *total_files += 1;
-        if *total_files > MAX_IMPORT_FILES {
-            refused.push(RefusedFile {
+        scan.total_files += 1;
+        if scan.total_files > MAX_IMPORT_FILES {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: format!("exceeds maximum import file count ({MAX_IMPORT_FILES})"),
             });
             continue;
         }
         if let Err(err) = validate_doc_id(&rel) {
-            refused.push(RefusedFile {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: err.to_string(),
             });
             continue;
         }
         let Some((kind, media_type)) = classify_file(&rel) else {
-            refused.push(RefusedFile {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: "unsupported file type".to_string(),
             });
             continue;
         };
         if meta.len() > MAX_DOCUMENT_BYTES as u64 {
-            refused.push(RefusedFile {
+            scan.refused.push(RefusedFile {
                 path: rel,
                 reason: format!("file exceeds {MAX_DOCUMENT_BYTES} bytes"),
             });
             continue;
         }
         match fs::read_to_string(&path) {
-            Ok(body) => entries.push(ScannedEntry {
+            Ok(body) => scan.entries.push(ScannedEntry {
                 rel,
                 kind,
                 media_type,
                 body,
             }),
-            Err(err) => refused.push(RefusedFile {
+            Err(err) => scan.refused.push(RefusedFile {
                 path: rel,
                 reason: format!("invalid UTF-8 or unreadable: {err}"),
             }),
@@ -234,25 +233,16 @@ pub async fn import_workspace<D: FoundryDb>(
     actor: Actor,
     dry_run: bool,
 ) -> Result<ImportReport, crate::planning::PlanningError> {
-    let mut entries = Vec::new();
-    let mut skipped = Vec::new();
-    let mut refused = Vec::new();
-    let mut total_files = 0usize;
-
+    let mut scan = Scan::default();
     for folder in IMPORT_ROOTS {
-        let dir = workspace.join(folder);
-        if dir.exists() || fs::symlink_metadata(&dir).is_ok() {
-            scan_dir(
-                workspace,
-                &dir,
-                0,
-                &mut total_files,
-                &mut entries,
-                &mut skipped,
-                &mut refused,
-            );
-        }
+        scan_dir(workspace, &workspace.join(folder), 0, &mut scan);
     }
+    let Scan {
+        entries,
+        skipped,
+        refused,
+        ..
+    } = scan;
 
     let redaction = RedactContext::from_env();
     let mut secret_findings = Vec::new();

@@ -661,6 +661,9 @@ fn scan_high_entropy_line(line: &str, base_offset: usize, spans: &mut Vec<Span>)
 }
 
 fn is_plain_identifier(s: &str) -> bool {
+    if s.bytes().all(|b| b.is_ascii_lowercase() || b == b'/') {
+        return true;
+    }
     let has_sep = s.contains('_') || s.contains('-');
     if !has_sep {
         return false;
