@@ -1,0 +1,463 @@
+//! Foundry MCP tools for agent lifecycle: list, spawn, despawn, dispatch, and redacted logs.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::protocol::{ERR_INTERNAL, ERR_INVALID_PARAMS};
+use super::tools::{err_json, ok_json, parse_args};
+use crate::factory::redact::RedactContext;
+use crate::foundry::store::FoundryDb;
+use crate::foundry::store::models::{Actor, AgentSlot, FOUNDRY_ROOMS, SlotRole, SlotStatus};
+use crate::foundry::store::repo::Repo;
+
+pub const ALLOWED_CLIS: [&str; 3] = ["agy", "claude", "opencode"];
+const MAX_MODEL_LEN: usize = 80;
+const MAX_CONVO_LOG: usize = 200;
+const MAX_LOG_LINES: usize = 500;
+
+pub fn valid_cli(cli: &str) -> bool {
+    ALLOWED_CLIS.contains(&cli)
+}
+
+pub fn valid_model_name(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MAX_MODEL_LEN
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
+pub fn valid_room(room: &str) -> bool {
+    FOUNDRY_ROOMS.contains(&room)
+}
+
+pub fn default_room_for_role(role: &str) -> &'static str {
+    let low = role.to_ascii_lowercase();
+    if low.contains("review") || low.contains("sec") || low.contains("hotfix") {
+        "BASTION"
+    } else if low.contains("design") || low.contains("ux") || low.contains("front") {
+        "WORKSHOP"
+    } else if low.contains("research") || low.contains("data") || low.contains("doc") {
+        "ARCHIVES"
+    } else if low.contains("release") || low.contains("demo") || low.contains("integrator") {
+        "DEPOT"
+    } else if low.contains("scrum") || low.contains("pm") || low.contains("orchestrator") {
+        "TAVERN"
+    } else {
+        "FORGE"
+    }
+}
+
+pub fn tool_definitions() -> Vec<Value> {
+    let ro = json!({ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false });
+    let wr = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false });
+    let ds = json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false });
+    vec![
+        json!({
+            "name": "foundry_agent_list",
+            "description": "List Foundry agent slots with role, CLI, model, tools, repo, room, status, and task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "repo_id": { "type": "string" }, "room": { "type": "string" } },
+                "additionalProperties": false
+            },
+            "annotations": ro
+        }),
+        json!({
+            "name": "foundry_agent_spawn",
+            "description": "Spawn a Foundry worker agent choosing CLI (agy|claude|opencode), model, role, tools, repo, and room. Enforces max_workers.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "cli": { "type": "string", "enum": ["agy", "claude", "opencode"] },
+                    "model": { "type": "string" },
+                    "role": { "type": "string" },
+                    "dwarf_name": { "type": "string" },
+                    "tools": { "type": "array", "items": { "type": "string" } },
+                    "repo_id": { "type": "string" },
+                    "room": { "type": "string", "enum": ["FORGE", "WORKSHOP", "ARCHIVES", "TAVERN", "DEPOT", "BASTION"] },
+                    "task_id": { "type": "string" },
+                    "activity": { "type": "string" }
+                },
+                "required": ["cli", "role"],
+                "additionalProperties": false
+            },
+            "annotations": wr
+        }),
+        json!({
+            "name": "foundry_agent_despawn",
+            "description": "Terminate/despawn a Foundry agent slot and release its current task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            },
+            "annotations": ds
+        }),
+        json!({
+            "name": "foundry_agent_dispatch",
+            "description": "Dispatch one Foundry agent (or 'all') to a target room with optional task, bubble, and activity text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string" },
+                    "room": { "type": "string", "enum": ["FORGE", "WORKSHOP", "ARCHIVES", "TAVERN", "DEPOT", "BASTION"] },
+                    "task_id": { "type": "string" },
+                    "bubble": { "type": "string" },
+                    "activity": { "type": "string" }
+                },
+                "required": ["target", "room"],
+                "additionalProperties": false
+            },
+            "annotations": wr
+        }),
+        json!({
+            "name": "foundry_agent_logs",
+            "description": "Read bounded, redacted recent log/conversation lines for a Foundry agent slot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string" },
+                    "lines": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            },
+            "annotations": ro
+        }),
+    ]
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    #[serde(default)]
+    repo_id: Option<String>,
+    #[serde(default)]
+    room: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpawnArgs {
+    #[serde(default)]
+    id: Option<String>,
+    cli: String,
+    #[serde(default)]
+    model: Option<String>,
+    role: String,
+    #[serde(default)]
+    dwarf_name: Option<String>,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    repo_id: Option<String>,
+    #[serde(default)]
+    room: Option<String>,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    activity: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DespawnArgs {
+    target: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DispatchArgs {
+    target: String,
+    room: String,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    bubble: Option<String>,
+    #[serde(default)]
+    activity: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogsArgs {
+    target: String,
+    #[serde(default)]
+    lines: Option<usize>,
+}
+
+fn with_id<R: crate::foundry::store::models::Record>(rec: &R) -> Value {
+    let mut val = serde_json::to_value(rec).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("id".to_string(), json!(rec.id()));
+    }
+    val
+}
+
+fn find_slot<'a>(slots: &'a [AgentSlot], target: &str) -> Option<&'a AgentSlot> {
+    let idx = target.parse::<u32>().ok();
+    slots.iter().find(|s| {
+        s.id == target
+            || s.dwarf_name.eq_ignore_ascii_case(target)
+            || idx.is_some_and(|i| s.slot_index == i)
+    })
+}
+
+fn push_convo(slot: &mut AgentSlot, line: String) {
+    slot.convo_log.insert(0, line);
+    if slot.convo_log.len() > MAX_CONVO_LOG {
+        slot.convo_log.truncate(MAX_CONVO_LOG);
+    }
+}
+
+pub async fn call_tool<D: FoundryDb>(
+    name: &str,
+    raw_args: Value,
+    repo: &Repo<D>,
+    actor: Actor,
+    redaction: &RedactContext,
+) -> Result<Value, (i64, String)> {
+    match name {
+        "foundry_agent_list" => {
+            let args: ListArgs = parse_args(raw_args)?;
+            let mut slots = repo
+                .list::<AgentSlot>()
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            if let Some(ref rid) = args.repo_id {
+                slots.retain(|s| s.repo_id.as_deref() == Some(rid.as_str()));
+            }
+            if let Some(ref rm) = args.room {
+                slots.retain(|s| s.room.eq_ignore_ascii_case(rm));
+            }
+            slots.sort_by_key(|s| s.slot_index);
+            let list: Vec<Value> = slots.iter().map(with_id).collect();
+            Ok(ok_json(json!({ "agents": list }), redaction))
+        }
+        "foundry_agent_spawn" => {
+            let args: SpawnArgs = parse_args(raw_args)?;
+            if !valid_cli(&args.cli) {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    format!("invalid cli {:?}: choose agy, claude, or opencode", args.cli),
+                ));
+            }
+            if let Some(ref model) = args.model
+                && !valid_model_name(model)
+            {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    format!("invalid model name {model:?}"),
+                ));
+            }
+            let room = args
+                .room
+                .as_deref()
+                .map(|r| r.to_ascii_uppercase())
+                .unwrap_or_else(|| default_room_for_role(&args.role).to_string());
+            if !valid_room(&room) {
+                return Err((ERR_INVALID_PARAMS, format!("invalid room {room:?}")));
+            }
+            let state = repo
+                .factory_state()
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let slots = repo
+                .list::<AgentSlot>()
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let active = slots
+                .iter()
+                .filter(|s| s.status != SlotStatus::TerminatedQuarters)
+                .count() as u32;
+            if active >= state.max_workers {
+                return Ok(err_json(
+                    json!({
+                        "error": "max_workers_reached",
+                        "active": active,
+                        "max_workers": state.max_workers
+                    }),
+                    redaction,
+                ));
+            }
+            let slot_index = slots
+                .iter()
+                .map(|s| s.slot_index)
+                .max()
+                .map_or(0, |m| m + 1);
+            let id = args
+                .id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("agent-{:02}", slot_index + 1));
+            if slots.iter().any(|s| s.id == id) {
+                return Ok(err_json(
+                    json!({ "error": "already_exists", "id": id }),
+                    redaction,
+                ));
+            }
+            let activity = args
+                .activity
+                .unwrap_or_else(|| format!("Active in {room}"));
+            let slot = AgentSlot {
+                id: id.clone(),
+                slot_index,
+                dwarf_name: args.dwarf_name.unwrap_or_else(|| id.clone()),
+                dwarf_role: args.role.clone(),
+                tech_role: args.role.clone(),
+                role: SlotRole::for_tech_role(&args.role),
+                status: SlotStatus::WakingUp,
+                current_task: args.task_id,
+                pid: None,
+                heartbeat_at: Some(repo.now()),
+                room: room.clone(),
+                pos_x: 0,
+                pos_y: 0,
+                activity,
+                mood: "focused".to_string(),
+                last_task: None,
+                prs_merged: 0,
+                repo_id: args.repo_id,
+                cli: Some(args.cli),
+                model: args.model,
+                tools: args.tools,
+                bubble: Some("ready!".to_string()),
+                convo_log: vec![format!("Spawned in {room}")],
+            };
+            repo.put(slot.clone())
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.agent.spawn",
+                    &id,
+                    json!({ "cli": slot.cli, "model": slot.model, "room": room, "repo_id": slot.repo_id }),
+                )
+                .await;
+            Ok(ok_json(json!({ "agent": with_id(&slot) }), redaction))
+        }
+        "foundry_agent_despawn" => {
+            let args: DespawnArgs = parse_args(raw_args)?;
+            let slots = repo
+                .list::<AgentSlot>()
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let Some(mut slot) = find_slot(&slots, &args.target).cloned() else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "target": args.target }),
+                    redaction,
+                ));
+            };
+            slot.last_task = slot.current_task.take().or(slot.last_task);
+            slot.status = SlotStatus::TerminatedQuarters;
+            slot.pid = None;
+            slot.activity = "In Quarters (despawned)".to_string();
+            slot.bubble = Some("dismissed".to_string());
+            push_convo(&mut slot, format!("Despawned: {}", args.reason.as_deref().unwrap_or("requested")));
+            repo.put(slot.clone())
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.agent.despawn",
+                    &slot.id,
+                    json!({ "reason": args.reason }),
+                )
+                .await;
+            Ok(ok_json(json!({ "agent": with_id(&slot) }), redaction))
+        }
+        "foundry_agent_dispatch" => {
+            let args: DispatchArgs = parse_args(raw_args)?;
+            let room = args.room.to_ascii_uppercase();
+            if !valid_room(&room) {
+                return Err((ERR_INVALID_PARAMS, format!("invalid room {room:?}")));
+            }
+            let slots = repo
+                .list::<AgentSlot>()
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let targets: Vec<AgentSlot> = if args.target.eq_ignore_ascii_case("all") {
+                slots
+                    .into_iter()
+                    .filter(|s| s.status != SlotStatus::TerminatedQuarters)
+                    .collect()
+            } else {
+                match find_slot(&slots, &args.target).cloned() {
+                    Some(s) => vec![s],
+                    None => {
+                        return Ok(err_json(
+                            json!({ "error": "not_found", "target": args.target }),
+                            redaction,
+                        ));
+                    }
+                }
+            };
+            let mut updated = Vec::new();
+            for mut slot in targets {
+                slot.room = room.clone();
+                if args.task_id.is_some() {
+                    slot.current_task = args.task_id.clone();
+                }
+                if slot.status == SlotStatus::IdlePub || slot.status == SlotStatus::WakingUp {
+                    slot.status = SlotStatus::Working;
+                }
+                let bubble = args.bubble.clone().unwrap_or_else(|| format!("-> {room}"));
+                let act = args
+                    .activity
+                    .clone()
+                    .unwrap_or_else(|| format!("Dispatched to {room}"));
+                slot.bubble = Some(bubble);
+                slot.activity = act.clone();
+                slot.heartbeat_at = Some(repo.now());
+                push_convo(&mut slot, act);
+                repo.put(slot.clone())
+                    .await
+                    .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+                updated.push(with_id(&slot));
+            }
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.agent.dispatch",
+                    &args.target,
+                    json!({ "room": room, "count": updated.len() }),
+                )
+                .await;
+            Ok(ok_json(json!({ "dispatched": updated }), redaction))
+        }
+        "foundry_agent_logs" => {
+            let args: LogsArgs = parse_args(raw_args)?;
+            let slots = repo
+                .list::<AgentSlot>()
+                .await
+                .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
+            let Some(slot) = find_slot(&slots, &args.target) else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "target": args.target }),
+                    redaction,
+                ));
+            };
+            let limit = args.lines.unwrap_or(50).clamp(1, MAX_LOG_LINES);
+            let lines: Vec<&String> = slot.convo_log.iter().take(limit).collect();
+            Ok(ok_json(
+                json!({
+                    "id": slot.id,
+                    "room": slot.room,
+                    "status": slot.status,
+                    "lines": lines
+                }),
+                redaction,
+            ))
+        }
+        other => Err((ERR_INVALID_PARAMS, format!("unknown agent tool: {other}"))),
+    }
+}

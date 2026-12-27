@@ -132,7 +132,9 @@ impl Snapshot {
             | Table::DocumentRevision
             | Table::WorkspaceMeta
             | Table::KbChunk
-            | Table::DocLink => {}
+            | Table::DocLink
+            | Table::Repo
+            | Table::FoundryTuiState => {}
             Table::Idea => {
                 self.ideas.remove(id);
             }
@@ -709,7 +711,10 @@ impl FoundryApp {
             }
             FoundryEvent::LedgerUpdated(_) => self.touch(&[Footer]),
             // Shown once the dashboard draws reviews, deploys and ideas (p-045).
-            FoundryEvent::ReviewCycleUpdated(_) | FoundryEvent::DeployRunUpdated(_) => {}
+            FoundryEvent::ReviewCycleUpdated(_)
+            | FoundryEvent::DeployRunUpdated(_)
+            | FoundryEvent::RepoUpdated(_)
+            | FoundryEvent::TuiStateUpdated(_) => {}
             FoundryEvent::IdeaUpdated(idea) => {
                 snapshot.ideas.insert(idea.id.clone(), idea);
                 self.touch(&[Chat]);

@@ -190,6 +190,11 @@ pub async fn import_legacy_factory<D: FoundryDb>(
                 kind: ActorKind::Agent,
                 id: query.asked_by,
             },
+            progress_pct: 0,
+            resolved_at: None,
+            repo_id: None,
+            room_id: None,
+            priority: None,
         })
         .await?;
     }

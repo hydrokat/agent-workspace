@@ -66,7 +66,7 @@ async fn mcp_negotiates_version_and_lists_only_allowed_tools() {
     .await;
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), TOOL_NAMES.len());
-    let forbidden = ["approve", "merge", "unlock", "cleanup", "restore", "purge"];
+    let forbidden = ["unlock", "cleanup", "restore", "purge"];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(

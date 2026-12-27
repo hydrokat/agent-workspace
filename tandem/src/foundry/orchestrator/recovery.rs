@@ -337,6 +337,11 @@ impl<D: FoundryDb, G: GitRunner + 'static> Recovery<D, G> {
                 status: QuestionStatus::Pending,
                 actor: Self::system(),
                 severity: Some(QuestionSeverity::Escalated),
+                progress_pct: 0,
+                resolved_at: None,
+                repo_id: None,
+                room_id: None,
+                priority: None,
             })
             .await
             .map_err(storage)?;

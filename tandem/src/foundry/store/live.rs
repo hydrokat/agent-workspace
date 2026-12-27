@@ -17,7 +17,7 @@ pub const COALESCE_WINDOW: Duration = Duration::from_millis(33);
 
 /// The knowledgebase cache, the audit log and the schema stamp are too chatty or
 /// too internal to push.
-const WATCHED: [Table; 13] = [
+const WATCHED: [Table; 15] = [
     Table::FactoryState,
     Table::Spec,
     Table::Sprint,
@@ -31,6 +31,8 @@ const WATCHED: [Table; 13] = [
     Table::ReviewCycle,
     Table::DeployRun,
     Table::Idea,
+    Table::Repo,
+    Table::FoundryTuiState,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +55,8 @@ pub enum FoundryEvent {
     ReviewCycleUpdated(ReviewCycleRecord),
     DeployRunUpdated(DeployRunRecord),
     IdeaUpdated(IdeaRecord),
+    RepoUpdated(RepoRecord),
+    TuiStateUpdated(FoundryTuiState),
     Removed {
         table: Table,
         id: String,
@@ -90,7 +94,7 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         Table::Task => record(id, doc).map(FoundryEvent::TaskUpdated),
         Table::Question => record::<QuestionRecord>(id, doc).map(|q| match q.status {
             QuestionStatus::Pending => FoundryEvent::QuestionPosted(q),
-            QuestionStatus::Answered | QuestionStatus::Dismissed => {
+            QuestionStatus::Processing | QuestionStatus::Answered | QuestionStatus::Dismissed => {
                 FoundryEvent::QuestionAnswered(q)
             }
         }),
@@ -104,6 +108,8 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         Table::ReviewCycle => record(id, doc).map(FoundryEvent::ReviewCycleUpdated),
         Table::DeployRun => record(id, doc).map(FoundryEvent::DeployRunUpdated),
         Table::Idea => record(id, doc).map(FoundryEvent::IdeaUpdated),
+        Table::Repo => record(id, doc).map(FoundryEvent::RepoUpdated),
+        Table::FoundryTuiState => record(id, doc).map(FoundryEvent::TuiStateUpdated),
         Table::KbQueryCache
         | Table::AuditLog
         | Table::SchemaVersion

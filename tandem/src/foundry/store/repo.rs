@@ -123,6 +123,18 @@ impl<D: FoundryDb> Repo<D> {
         &self.db
     }
 
+    pub async fn tui_state(&self) -> Result<FoundryTuiState, FoundryDbError> {
+        Ok(self
+            .get::<FoundryTuiState>(FOUNDRY_TUI_STATE_ID)
+            .await?
+            .unwrap_or_default())
+    }
+
+    pub async fn put_tui_state(&self, mut state: FoundryTuiState) -> Result<(), FoundryDbError> {
+        state.id = FOUNDRY_TUI_STATE_ID.to_string();
+        self.put(state).await
+    }
+
     pub fn now(&self) -> f64 {
         (self.clock)()
     }

@@ -172,6 +172,12 @@ impl DwarfPersona {
             mood: DwarfMood::Upbeat.as_str().to_string(),
             last_task: None,
             prs_merged: 0,
+            repo_id: None,
+            cli: None,
+            model: None,
+            tools: Vec::new(),
+            bubble: None,
+            convo_log: Vec::new(),
         }
     }
 }

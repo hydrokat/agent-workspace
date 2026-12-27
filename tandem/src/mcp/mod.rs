@@ -1,5 +1,9 @@
 //! `tandem mcp`: stdio Model Context Protocol server exposing specs, sprints, and knowledge.
 
+pub mod foundry_agents;
+pub mod foundry_prs;
+pub mod foundry_tui;
+pub mod foundry_work;
 pub mod protocol;
 pub mod tools;
 
@@ -23,6 +27,65 @@ use protocol::{
 pub struct McpArgs {
     #[arg(long, help = "workspace root directory")]
     pub root: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolPolicy {
+    ReadOnly,
+    WorkerAllowed,
+    OrchestratorOrUser,
+}
+
+pub fn tool_policy(name: &str) -> ToolPolicy {
+    if matches!(
+        name,
+        "workspace_status"
+            | "spec_list"
+            | "spec_show"
+            | "spec_read"
+            | "spec_lint"
+            | "sprint_list"
+            | "sprint_show"
+            | "sprint_status"
+            | "kb_list"
+            | "kb_search"
+            | "kb_read"
+            | "foundry_agent_list"
+            | "foundry_agent_logs"
+            | "foundry_idea_list"
+            | "foundry_idea_read"
+            | "foundry_task_list"
+            | "foundry_query_list"
+            | "foundry_activity_list"
+            | "foundry_repo_list"
+            | "foundry_pr_list"
+            | "foundry_pr_read"
+            | "foundry_pr_diff"
+            | "foundry_tui_state_get"
+    ) {
+        return ToolPolicy::ReadOnly;
+    }
+    if matches!(
+        name,
+        "foundry_agent_spawn"
+            | "foundry_agent_despawn"
+            | "foundry_agent_dispatch"
+            | "foundry_idea_delete"
+            | "foundry_repo_add"
+            | "foundry_repo_delete"
+            | "foundry_pr_approve"
+            | "foundry_pr_merge"
+            | "foundry_pr_merge_set"
+            | "foundry_pr_delete"
+            | "foundry_tui_state_update"
+            | "foundry_activity_clear"
+            | "sprint_delete"
+            | "tandem_mode_switch"
+            | "kb_sync"
+    ) {
+        return ToolPolicy::OrchestratorOrUser;
+    }
+    ToolPolicy::WorkerAllowed
 }
 
 pub fn mcp_actor() -> Actor {

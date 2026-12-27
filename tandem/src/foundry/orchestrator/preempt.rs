@@ -229,6 +229,9 @@ impl<D: FoundryDb, G: GitRunner + 'static, C: WorkerControl> Preemptor<D, G, C> 
                     branch_name: Some(worktree.branch.clone()),
                     retry_count: 0,
                     review_rounds: 0,
+                    repo_id: None,
+                    room_id: None,
+                    assignee: None,
                 })
                 .map_err(storage)?,
         ];

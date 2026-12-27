@@ -715,6 +715,9 @@ impl<D: FoundryDb> MarkdownSync<D> {
                 branch_name: old.as_ref().and_then(|o| o.branch_name.clone()),
                 retry_count: old.as_ref().map_or(0, |o| o.retry_count),
                 review_rounds: old.as_ref().map_or(0, |o| o.review_rounds),
+                repo_id: None,
+                room_id: None,
+                assignee: None,
             });
             let old_hash = old.as_ref().and_then(|o| o.content_hash.as_deref());
             self.note_file(diff, &task.file_path, old_hash, &task.hash)
