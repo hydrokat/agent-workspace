@@ -79,7 +79,9 @@ npx hydrokat/agent-workspace update
 
 What it does:
 - Refreshes all managed files (agents, skills, and the guideline documents in `knowledgebase/guidelines/`) with the latest shipped versions
-- Removes stale skills, files inside skill directories, and stale agents across all providers (`.agents/skills`, `.claude/skills`, and legacy `.gemini/skills`) while preserving `.bak` backups
+- Removes skills, and files inside skills, that it installed earlier and no longer ships (`.agents/skills`, `.claude/skills`, and legacy `.gemini/skills`). It knows them from the list in `.agent-workspace/manifest.json`; a file you edited is saved as `.bak` first
+- Keeps every skill, and every file inside a skill, that is not on that list, and names what it kept. If a shipped skill has the name of one of yours, yours stays and the shipped one is not installed
+- Removes stale agents, on the list or not, while preserving `.bak` backups
 - Adds any knowledgebase note or README that is missing, but never overwrites one that already exists: notes like `context-history/key-decisions.md` and `best-practices/*.md` are yours once created
 - If you edited a managed file locally, it backs it up to `<file>.bak` before overwriting
 - Refreshes the model table and operating principles in `AGENTS.md` (the managed block between `<!-- managed:start -->` and `<!-- managed:end -->`)
@@ -129,7 +131,7 @@ npx hydrokat/agent-workspace doctor
 
 What it checks:
 - Required directories and `AGENTS.md` exist
-- All template skills are present and no stale skill directories (or legacy `.gemini/skills`) exist
+- All template skills are present, and none that `update` installed earlier and no longer ships is left. Your own skills are fine
 - Every agent has a generated output file for each configured provider
 - Generated agents have valid frontmatter (`name`, `description`, `model`)
 - Each agent's `model:` value matches the expected model for that provider
@@ -288,11 +290,11 @@ Antigravity and opencode read skills from `.agents/skills/` directly (the canoni
 
 ### Things you should not edit manually
 
-- **`.claude/`** and **`.gemini/`** — these are fully regenerated on every `update`. Any manual edits will be overwritten (with a `.bak` backup). (`.gemini/` is the agent output directory for Antigravity.)
+- **`.claude/agents/`**, **`.gemini/agents/`** and the shipped skills in **`.claude/skills/`** — these are regenerated on every `update`. Any manual edits will be overwritten (with a `.bak` backup). (`.gemini/` is the agent output directory for Antigravity.)
 - **`.opencode/agents/<agent>.md`** files that `update` generated are rewritten the same way (with a `.bak` backup). Your own agents, skills, `opencode.json`, and plugins in `.opencode/` are never touched.
-- **`.agents/agents/`** and **`.agents/skills/`** — these are managed library files. If you edit them locally, `update` will back them up and restore the shipped version.
+- **`.agents/agents/`** and the shipped skills in **`.agents/skills/`** — these are managed library files. If you edit them locally, `update` will back them up and restore the shipped version.
 
-If you want to add a custom agent or skill that won't be overwritten, the right place is a separate directory outside `.agents/` (e.g., `my-agents/`), then reference it from your `AGENTS.md`.
+Your own skills can live in `.agents/skills/` and `.claude/skills/`: `update` never changes or removes a skill it did not install, as long as it has a name of its own. A custom agent belongs in a separate directory outside `.agents/` (e.g., `my-agents/`), referenced from your `AGENTS.md`, because `update` removes agents it does not ship.
 
 ---
 

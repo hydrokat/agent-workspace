@@ -23,6 +23,7 @@
   "src/core/providers.js",
   "src/core/runtime.js",
   "src/core/scaffold.js",
+  "src/core/skills.js",
   "src/core/store-migration.js",
   "src/core/sync.js",
   "src/data/models.json",

@@ -55,6 +55,7 @@ The `AGENTS.md` managed block (operating principles + model table) is also refre
 
 - **Source of Truth:** `AGENTS.md`, `.agents/agents`, and `.agents/skills` remain the canonical source material. Do not hand-edit `.claude/` or `.gemini/` files — they will be overwritten on next update.
 - **Managed files are overwritten:** Changed files are backed up to `*.bak` before overwriting.
+- **Your own skills stay:** `update` removes only skills and skill files it installed earlier and no longer ships (the list is in `.agent-workspace/manifest.json`). Never delete a skill it reports as kept; tell the user its name.
 - **Workspace store:** Specs, sprints, and knowledgebase notes live in the shared store in store mode (`.factory/`, never committed to git). Use `tandem store check --all-branches` to find leftovers on other branches; never discard, overwrite, or push a branch.
 - **Safe Linking:** Compat doc symlinks are only created when the target file is missing or already a managed link to `AGENTS.md`.
 - **Antigravity skills:** Antigravity reads skills from `.agents/skills/` directly — no separate `.gemini/skills/` copy is created or needed.

@@ -6,6 +6,7 @@ import { getProvider } from '../core/providers.js';
 import { load as loadManifest } from '../core/manifest.js';
 import { log, configure } from '../core/log.js';
 import { listAgents, listSkills } from '../core/assets.js';
+import { CANONICAL_SKILLS, LEGACY_GEMINI_SKILLS, isOwnSkill, staleSkills } from '../core/skills.js';
 import { PROVIDER_MCP_FILES } from '../core/mcp-config.js';
 import { isStoreAuthorized, MIGRATION_RECORD_REL, STORE_FOLDERS } from '../core/store-migration.js';
 
@@ -38,23 +39,17 @@ export async function run({ flags, cwd }) {
   }
 
   const templateSkills = new Set(listSkills());
+  const reportStaleSkills = (place) => {
+    const stale = staleSkills(cwd, place, manifest, templateSkills);
+    if (stale.length === 0) results.push(check(true, `No stale skills in ${place}`));
+    for (const name of stale) results.push(check(false, `No stale skill: ${place}/${name}`));
+  };
   for (const skillName of listSkills()) {
     const skillPath = join(cwd, '.agents', 'skills', skillName, 'SKILL.md');
     results.push(check(existsSync(skillPath), `Skill exists: .agents/skills/${skillName}`));
   }
 
-  const canonicalSkillsDir = join(cwd, '.agents', 'skills');
-  if (existsSync(canonicalSkillsDir)) {
-    for (const entry of readdirSync(canonicalSkillsDir)) {
-      if (entry.endsWith('.bak')) continue;
-      const p = join(canonicalSkillsDir, entry);
-      let isDir = false;
-      try { isDir = lstatSync(p).isDirectory(); } catch { /* absent */ }
-      if (isDir) {
-        results.push(check(templateSkills.has(entry), `No stale skill: .agents/skills/${entry}`));
-      }
-    }
-  }
+  reportStaleSkills(CANONICAL_SKILLS);
 
   for (const providerName of providers) {
     const provider = getProvider(providerName);
@@ -114,27 +109,16 @@ export async function run({ flags, cwd }) {
 
     if (!provider.nativeSkills) {
       for (const skillName of listSkills()) {
+        if (isOwnSkill(cwd, manifest, skillName)) continue;
         const skillPath = join(cwd, provider.skillsDir, skillName, 'SKILL.md');
         results.push(check(existsSync(skillPath), `[${providerName}] skill exists: ${skillName}`));
       }
 
-      const providerSkillsDir = join(cwd, provider.skillsDir);
-      if (existsSync(providerSkillsDir)) {
-        for (const entry of readdirSync(providerSkillsDir)) {
-          if (entry.endsWith('.bak')) continue;
-          const p = join(providerSkillsDir, entry);
-          let isDir = false;
-          try { isDir = lstatSync(p).isDirectory(); } catch { /* absent */ }
-          if (isDir) {
-            results.push(check(templateSkills.has(entry), `[${providerName}] no stale skill: ${entry}`));
-          }
-        }
-      }
+      reportStaleSkills(provider.skillsDir);
     }
   }
 
-  const legacyGeminiSkills = join(cwd, '.gemini', 'skills');
-  results.push(check(!existsSync(legacyGeminiSkills), 'No legacy .gemini/skills directory'));
+  results.push(check(staleSkills(cwd, LEGACY_GEMINI_SKILLS, manifest, new Set()).length === 0, 'No legacy .gemini/skills directory'));
 
   if (isStoreAuthorized(cwd)) {
     log.ok('Workspace store authority: store');

@@ -1,7 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, unlinkSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeTmp, cleanup, runCli, fileExists, readFile, writeFile } from './helpers.js';
 
@@ -70,37 +70,40 @@ describe('doctor', () => {
     await runCli(['update', '--yes', '--no-link'], dir);
   });
 
-  it('fails when a stale skill directory exists in .agents/skills', async () => {
-    const staleDir = join(dir, '.agents/skills/stale-skill');
-    mkdirSync(staleDir, { recursive: true });
-    writeFileSync(join(staleDir, 'SKILL.md'), '# Stale');
+  async function withLeftover(rel, check) {
+    const list = join(dir, '.agent-workspace/manifest.json');
+    const before = readFileSync(list, 'utf8');
+    const manifest = JSON.parse(before);
+    manifest.managedFiles.push(rel);
+    writeFileSync(list, JSON.stringify(manifest));
+    mkdirSync(join(dir, rel), { recursive: true });
+    writeFileSync(join(dir, rel, 'SKILL.md'), '# Stale');
+    try {
+      await check();
+    } finally {
+      cleanup(join(dir, rel));
+      writeFileSync(list, before);
+    }
+  }
 
-    const { code, stdout, stderr } = await runCli(['doctor'], dir);
-    assert.notEqual(code, 0, 'doctor exits non-zero on stale skill directory');
-    const output = stdout + stderr;
-    assert.ok(output.includes('stale-skill'), 'reports stale skill');
-
-    // clean up
-    cleanup(staleDir);
+  it('fails when a skill it installed earlier is left in .agents/skills', async () => {
+    await withLeftover('.agents/skills/stale-skill', async () => {
+      const { code, stdout, stderr } = await runCli(['doctor'], dir);
+      assert.notEqual(code, 0, 'doctor exits non-zero on stale skill directory');
+      assert.ok((stdout + stderr).includes('stale-skill'), 'reports stale skill');
+    });
   });
 
-  it('fails when a legacy .gemini/skills directory exists', async () => {
-    const legacyDir = join(dir, '.gemini/skills');
-    mkdirSync(legacyDir, { recursive: true });
-
-    const { code, stdout, stderr } = await runCli(['doctor'], dir);
-    assert.notEqual(code, 0, 'doctor exits non-zero on legacy .gemini/skills');
-    const output = stdout + stderr;
-    assert.ok(output.includes('.gemini/skills'), 'reports legacy .gemini/skills');
-
-    // clean up
-    cleanup(legacyDir);
+  it('fails when a skill it installed earlier is left in .gemini/skills', async () => {
+    await withLeftover('.gemini/skills/specs-planner', async () => {
+      const { code, stdout, stderr } = await runCli(['doctor'], dir);
+      assert.notEqual(code, 0, 'doctor exits non-zero on legacy .gemini/skills');
+      assert.ok((stdout + stderr).includes('.gemini/skills'), 'reports legacy .gemini/skills');
+    });
   });
 
   it('prints its whole report when the reader is slow', async () => {
-    const legacyDir = join(dir, '.gemini/skills');
-    mkdirSync(legacyDir, { recursive: true });
-    try {
+    await withLeftover('.gemini/skills/specs-planner', async () => {
       const { code, stdout } = await new Promise((resolve) => {
         const proc = spawn(process.execPath, [BIN, 'doctor'], { cwd: dir });
         let stdout = '';
@@ -111,9 +114,7 @@ describe('doctor', () => {
       });
       assert.equal(code, 1);
       assert.ok(stdout.includes('.gemini/skills'), 'the last lines of the report arrive');
-    } finally {
-      cleanup(legacyDir);
-    }
+    });
   });
 
   it('warns when workflows/default-delivery.yaml is missing without failing', async () => {
