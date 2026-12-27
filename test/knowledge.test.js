@@ -119,6 +119,19 @@ describe('package notes in a migrated workspace', () => {
     assert.equal(existsSync(at(`${GUIDE}.bak`)), false);
   });
 
+  it('still delivers the package note after syncing a file that is not from this release', async () => {
+    migrate();
+    rmSync(at(SYNC_RECORD_REL));
+    write(GUIDE, '# The note of an older release\n');
+    const out = await update();
+    assert.doesNotMatch(out, /you changed/);
+    assert.match(out, /security\.md \(differs from the package's note; not overwritten\)/);
+    assert.equal(record().waiting[GUIDE], undefined, 'the new note has not been offered yet');
+    syncAll();
+    await update();
+    assert.equal(readFileSync(at(GUIDE), 'utf8'), template(GUIDE));
+  });
+
   it('never writes through a link', async () => {
     migrate();
     rmSync(at(SYNC_RECORD_REL));
