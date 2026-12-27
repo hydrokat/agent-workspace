@@ -130,6 +130,7 @@ export interface StatusSnapshot {
   ongoing_specs: OngoingSpecInfo[];
   ongoing_tasks: OngoingTaskInfo[];
   factory?: FactorySummary | null;
+  planning_notice?: string;
 }
 
 export interface WorkspaceSnapshotPayload {

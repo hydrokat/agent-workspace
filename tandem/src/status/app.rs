@@ -1913,6 +1913,16 @@ impl StatusApp {
             y += 1;
         }
 
+        if let Some(notice) = self.snapshot.planning_notice.as_deref() {
+            for line in render::planning_notice_lines(notice, area.width.saturating_sub(2)) {
+                if y >= bottom {
+                    break;
+                }
+                buf.set_line(area.x + 1, y, &line, area.width.saturating_sub(2));
+                y += 1;
+            }
+        }
+
         let label_style = Style::default().fg(Color::Yellow);
         buf.set_string(area.x + 1, y, "In progress", label_style);
         y += 1;

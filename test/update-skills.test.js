@@ -1,7 +1,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { templatePath } from '../src/core/assets.js';
 import { makeTmp, cleanup, runCli, fileExists, readFile, writeFile } from './helpers.js';
 
 const LIST = '.agent-workspace/manifest.json';
@@ -55,6 +56,20 @@ describe('update and the skills it did not install', { concurrency: 4 }, () => {
       }
     }
     assert.equal(new Set(list).size, list.length, 'no entry twice');
+  });
+
+  it('does not install the bytecode caches of the package\'s own scripts', async () => {
+    const cache = templatePath('skills', 'spec-planner', 'scripts', '__pycache__');
+    const file = join(cache, 'specs.cpython-test.pyc');
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(file, 'c');
+    try {
+      const dir = workspace();
+      await update(dir);
+      assert.ok(!listOf(dir).managedFiles.some((rel) => rel.includes('__pycache__')));
+    } finally {
+      rmSync(file);
+    }
   });
 
   it('keeps a skill that is not on the list, and says so', async () => {

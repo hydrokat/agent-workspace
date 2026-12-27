@@ -6,13 +6,16 @@ use crate::factory::store::FactoryStore;
 use crate::sources::codebases::{Codebase, list_codebases};
 use crate::sources::conflicts::{Conflict, find_conflicts};
 use crate::sources::gitinfo::{GitInfo, git_info};
-use crate::sources::inprogress::{InProgressEntry, parse_in_progress};
+use crate::sources::inprogress::InProgressEntry;
 use crate::sources::ongoing::{OngoingSpec, OngoingTask, ongoing_specs, ongoing_tasks};
-use crate::sources::specs::{Phase, load_phases};
-use crate::sources::sprints::{Sprint, load_active_sprint};
+use crate::sources::planning::PlanningView;
+use crate::sources::specs::Phase;
+use crate::sources::sprints::Sprint;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+#[cfg(unix)]
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -226,6 +229,9 @@ pub struct StatusSnapshot {
     pub ongoing_tasks: Vec<OngoingTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub factory: Option<FactorySummary>,
+    /// Set while the specs and sprints shown are not the current ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_notice: Option<String>,
 }
 
 impl StatusSnapshot {
@@ -538,6 +544,21 @@ pub fn collect_factory_summary(workspace: &Path, queries: &[Query], now: f64) ->
     }
 }
 
+#[cfg(unix)]
+fn read_planning(workspace: &Path) -> (PlanningView, Option<String>) {
+    let Some(feed) = crate::sources::feed::feed_for(workspace) else {
+        return (PlanningView::from_folders(workspace), None);
+    };
+    let (view, notice) = feed.read();
+    let view = Arc::unwrap_or_clone(view).with_file_only(workspace);
+    (view, notice)
+}
+
+#[cfg(not(unix))]
+fn read_planning(workspace: &Path) -> (PlanningView, Option<String>) {
+    (PlanningView::from_folders(workspace), None)
+}
+
 pub fn collect(workspace: &Path, store: &CoordStore, git_timeout: Duration) -> StatusSnapshot {
     collect_with_factory(workspace, store, git_timeout, false)
 }
@@ -561,12 +582,15 @@ pub fn collect_with_factory(
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
 
-    let phases = load_phases(workspace);
-    let raw_sprint = load_active_sprint(workspace);
+    let (planning, planning_notice) = read_planning(workspace);
+    let PlanningView {
+        phases,
+        sprint: raw_sprint,
+        entries,
+    } = planning;
     let sprint = raw_sprint
         .as_ref()
         .map(|s| SprintView::from_sprint(s.clone(), &phases));
-    let entries = parse_in_progress(&workspace.join("specs").join("in-progress.md"));
     let sessions = store.sessions();
 
     let queries = store.queries();
@@ -594,5 +618,6 @@ pub fn collect_with_factory(
         ongoing_specs,
         ongoing_tasks,
         factory,
+        planning_notice,
     }
 }

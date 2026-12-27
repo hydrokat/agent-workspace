@@ -31,6 +31,7 @@ fn default_snap() -> StatusSnapshot {
         ongoing_specs: Vec::new(),
         ongoing_tasks: Vec::new(),
         factory: None,
+        planning_notice: None,
     }
 }
 

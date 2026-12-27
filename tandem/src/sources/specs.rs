@@ -219,14 +219,24 @@ fn load_phase_dir(directory: &Path) -> Phase {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let impl_text = match read_file_capped(&directory.join("impl.md")) {
-        Some(t) => t,
-        None => {
-            return Phase::with_warning(
-                &dir_name,
-                format!("{dir_name}/impl.md missing or unreadable"),
-            );
-        }
+    parse_phase_texts(
+        &dir_name,
+        read_file_capped(&directory.join("impl.md")),
+        |task_id| read_file_capped(&directory.join(format!("{task_id}.md"))),
+    )
+}
+
+/// Builds a phase from the text of its plan and task files, wherever they are kept.
+pub fn parse_phase_texts(
+    dir_name: &str,
+    impl_text: Option<String>,
+    task_text: impl Fn(&str) -> Option<String>,
+) -> Phase {
+    let Some(impl_text) = impl_text else {
+        return Phase::with_warning(
+            dir_name,
+            format!("{dir_name}/impl.md missing or unreadable"),
+        );
     };
 
     let mut phase_title = String::new();
@@ -269,8 +279,7 @@ fn load_phase_dir(directory: &Path) -> Phase {
             None => continue,
         };
 
-        let task_file = directory.join(format!("{task_id}.md"));
-        let task_content = read_file_capped(&task_file);
+        let task_content = task_text(&task_id);
         let status = extract_task_status(task_content.as_deref())
             .or_else(|| timeline.get(&task_id).cloned())
             .unwrap_or_else(|| {
@@ -293,7 +302,7 @@ fn load_phase_dir(directory: &Path) -> Phase {
     }
 
     Phase {
-        name: dir_name,
+        name: dir_name.to_string(),
         title: phase_title,
         branch,
         target,
@@ -335,12 +344,12 @@ fn parse_archive_table(lines: &[&str]) -> Vec<Task> {
 }
 
 pub fn load_archived_phases(specs: &Path) -> Vec<Phase> {
-    let completed_path = specs.join("compiled").join("completed.md");
-    let content = match read_file_capped(&completed_path) {
-        Some(c) => c,
-        None => return Vec::new(),
-    };
+    read_file_capped(&specs.join("compiled").join("completed.md"))
+        .map(|content| parse_archived_phases(&content))
+        .unwrap_or_default()
+}
 
+pub fn parse_archived_phases(content: &str) -> Vec<Phase> {
     let mut phases = Vec::new();
     let mut current_phase_name: Option<String> = None;
     let mut current_phase_title = String::new();
@@ -439,44 +448,4 @@ pub fn load_phases(workspace: &Path) -> Vec<Phase> {
     }
 
     phases
-}
-
-/// Loads phases directly from the shared workspace store without reading disk files.
-pub async fn load_phases_from_store<D: crate::foundry::store::FoundryDb>(
-    docs: &crate::planning::StoreDocuments<D>,
-) -> Result<Vec<Phase>, crate::planning::PlanningError> {
-    use crate::planning::Documents;
-    use crate::planning::specs::parse_phase;
-
-    let entries = docs.list_prefix("specs/").await?;
-    let mut grouped = crate::planning::group_by_dir(entries, "specs");
-    let mut names: Vec<String> = grouped.keys().cloned().collect();
-    names.sort();
-    let mut phases = Vec::new();
-    for name in names {
-        if !is_phase_dir(&name) {
-            continue;
-        }
-        let files = grouped.remove(&name).unwrap_or_default();
-        let parsed = parse_phase(&name, &files);
-        let tasks = parsed
-            .tasks
-            .into_iter()
-            .map(|t| Task::new(t.id, t.title.unwrap_or_default(), t.status))
-            .collect();
-        let mut phase = Phase::new(name, tasks);
-        phase.title = parsed.title.unwrap_or_default();
-        if let Some(branches) = parsed.branches {
-            phase.branch = branches
-                .get("working_branch")
-                .and_then(|v| v.clone())
-                .unwrap_or_default();
-            phase.target = branches
-                .get("merge_target")
-                .and_then(|v| v.clone())
-                .unwrap_or_default();
-        }
-        phases.push(phase);
-    }
-    Ok(phases)
 }

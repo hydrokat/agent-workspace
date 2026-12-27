@@ -16,7 +16,8 @@ import {
   selectClis, detect, checkLatest, updateCommand, applyUpdate, loadMinVersions, belowMinimum,
 } from '../core/ai-clis.js';
 import { run as runDoctor } from './doctor.js';
-import { checkMigrationPreconditions, migrateWorkspaceToStore } from '../core/store-migration.js';
+import { countWaitingNotes, waitingNotesMessage } from '../core/knowledge.js';
+import { checkMigrationPreconditions, isStoreAuthorized, migrateWorkspaceToStore } from '../core/store-migration.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -36,7 +37,9 @@ export async function run({ flags, cwd }) {
   }
 
   const ownRepo = repoState(cwd) === 'own';
-  if (flags.migrateStore) {
+  if (flags.migrateStore && isStoreAuthorized(cwd)) {
+    log.info('This workspace already uses the database; there is nothing to migrate.');
+  } else if (flags.migrateStore) {
     if (flags.dryRun) {
       const pre = checkMigrationPreconditions(cwd, { env: process.env, allowAgent: false });
       log.info(pre.ok ? 'Dry run: store migration preconditions passed.' : `Dry run: store migration blocked: ${pre.blockers.join(' ')}`);
@@ -85,12 +88,14 @@ export async function run({ flags, cwd }) {
   const cliResults = await updateAiClis(flags, providers, cwd);
   const applied = cliResults.filter((r) => r.action === 'updated' || r.action === 'current');
 
+  const waiting = countWaitingNotes(cwd);
   log.summary([
     `Workspace updated: ${cwd}`,
     `Version: ${pkg.version}`,
     `Providers: ${providers.join(', ')}`,
     ok ? '✓ doctor passed' : '⚠ doctor reported issues (see above)',
     ...(applied.length ? [`AI CLIs: ${applied.map(describeResult).join(', ')}`] : []),
+    ...(waiting > 0 ? [waitingNotesMessage(waiting)] : []),
   ]);
 }
 

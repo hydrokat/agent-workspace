@@ -6,6 +6,8 @@ import { getProvider } from './providers.js';
 import { templatePath, listAgents } from './assets.js';
 import { CANONICAL_SKILLS, LEGACY_GEMINI_SKILLS, installSkills, retireSkills } from './skills.js';
 import { syncAllMcpConfigs } from './mcp-config.js';
+import { writeWaitingNotes } from './knowledge.js';
+import { isStoreAuthorized } from './store-migration.js';
 
 function pruneManagedPrefix(manifest, relPrefix) {
   if (!manifest || !Array.isArray(manifest.managedFiles)) return;
@@ -175,6 +177,10 @@ export function installCanonicalAssets(target, manifest, dryRun = false) {
   installSkills(target, CANONICAL_SKILLS, manifest, dryRun);
 
   log.step('Installing knowledgebase assets');
+  if (isStoreAuthorized(target)) {
+    writeWaitingNotes(target, dryRun);
+    return;
+  }
   for (const subdir of readdirSync(templatePath('knowledgebase'))) {
     const subdirPath = templatePath('knowledgebase', subdir);
     if (!statSync(subdirPath).isDirectory()) continue;

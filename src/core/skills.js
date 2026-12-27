@@ -20,13 +20,16 @@ function changedSince(stat, updatedAt) {
   return Number.isNaN(last) || Math.max(stat.mtimeMs, stat.ctimeMs) > last + MODIFIED_GRACE_MS;
 }
 
-/** Every file below `dir`, as paths relative to it. A link is one entry and is never followed. */
-function filesIn(dir, base = '') {
+/** Every file below `dir` that `skip` does not name, as paths relative to it. A link is one entry and is never followed. */
+function filesIn(dir, skip = () => false, base = '') {
   return readdirSync(join(dir, base)).sort().flatMap((name) => {
     const rel = base ? `${base}/${name}` : name;
-    return lstat(join(dir, rel))?.isDirectory() ? filesIn(dir, rel) : [rel];
+    if (skip(rel)) return [];
+    return lstat(join(dir, rel))?.isDirectory() ? filesIn(dir, skip, rel) : [rel];
   });
 }
+
+const shippedFiles = (name) => filesIn(templatePath('skills', name), isNoise);
 
 function listedUnder(manifest, folder) {
   return (manifest?.managedFiles ?? []).map(posix).filter((rel) => rel.startsWith(`${folder}/`));
@@ -56,7 +59,7 @@ function equalsShipped(target, rel, name) {
   const same = (file) => lstat(join(target, rel, file))?.isFile()
     && readFileSync(join(target, rel, file), 'utf8') === readFileSync(templatePath('skills', name, file), 'utf8');
   return same('SKILL.md')
-    && filesIn(templatePath('skills', name)).every((file) => !existsSync(join(target, rel, file)) || same(file));
+    && shippedFiles(name).every((file) => !existsSync(join(target, rel, file)) || same(file));
 }
 
 /** Whether the folder of `rel` really is where the path says, inside the workspace, with no link on the way. */
@@ -153,7 +156,7 @@ export function installSkills(target, place, manifest, dryRun = false) {
       log.warn(`${skill}: ${name} is your own skill, so the shipped one was not installed. Rename yours and run update to get it.`);
       continue;
     }
-    const files = new Set(filesIn(templatePath('skills', name)).map((file) => `${skill}/${file}`));
+    const files = new Set(shippedFiles(name).map((file) => `${skill}/${file}`));
     if (there) {
       const old = new Set(listedUnder(manifest, skill).filter((rel) => !files.has(rel)));
       const { removed, left } = retireFiles(target, place, skill, (rel) => old.has(rel), manifest, dryRun);

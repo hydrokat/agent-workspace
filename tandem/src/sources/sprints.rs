@@ -185,17 +185,18 @@ pub fn load_active_sprint(workspace: &Path) -> Option<Sprint> {
         .filter(|n| is_sprint_dir(n))
         .collect();
     names.sort();
-    let mut active = None;
-    for name in names {
-        let Some(text) = read_file_capped(&workspace.join("sprints").join(&name).join("sprint.md"))
-        else {
-            continue;
-        };
-        if let Some(sprint) = parse_sprint_md(&text, &name)
-            && (sprint.status == "open" || sprint.status == "locked")
-        {
-            active = Some(sprint);
-        }
-    }
-    active
+    active_sprint(names.into_iter().filter_map(|name| {
+        let path = workspace.join("sprints").join(&name).join("sprint.md");
+        read_file_capped(&path).map(|text| (name, text))
+    }))
+}
+
+/// Picks the active sprint from `(directory, sprint.md)` pairs in sorted directory order.
+pub fn active_sprint(sprints: impl IntoIterator<Item = (String, String)>) -> Option<Sprint> {
+    sprints
+        .into_iter()
+        .filter(|(name, _)| is_sprint_dir(name))
+        .filter_map(|(name, text)| parse_sprint_md(&text, &name))
+        .filter(|sprint| sprint.status == "open" || sprint.status == "locked")
+        .last()
 }

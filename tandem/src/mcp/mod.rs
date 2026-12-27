@@ -4,7 +4,7 @@ pub mod protocol;
 pub mod tools;
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
@@ -48,6 +48,7 @@ pub async fn handle_request<D: FoundryDb>(
     repo: &Repo<D>,
     actor: Actor,
     redaction: &RedactContext,
+    workspace: Option<&Path>,
 ) -> Option<JsonRpcResponse> {
     let id = req.id.clone()?;
     let params = req.params.clone().unwrap_or_else(|| json!({}));
@@ -81,7 +82,7 @@ pub async fn handle_request<D: FoundryDb>(
                     "tools/call 'arguments' must be an object",
                 ));
             }
-            match tools::call_tool(name, arguments, repo, actor, redaction).await {
+            match tools::call_tool(name, arguments, repo, actor, redaction, workspace).await {
                 Ok(result) => JsonRpcResponse::ok(id, result),
                 Err((code, msg)) => JsonRpcResponse::err(id, code, msg),
             }
@@ -121,6 +122,7 @@ pub async fn serve_stdio<D: FoundryDb, R: BufRead, W: Write>(
     repo: &Repo<D>,
     actor: Actor,
     redaction: &RedactContext,
+    workspace: Option<&Path>,
 ) -> std::io::Result<()> {
     loop {
         let line = match read_bounded_line(reader, MAX_MCP_LINE_BYTES)? {
@@ -146,7 +148,7 @@ pub async fn serve_stdio<D: FoundryDb, R: BufRead, W: Write>(
                 continue;
             }
         };
-        if let Some(resp) = handle_request(&req, repo, actor.clone(), redaction).await {
+        if let Some(resp) = handle_request(&req, repo, actor.clone(), redaction, workspace).await {
             write_json_line(writer, &resp)?;
         }
     }
@@ -185,7 +187,15 @@ pub fn run_mcp_cmd(args: &McpArgs) -> Result<(), anyhow::Error> {
         let stdout = std::io::stdout();
         let mut reader = stdin.lock();
         let mut writer = stdout.lock();
-        serve_stdio(&mut reader, &mut writer, &repo, actor, &redaction).await?;
+        serve_stdio(
+            &mut reader,
+            &mut writer,
+            &repo,
+            actor,
+            &redaction,
+            Some(&workspace),
+        )
+        .await?;
         Ok::<(), anyhow::Error>(())
     })
 }

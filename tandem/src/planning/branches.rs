@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::factory::redact::RedactContext;
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::MAX_DOCUMENT_BYTES;
-use crate::foundry::store::documents::{DocumentStore, scan_secrets, validate_doc_id};
-use crate::foundry::store::models::DocumentRecord;
+use crate::foundry::store::documents::{scan_secrets, validate_doc_id};
+use crate::foundry::store::models::{DocumentRecord, DocumentRevisionRecord};
 use crate::foundry::store::repo::{Repo, sha256_hex};
 
 pub const MAX_BRANCHES: usize = 100;
@@ -127,7 +127,6 @@ pub async fn check_all_branches<D: FoundryDb>(
     workspace: &Path,
     repo: &Repo<D>,
 ) -> Result<BranchCheckReport, crate::foundry::store::FoundryDbError> {
-    let store = DocumentStore::new(repo.clone());
     let docs = repo.list::<DocumentRecord>().await?;
     let mut current_hashes: BTreeMap<String, String> = BTreeMap::new();
     let mut history_hashes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -136,13 +135,16 @@ pub async fn check_all_branches<D: FoundryDb>(
             continue;
         }
         current_hashes.insert(doc.id.clone(), sha256_hex(doc.body.as_bytes()));
-        if let Ok(revs) = store.history(&doc.id).await {
-            let set = history_hashes.entry(doc.id.clone()).or_default();
-            for rev in revs {
-                set.insert(rev.content_hash);
-            }
+    }
+    for rev in repo.list::<DocumentRevisionRecord>().await? {
+        if current_hashes.contains_key(&rev.document) {
+            history_hashes
+                .entry(rev.document)
+                .or_default()
+                .insert(rev.content_hash);
         }
     }
+    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
     let mut report = BranchCheckReport::default();
     let branches = list_branches(workspace);
@@ -212,9 +214,13 @@ pub async fn check_all_branches<D: FoundryDb>(
                 });
                 continue;
             }
-            let Some(blob_bytes) = git_bytes(workspace, &["cat-file", "blob", blob]) else {
-                continue;
-            };
+            if !blobs.contains_key(blob) {
+                let Some(bytes) = git_bytes(workspace, &["cat-file", "blob", blob]) else {
+                    continue;
+                };
+                blobs.insert(blob.to_string(), bytes);
+            }
+            let blob_bytes = &blobs[blob];
             if blob_bytes.len() > MAX_DOCUMENT_BYTES {
                 report.refused.push(BranchFinding {
                     branch: branch.clone(),
@@ -226,7 +232,7 @@ pub async fn check_all_branches<D: FoundryDb>(
                 });
                 continue;
             }
-            if let Ok(text) = std::str::from_utf8(&blob_bytes) {
+            if let Ok(text) = std::str::from_utf8(blob_bytes) {
                 for finding in scan_secrets(text, &RedactContext::default()) {
                     report.secret_hints.push(BranchSecretHint {
                         branch: branch.clone(),
@@ -236,7 +242,7 @@ pub async fn check_all_branches<D: FoundryDb>(
                     });
                 }
             }
-            let hash = sha256_hex(&blob_bytes);
+            let hash = sha256_hex(blob_bytes);
             if let Some(current) = current_hashes.get(path) {
                 matched_any = true;
                 if current == &hash {

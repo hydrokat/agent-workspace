@@ -2097,6 +2097,7 @@ pub fn snapshot_watch(
     out: &mut dyn Write,
     max_ticks: Option<usize>,
 ) -> io::Result<()> {
+    wait_for_planning(workspace, std::time::Duration::from_secs(2));
     let mut last_fingerprint = String::new();
     let mut last_write = std::time::Instant::now();
     let mut ticks = 0usize;
@@ -2140,7 +2141,18 @@ pub fn snapshot_watch(
     }
 }
 
+#[cfg(unix)]
+fn wait_for_planning(workspace: &Path, limit: std::time::Duration) {
+    if let Some(feed) = crate::sources::feed::feed_for(workspace) {
+        feed.wait_ready(limit);
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_for_planning(_workspace: &Path, _limit: std::time::Duration) {}
+
 pub fn snapshot_json(workspace: &Path, config: &Config, pretty: bool) {
+    wait_for_planning(workspace, std::time::Duration::from_secs(20));
     match collect_snapshot_json(workspace, config) {
         Ok(payload) => {
             let json = if pretty {

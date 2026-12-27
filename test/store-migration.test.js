@@ -135,3 +135,24 @@ test('rejects unsafe branch names', () => {
   assert.throws(() => validateBranchName('--exec=evil'));
   assert.throws(() => validateBranchName('a..b'));
 });
+
+test('commits its record when git already ignored one of the folders', () => {
+  withTemp((dir) => {
+    git(dir, ['init', '-q', '-b', 'trunk']);
+    git(dir, ['config', 'user.name', 'Test']);
+    git(dir, ['config', 'user.email', 'test@local']);
+    writeFileSync(join(dir, '.gitignore'), '/knowledgebase/\n');
+    for (const folder of ['specs', 'knowledgebase']) {
+      mkdirSync(join(dir, folder));
+      writeFileSync(join(dir, folder, 'README.md'), '# Readme\n');
+    }
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'init']);
+
+    assert.equal(migrateWorkspaceToStore(dir, { env: {}, runTandem: stubTandem().fn }).ok, true);
+    assert.equal(git(dir, ['status', '--porcelain']), '');
+    const tracked = git(dir, ['ls-files']).split('\n');
+    assert.ok(tracked.includes(MIGRATION_RECORD_REL));
+    assert.ok(!tracked.includes('specs/README.md'));
+  });
+});

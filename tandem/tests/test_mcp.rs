@@ -26,7 +26,7 @@ fn actor() -> Actor {
 
 async fn call_json(repo: &Repo<FakeFoundryDb>, req: Value) -> Value {
     let parsed = parse_request_line(&req.to_string()).unwrap();
-    let resp = handle_request(&parsed, repo, actor(), &RedactContext::default())
+    let resp = handle_request(&parsed, repo, actor(), &RedactContext::default(), None)
         .await
         .expect("expected response");
     serde_json::to_value(resp).unwrap()
@@ -194,6 +194,7 @@ async fn mcp_stdio_round_trip_ignores_notifications_and_serves_resources() {
         &repo,
         actor(),
         &RedactContext::default(),
+        None,
     )
     .await
     .unwrap();
@@ -207,4 +208,30 @@ async fn mcp_stdio_round_trip_ignores_notifications_and_serves_resources() {
     assert_eq!(v1["id"], 2);
     assert_eq!(v2["id"], 3);
     assert!(v2["result"]["resources"].is_array());
+}
+
+#[tokio::test]
+async fn note_ids_survive_the_secret_filter() {
+    let repo = make_repo();
+    let write = json!({ "name": "kb_write", "arguments": {
+        "mode": "add", "category": "guidelines", "slug": "security", "title": "Security",
+        "body": "# Security\n\nkey ghp_0123456789abcdefghijABCDEFGHIJ012345 for zebracorn\n"
+    }});
+    call_json(
+        &repo,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":write}),
+    )
+    .await;
+    let search = json!({ "name": "kb_search", "arguments": { "query": "zebracorn" } });
+    let found = call_json(
+        &repo,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":search}),
+    )
+    .await
+    .to_string();
+    assert!(
+        found.contains("knowledgebase/guidelines/security.md"),
+        "{found}"
+    );
+    assert!(!found.contains("ghp_0123"), "{found}");
 }

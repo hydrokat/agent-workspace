@@ -3,7 +3,7 @@ use ratatui::text::{Line, Span};
 
 use crate::sanitize::clean;
 use crate::snapshot::StatusSnapshot;
-use crate::status::render::{age, bar};
+use crate::status::render::{age, bar, with_planning_notice};
 
 fn short_phase(name: &str) -> String {
     if name.starts_with("p-") {
@@ -14,6 +14,10 @@ fn short_phase(name: &str) -> String {
 }
 
 pub fn lines(snapshot: &StatusSnapshot, width: u16) -> Vec<Line<'static>> {
+    with_planning_notice(snapshot, width, body(snapshot, width))
+}
+
+fn body(snapshot: &StatusSnapshot, width: u16) -> Vec<Line<'static>> {
     let in_review: usize = snapshot
         .ongoing_specs
         .iter()

@@ -1,11 +1,11 @@
 ---
 name: workspace-sync
-description: Use when the user asks to regenerate Antigravity, Claude, Codex, or opencode compatibility from the base workspace files. Runs the CLI update command which handles all provider sync, model injection, and verification.
+description: Use when the user asks to regenerate Antigravity, Claude, Codex, or opencode compatibility from the base workspace files, or to sync waiting knowledgebase updates into the workspace database. Runs the CLI update command which handles all provider sync, model injection, and verification, and stores waiting notes with the kb_sync MCP tool.
 ---
 
 # Workspace Sync Skill
 
-This skill regenerates compatibility outputs for all selected providers from the canonical source files (`AGENTS.md`, `.agents/agents`, `.agents/skills`).
+This skill regenerates compatibility outputs for all selected providers from the canonical source files (`AGENTS.md`, `.agents/agents`, `.agents/skills`). In a workspace that uses the database it also stores the knowledgebase updates that wait in `knowledgebase/`.
 
 ## How to Sync
 
@@ -26,7 +26,21 @@ This skill regenerates compatibility outputs for all selected providers from the
    npx hydrokat/agent-workspace update
    ```
 
-4. **Check again** and report success only when `tandem store check --all-branches` is clean.
+4. **Sync the knowledgebase updates** (see below) when `.factory/workspace.json` says `"authority": "store"` and `knowledgebase/` exists.
+
+5. **Check again** and report success only when `tandem store check --all-branches` is clean.
+
+### Sync knowledgebase updates
+
+In a workspace that uses the database, `update` writes the package's new and changed notes as files in `knowledgebase/`. They reach the database only when the user asks for `/workspace-sync`. If the user asked only for this, do just the steps below: no `update`, migration or branch check.
+
+1. Call the MCP tool `kb_sync` with `{"mode": "list"}`. It changes nothing.
+2. Tell the user how many notes are new or changed. For each note with `needs_choice`, read the file and the stored note (`kb_read`), say in a sentence or two how they differ, and ask which one to use: the package's, theirs, or both merged. Never decide this for them.
+3. For a merge, write the merged text with `kb_write` (`mode: "write"`), then call `list` again: the note has a new revision, and the choice for it is `"take": "stored"`.
+4. Call `kb_sync` with `{"mode": "apply", "choices": [...]}`. Each choice repeats `path`, `file_hash` and `stored_revision` from the last list and has `take`: `"file"` or `"stored"`. The tool stores each note, reads it back, compares it, and deletes its file. It deletes the folder once it is empty.
+5. Report what was stored and kept. If `folder_deleted` is false, name every file in `needs_choice`, `cannot_store` and `problems` with its reason. Warn the user about notes in `flagged`: they may hold a password or key.
+
+Never copy notes into the database by retyping them, and never delete `knowledgebase/` or a file in it yourself. If `kb_sync` is not available, tell the user to check the `tandem` MCP server and stop. If it answers `files_in_charge`, this workspace keeps its notes as files and there is nothing to sync.
 
 ### Sync specific providers
 

@@ -6,6 +6,7 @@ import { WorkspaceCard } from "../../src/components/workspaces/workspace-card";
 import { AgentCard } from "../../src/components/agents/agent-card";
 import { AgentGrid } from "../../src/components/agents/agent-grid";
 import { StatusOverviewPanel } from "../../src/components/views/status-overview-panel";
+import { PlanningNotice } from "../../src/components/views/planning-notice";
 import { SprintProgressPanel } from "../../src/components/views/sprint-progress-panel";
 import { SpecProgressPanel } from "../../src/components/views/spec-progress-panel";
 import { TaskProgressPanel } from "../../src/components/views/task-progress-panel";
@@ -312,6 +313,20 @@ describe("Tandem Web Components Suite", () => {
     expect(html).toContain("60%");
     expect(html).toContain("2 Must-Have tasks remaining");
     expect(html).toContain("p-007");
+  });
+
+  it("says from when the data is, and marks plans that are only files", () => {
+    const notice = "Database not answering. Showing data from 14:02.";
+    const html = renderToStaticMarkup(<PlanningNotice notice={notice} />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain(notice);
+    expect(renderToStaticMarkup(<PlanningNotice />)).toBe("");
+
+    const phase = { name: "p-059", title: "", branch: "", target: "", archived: false, tasks: [] };
+    const warning = "only a file, not in the database yet";
+    expect(
+      renderToStaticMarkup(<SpecProgressPanel phases={[{ ...phase, warning }]} />)
+    ).toContain(warning);
   });
 
   it("SpecProgressPanel and TaskProgressPanel render phases and claims", () => {

@@ -1,8 +1,11 @@
 pub mod codebases;
 pub mod conflicts;
+#[cfg(unix)]
+pub mod feed;
 pub mod gitinfo;
 pub mod inprogress;
 pub mod ongoing;
+pub mod planning;
 pub mod specs;
 pub mod sprints;
 

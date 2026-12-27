@@ -4,3 +4,4 @@ pub mod chunk;
 pub mod links;
 pub mod notes;
 pub mod search;
+pub mod sync;
