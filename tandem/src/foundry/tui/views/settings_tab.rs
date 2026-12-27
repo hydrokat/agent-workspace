@@ -1,0 +1,136 @@
+//! 5-section Settings tab: Theme, Canvas toggles, Automation & Console (CONFIRM-gated
+//! auto_merge & reset), Add Repository, plus Orchestrator/Auth/Models/Limits.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+
+use super::{HIT_VIEW_ROW_BASE, fill_void};
+use crate::foundry::config::FactoryConfig;
+use crate::foundry::tui::theme::{Palette, ThemeName};
+use crate::sanitize::clean;
+use crate::ui::hits::{Hit, HitMap};
+
+pub const SETTINGS_ROWS: usize = 9;
+
+pub struct SettingsTabState<'a> {
+    pub config: &'a FactoryConfig,
+    pub theme: ThemeName,
+    pub show_bubbles: bool,
+    pub show_trails: bool,
+    pub show_packets: bool,
+    pub auto_assign: bool,
+    pub selected: usize,
+    pub confirm_pending: Option<&'static str>,
+    pub confirm_input: &'a str,
+    pub repo_input: &'a str,
+    pub adding_repo: bool,
+    pub notice: Option<&'a str>,
+    pub palette: &'a Palette,
+}
+
+pub fn render_settings_tab(
+    area: Rect,
+    buf: &mut Buffer,
+    state: &SettingsTabState<'_>,
+    hits: &mut HitMap,
+) {
+    let p = state.palette;
+    fill_void(area, buf, p);
+    if area.height < 4 || area.width < 20 {
+        return;
+    }
+
+    let rows: [(&str, &str, String); SETTINGS_ROWS] = [
+        ("THEME", "Color Palette", state.theme.label().to_string()),
+        ("CANVAS", "Speech Bubbles", on_off(state.show_bubbles)),
+        ("CANVAS", "Path Trails", on_off(state.show_trails)),
+        ("CANVAS", "Corridor Packets", on_off(state.show_packets)),
+        ("AUTOMATION", "Auto-Assign Tasks", on_off(state.auto_assign)),
+        ("AUTOMATION", "Auto-Merge (CONFIRM)", on_off(state.config.auto_merge)),
+        ("CONSOLE", "Clear Logs", "[CLEAR LOGS]".to_string()),
+        ("CONSOLE", "Reset Factory (CONFIRM)", "[RESET FACTORY]".to_string()),
+        (
+            "REPOS",
+            "Add Repository",
+            if state.adding_repo {
+                format!("> {}_", clean(state.repo_input))
+            } else {
+                "[+ ADD REPOSITORY]".to_string()
+            },
+        ),
+    ];
+
+    let mut y = area.y;
+    buf.set_stringn(
+        area.x + 1,
+        y,
+        "SETTINGS // Enter/Space toggle · ↑/↓ select · Esc back",
+        usize::from(area.width.saturating_sub(2)),
+        Style::default().bg(p.bg_header).fg(p.amber).add_modifier(Modifier::BOLD),
+    );
+    y += 1;
+
+    for (idx, (section, label, val)) in rows.iter().enumerate() {
+        if y >= area.bottom().saturating_sub(3) {
+            break;
+        }
+        let is_sel = idx == state.selected;
+        let bg = if is_sel { p.bg_elevated } else { p.bg_panel };
+        let fg = if is_sel { p.amber } else { p.white };
+        let line = format!("[{:<10}] {:<26} {val}", section, label);
+        buf.set_stringn(
+            area.x + 1,
+            y,
+            &line,
+            usize::from(area.width.saturating_sub(2)),
+            Style::default().bg(bg).fg(fg),
+        );
+        hits.push(Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1), Hit::Row(HIT_VIEW_ROW_BASE + idx));
+        y += 1;
+    }
+
+    if y + 1 < area.bottom() {
+        let orch = format!(
+            "ORCHESTRATOR: cli={} model={} | SIGN-IN: {:?} | MAX_WORKERS: {} | BUDGET: {}",
+            state.config.orchestrator.cli.as_deref().unwrap_or("unset"),
+            state.config.orchestrator.model.as_deref().unwrap_or("default"),
+            state.config.sign_in,
+            state.config.max_workers,
+            state.config.token_budget
+        );
+        buf.set_stringn(
+            area.x + 1,
+            y + 1,
+            &orch,
+            usize::from(area.width.saturating_sub(2)),
+            Style::default().bg(p.bg_void).fg(p.slate),
+        );
+    }
+
+    if let Some(target) = state.confirm_pending {
+        let warn = format!(
+            "⚠ Type CONFIRM to enable/run {target}: {}_",
+            clean(state.confirm_input)
+        );
+        buf.set_stringn(
+            area.x + 1,
+            area.bottom() - 1,
+            &warn,
+            usize::from(area.width.saturating_sub(2)),
+            Style::default().bg(p.bg_header).fg(p.crimson).add_modifier(Modifier::BOLD),
+        );
+    } else if let Some(note) = state.notice {
+        buf.set_stringn(
+            area.x + 1,
+            area.bottom() - 1,
+            &clean(note),
+            usize::from(area.width.saturating_sub(2)),
+            Style::default().bg(p.bg_panel).fg(p.cyan),
+        );
+    }
+}
+
+fn on_off(val: bool) -> String {
+    if val { "[ON]".into() } else { "[OFF]".into() }
+}

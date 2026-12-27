@@ -556,7 +556,7 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     std::process::exit(code);
                 }
             }
-            None => open_foundry(&workspace, args.reduced_motion)?,
+            None => open_foundry(&workspace, args.reduced_motion, args.dashboard)?,
         },
         Some(Command::AgentSetup(args)) => {
             if args.antigravity {
@@ -602,14 +602,19 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-fn open_foundry(workspace: &Path, reduced_motion: bool) -> Result<(), CliError> {
+fn open_foundry(workspace: &Path, reduced_motion: bool, dashboard: bool) -> Result<(), CliError> {
     let still = std::env::var("TANDEM_REDUCED_MOTION").is_ok_and(|v| v == "1");
-    crate::foundry::tui::run(workspace, reduced_motion || still)
-        .map_err(|e| anyhow::anyhow!("{e}").into())
+    let use_dash = dashboard || std::env::var("TANDEM_FOUNDRY").is_ok_and(|v| v == "1");
+    let res = if use_dash {
+        crate::foundry::tui::run_dashboard(workspace, reduced_motion || still)
+    } else {
+        crate::foundry::tui::run(workspace, reduced_motion || still)
+    };
+    res.map_err(|e| anyhow::anyhow!("{e}").into())
 }
 
 #[cfg(not(unix))]
-fn open_foundry(_workspace: &Path, _reduced_motion: bool) -> Result<(), CliError> {
+fn open_foundry(_workspace: &Path, _reduced_motion: bool, _dashboard: bool) -> Result<(), CliError> {
     Err(anyhow::anyhow!("tandem foundry needs a Unix system").into())
 }
 

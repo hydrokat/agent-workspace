@@ -39,8 +39,6 @@ build/
 !templates/skills/build/**
 tandem/dist/
 tandem/build/
-!templates/skills/build/
-!templates/skills/build/**
 *.profraw
 tandem/*.profraw
 

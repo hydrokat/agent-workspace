@@ -30,6 +30,7 @@ pub mod sprint_cmd;
 pub mod state;
 pub mod status;
 pub mod store_cmd;
+pub mod telemetry;
 pub mod tmux;
 pub mod ui;
 pub mod update_check;

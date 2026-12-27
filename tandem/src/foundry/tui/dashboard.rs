@@ -1,0 +1,1179 @@
+//! Redesigned Foundry TUI shell: Topbar + Center (70% Viewport / 30% Logs) + Right column
+//! (Telemetry, Repositories, Active Agents, Contextual Inspector).
+//!
+//! Seamless 3-way sync:
+//! - Chat MCP updates arrive as `FoundryEvent::TuiStateUpdated` / `RepoUpdated` / entity events.
+//! - Mouse clicks resolve against the frame's `HitMap`.
+//! - Keyboard-only navigation (`1`–`6`, `,`, `Space`, `r`, `Tab`/`Shift+Tab`, arrows/`j`/`k`,
+//!   `Enter`, `Esc`) mirrors every mouse action without colliding with text inputs or `Ctrl+g`.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+
+use super::app::Snapshot;
+use super::footer::BudgetConfig;
+use super::fortress::floor6::{Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6};
+use super::inspector::{HIT_INSP_PRIMARY, HIT_INSP_SECONDARY, render_inspector};
+use super::logs_panel::{LogLevel, LogRing, render_logs};
+use super::right_column::{
+    HIT_AGENT_BASE, HIT_REPO_BASE, HIT_TELEM_SPEC, HIT_TELEM_SPRINT, HIT_TELEM_TASK,
+    InspectorTarget, RightColumnState, render_overview,
+};
+use super::telemetry::HostMetrics;
+use super::theme::ThemeName;
+use super::topbar::{
+    FoundryTab, HIT_REPO_SCOPE, HIT_RUN_PAUSE, HIT_SETTINGS, HIT_TAB_BASE, TOPBAR_ROWS,
+    TopbarState, render_topbar,
+};
+use super::views::prs::{filtered_prs, render_prs};
+use super::views::queries::{QueryFilter, QueriesViewState, filtered_queries, render_queries};
+use super::views::settings_tab::{SETTINGS_ROWS, SettingsTabState, render_settings_tab};
+use super::views::specs::render_specs;
+use super::views::sprints::render_sprints;
+use super::views::tasks::{TasksViewState, filtered_tasks, render_tasks};
+use super::views::{HIT_VIEW_ACT2_BASE, HIT_VIEW_ACT_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE};
+use crate::foundry::config::FactoryConfig;
+use crate::foundry::store::Table;
+use crate::foundry::store::live::FoundryEvent;
+use crate::foundry::store::models::{FoundryTuiState, QuestionStatus, TaskStatus};
+use crate::ui::hits::{Hit, HitMap};
+
+pub const DASHBOARD_RIGHT_SHARE: u16 = 28;
+pub const DASHBOARD_MIN_RIGHT_COLS: u16 = 28;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusZone {
+    Topbar,
+    Viewport,
+    Logs,
+    Right,
+}
+
+impl FocusZone {
+    pub const RING: [FocusZone; 4] = [Self::Topbar, Self::Viewport, Self::Logs, Self::Right];
+
+    pub fn next(self) -> Self {
+        let idx = Self::RING.iter().position(|z| *z == self).unwrap_or(0);
+        Self::RING[(idx + 1) % Self::RING.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::RING.iter().position(|z| *z == self).unwrap_or(0);
+        Self::RING[(idx + Self::RING.len() - 1) % Self::RING.len()]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DashboardEffect {
+    None,
+    Quit,
+    ToggleRunning(bool),
+    PersistTuiState(FoundryTuiState),
+    SetConfig { key: String, value: String },
+    ConfirmSetting { target: &'static str },
+    AnswerQuery { query_id: String, answer: String },
+    CreateTask { title: String, repo_id: Option<String>, room_id: Option<String> },
+    CycleTaskStatus { task_id: String, next: TaskStatus },
+    ApprovePr { pr_id: String },
+    MergePr { pr_id: String },
+    MergeSet { group: String },
+    LinkRepo { path: String },
+    ResetFactory,
+}
+
+pub struct FoundryDashboard {
+    pub snapshot: Snapshot,
+    pub config: FactoryConfig,
+    pub budget: BudgetConfig,
+    pub metrics: HostMetrics,
+    pub active_tab: FoundryTab,
+    pub prev_tab: FoundryTab,
+    pub focus: FocusZone,
+    pub repo_scope: String,
+    pub theme: ThemeName,
+    pub show_bubbles: bool,
+    pub show_trails: bool,
+    pub show_packets: bool,
+    pub auto_assign: bool,
+    pub running: bool,
+    pub selected: InspectorTarget,
+    pub list_index: usize,
+    pub query_filter: QueryFilter,
+    pub spec_filter: Option<String>,
+    pub room_filter: Option<String>,
+    pub status_filter: Option<TaskStatus>,
+    pub logs: LogRing,
+    pub typing_reply: bool,
+    pub reply_input: String,
+    pub creating_task: bool,
+    pub new_task_title: String,
+    pub adding_repo: bool,
+    pub repo_input: String,
+    pub confirm_pending: Option<&'static str>,
+    pub confirm_input: String,
+    pub notice: Option<String>,
+    pub pr_diff_preview: Option<String>,
+    pub tick: u64,
+    pub should_quit: bool,
+    pub hits: HitMap,
+}
+
+impl FoundryDashboard {
+    pub fn new(config: FactoryConfig, reduced_motion: bool) -> Self {
+        let theme = ThemeName::from_name(&config.theme).unwrap_or(ThemeName::Foundry);
+        let _ = reduced_motion;
+        Self {
+            snapshot: Snapshot::default(),
+            show_bubbles: config.show_bubbles,
+            show_trails: config.show_trails,
+            show_packets: config.show_packets,
+            auto_assign: config.auto_assign,
+            config,
+            budget: BudgetConfig::default(),
+            metrics: HostMetrics::default(),
+            active_tab: FoundryTab::Fortress,
+            prev_tab: FoundryTab::Fortress,
+            focus: FocusZone::Viewport,
+            repo_scope: "ALL".to_string(),
+            theme,
+            running: true,
+            selected: InspectorTarget::Room("FORGE".to_string()),
+            list_index: 0,
+            query_filter: QueryFilter::All,
+            spec_filter: None,
+            room_filter: None,
+            status_filter: None,
+            logs: LogRing::default(),
+            typing_reply: false,
+            reply_input: String::new(),
+            creating_task: false,
+            new_task_title: String::new(),
+            adding_repo: false,
+            repo_input: String::new(),
+            confirm_pending: None,
+            confirm_input: String::new(),
+            notice: None,
+            pr_diff_preview: None,
+            tick: 0,
+            should_quit: false,
+            hits: HitMap::default(),
+        }
+    }
+
+    pub fn load(&mut self, snapshot: Snapshot) {
+        self.apply_tui_state(&snapshot.tui_state.clone());
+        self.running = !snapshot.state.paused;
+        self.snapshot = snapshot;
+        self.logs.push("00:00:00", LogLevel::Info, "x-repo", "Foundry dashboard online.");
+    }
+
+    pub fn apply_event(&mut self, event: FoundryEvent) {
+        match event {
+            FoundryEvent::StateChanged(state) => {
+                self.running = !state.paused;
+                self.snapshot.state = state;
+            }
+            FoundryEvent::TaskUpdated(task) => {
+                self.logs.push(
+                    "LIVE",
+                    LogLevel::Info,
+                    task.repo_id.as_deref().unwrap_or("x-repo"),
+                    &format!("{} -> {:?}", task.code, task.status),
+                );
+                self.snapshot.tasks.insert(task.id.clone(), task);
+            }
+            FoundryEvent::QuestionPosted(q) => {
+                self.logs.push(
+                    "LIVE",
+                    LogLevel::Query,
+                    q.repo_id.as_deref().unwrap_or("x-repo"),
+                    &format!("Question posted: {}", q.id),
+                );
+                self.snapshot.questions.insert(q.id.clone(), q);
+            }
+            FoundryEvent::QuestionAnswered(q) => {
+                self.logs.push(
+                    "LIVE",
+                    LogLevel::Query,
+                    q.repo_id.as_deref().unwrap_or("x-repo"),
+                    &format!("Question {}: {:?}", q.id, q.status),
+                );
+                self.snapshot.questions.insert(q.id.clone(), q);
+            }
+            FoundryEvent::AgentSlotUpdated(slot) => {
+                self.snapshot.slots.insert(slot.id.clone(), slot);
+            }
+            FoundryEvent::PrUpdated(pr) => {
+                self.logs.push(
+                    "LIVE",
+                    LogLevel::Handoff,
+                    "x-repo",
+                    &format!("PR #{} CI={} REVIEW={}", pr.pr_number, pr.ci_status, pr.review_status),
+                );
+                self.snapshot.prs.insert(pr.id.clone(), pr);
+            }
+            FoundryEvent::IdeaUpdated(idea) => {
+                self.snapshot.ideas.insert(idea.id.clone(), idea);
+            }
+            FoundryEvent::WorkerRunUpdated(run) => {
+                self.snapshot.runs.insert(run.id.clone(), run);
+            }
+            FoundryEvent::AgentMessageReceived(msg) => {
+                self.snapshot.push_message(msg);
+            }
+            FoundryEvent::ProgressUpdated {
+                table,
+                id,
+                status,
+                progress_pct,
+            } => {
+                self.snapshot.progress.insert(
+                    (table, id),
+                    super::app::Progress {
+                        status,
+                        percent: progress_pct,
+                    },
+                );
+            }
+            FoundryEvent::RepoUpdated(repo) => {
+                self.logs.push("LIVE", LogLevel::Info, &repo.id, "Repository updated.");
+                self.snapshot.repos.insert(repo.id.clone(), repo);
+            }
+            FoundryEvent::TuiStateUpdated(tui_state) => {
+                self.apply_tui_state(&tui_state);
+                self.snapshot.tui_state = tui_state;
+            }
+            FoundryEvent::Removed { table, id } => match table {
+                Table::Task => {
+                    self.snapshot.tasks.remove(&id);
+                }
+                Table::Question => {
+                    self.snapshot.questions.remove(&id);
+                }
+                Table::AgentSlot => {
+                    self.snapshot.slots.remove(&id);
+                }
+                Table::PullRequest => {
+                    self.snapshot.prs.remove(&id);
+                }
+                Table::Repo => {
+                    self.snapshot.repos.remove(&id);
+                }
+                Table::Idea => {
+                    self.snapshot.ideas.remove(&id);
+                }
+                _ => {}
+            },
+            FoundryEvent::LedgerUpdated(_)
+            | FoundryEvent::ReviewCycleUpdated(_)
+            | FoundryEvent::DeployRunUpdated(_)
+            | FoundryEvent::ResyncRequired => {}
+        }
+    }
+
+    pub fn apply_tui_state(&mut self, ts: &FoundryTuiState) {
+        if let Some(tab) = FoundryTab::from_name(&ts.active_tab) {
+            self.active_tab = tab;
+        }
+        if !ts.repo_scope.is_empty() {
+            self.repo_scope = ts.repo_scope.clone();
+        }
+        if let Some(theme) = ThemeName::from_name(&ts.theme) {
+            self.theme = theme;
+        }
+        self.show_bubbles = ts.show_bubbles;
+        self.show_trails = ts.show_trails;
+        self.show_packets = ts.show_packets;
+        self.auto_assign = ts.auto_assign;
+        if let Some(ref sel_type) = ts.selected_kind
+            && let Some(ref sel_id) = ts.selected_id
+        {
+            self.selected = match sel_type.as_str() {
+                "room" => InspectorTarget::Room(sel_id.clone()),
+                "repo" => InspectorTarget::Repo(sel_id.clone()),
+                "sprint" => InspectorTarget::Sprint(sel_id.clone()),
+                "spec" => InspectorTarget::Spec(sel_id.clone()),
+                "task" => InspectorTarget::Task(sel_id.clone()),
+                "query" => InspectorTarget::Query(sel_id.clone()),
+                "pr" => InspectorTarget::Pr(sel_id.clone()),
+                "agent" => sel_id
+                    .parse::<u32>()
+                    .ok()
+                    .map_or_else(|| InspectorTarget::Room("FORGE".into()), InspectorTarget::Agent),
+                _ => self.selected.clone(),
+            };
+        }
+    }
+
+    pub fn current_tui_state(&self) -> FoundryTuiState {
+        let (sel_type, sel_id) = match &self.selected {
+            InspectorTarget::Room(id) => (Some("room".to_string()), Some(id.clone())),
+            InspectorTarget::Agent(idx) => (Some("agent".to_string()), Some(idx.to_string())),
+            InspectorTarget::Repo(id) => (Some("repo".to_string()), Some(id.clone())),
+            InspectorTarget::Sprint(id) => (Some("sprint".to_string()), Some(id.clone())),
+            InspectorTarget::Spec(id) => (Some("spec".to_string()), Some(id.clone())),
+            InspectorTarget::Task(id) => (Some("task".to_string()), Some(id.clone())),
+            InspectorTarget::Query(id) => (Some("query".to_string()), Some(id.clone())),
+            InspectorTarget::Pr(id) => (Some("pr".to_string()), Some(id.clone())),
+            InspectorTarget::Settings => (None, None),
+        };
+        FoundryTuiState {
+            id: self.snapshot.tui_state.id.clone(),
+            active_tab: self.active_tab.as_str().to_string(),
+            repo_scope: self.repo_scope.clone(),
+            selected_kind: sel_type,
+            selected_id: sel_id,
+            running: self.running,
+            theme: self.theme.as_str().to_string(),
+            show_bubbles: self.show_bubbles,
+            show_trails: self.show_trails,
+            show_packets: self.show_packets,
+            auto_assign: self.auto_assign,
+            focus_sprint: self.snapshot.tui_state.focus_sprint.clone(),
+            focus_spec: self.snapshot.tui_state.focus_spec.clone(),
+            focus_task: self.snapshot.tui_state.focus_task.clone(),
+            last_room_event: self.snapshot.tui_state.last_room_event.clone(),
+        }
+    }
+
+    pub fn is_text_input_active(&self) -> bool {
+        self.typing_reply || self.creating_task || self.adding_repo || self.confirm_pending.is_some()
+    }
+
+    pub fn tick(&mut self) {
+        if self.running {
+            self.tick = self.tick.wrapping_add(1);
+        }
+    }
+
+    pub fn set_tab(&mut self, tab: FoundryTab) -> DashboardEffect {
+        if tab == FoundryTab::Settings && self.active_tab != FoundryTab::Settings {
+            self.prev_tab = self.active_tab;
+        }
+        self.active_tab = tab;
+        self.list_index = 0;
+        self.typing_reply = false;
+        self.creating_task = false;
+        self.adding_repo = false;
+        if tab == FoundryTab::Settings {
+            self.selected = InspectorTarget::Settings;
+        }
+        DashboardEffect::PersistTuiState(self.current_tui_state())
+    }
+
+    pub fn cycle_repo_scope(&mut self) -> DashboardEffect {
+        let mut names = vec!["ALL".to_string()];
+        let mut repo_ids: Vec<_> = self.snapshot.repos.keys().cloned().collect();
+        repo_ids.sort();
+        names.extend(repo_ids);
+        let idx = names
+            .iter()
+            .position(|n| n == &self.repo_scope)
+            .unwrap_or(0);
+        self.repo_scope = names[(idx + 1) % names.len()].clone();
+        DashboardEffect::PersistTuiState(self.current_tui_state())
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> DashboardEffect {
+        if key.kind == KeyEventKind::Release {
+            return DashboardEffect::None;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.should_quit = true;
+            return DashboardEffect::Quit;
+        }
+        // Leave Ctrl+g to tmux pane focus switching.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('g') {
+            return DashboardEffect::None;
+        }
+
+        if let Some(effect) = self.handle_text_input_key(key) {
+            return effect;
+        }
+
+        match key.code {
+            KeyCode::Char('q') => {
+                self.should_quit = true;
+                DashboardEffect::Quit
+            }
+            KeyCode::Tab => {
+                self.focus = self.focus.next();
+                DashboardEffect::None
+            }
+            KeyCode::BackTab => {
+                self.focus = self.focus.prev();
+                DashboardEffect::None
+            }
+            KeyCode::Char(',') => self.set_tab(FoundryTab::Settings),
+            KeyCode::Esc => {
+                if self.active_tab == FoundryTab::Settings {
+                    self.set_tab(self.prev_tab)
+                } else {
+                    self.focus = FocusZone::Viewport;
+                    DashboardEffect::None
+                }
+            }
+            KeyCode::Char(' ') => {
+                if self.active_tab == FoundryTab::Settings {
+                    self.activate_settings_row()
+                } else {
+                    self.running = !self.running;
+                    DashboardEffect::ToggleRunning(self.running)
+                }
+            }
+            KeyCode::Char('r') => {
+                if self.active_tab == FoundryTab::Queries {
+                    self.typing_reply = true;
+                    self.reply_input.clear();
+                    DashboardEffect::None
+                } else {
+                    self.cycle_repo_scope()
+                }
+            }
+            KeyCode::Char(d @ '1'..='6') => {
+                if self.active_tab == FoundryTab::Queries
+                    && matches!(d, '1'..='3')
+                    && let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
+                        .get(self.list_index)
+                    && let Some(opt) = q.options.get((d as u8 - b'1') as usize)
+                {
+                    return DashboardEffect::AnswerQuery {
+                        query_id: q.id.clone(),
+                        answer: opt.clone(),
+                    };
+                }
+                if let Some(tab) = FoundryTab::from_digit(d) {
+                    self.set_tab(tab)
+                } else {
+                    DashboardEffect::None
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.focus == FocusZone::Logs {
+                    self.logs.scroll(1);
+                } else {
+                    self.list_index = self.list_index.saturating_sub(1);
+                    self.sync_selection_from_index();
+                }
+                DashboardEffect::None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.focus == FocusZone::Logs {
+                    self.logs.scroll(-1);
+                } else {
+                    self.list_index = self.list_index.saturating_add(1);
+                    self.sync_selection_from_index();
+                }
+                DashboardEffect::None
+            }
+            KeyCode::Char('f') if self.active_tab == FoundryTab::Queries => {
+                let idx = QueryFilter::ALL
+                    .iter()
+                    .position(|f| *f == self.query_filter)
+                    .unwrap_or(0);
+                self.query_filter = QueryFilter::ALL[(idx + 1) % QueryFilter::ALL.len()];
+                self.list_index = 0;
+                DashboardEffect::None
+            }
+            KeyCode::Char('n') if self.active_tab == FoundryTab::Tasks => {
+                self.creating_task = true;
+                self.new_task_title.clear();
+                DashboardEffect::None
+            }
+            KeyCode::Char('c') if self.active_tab == FoundryTab::Tasks => self.cycle_selected_task(),
+            KeyCode::Char('x') if self.active_tab == FoundryTab::Tasks => {
+                self.spec_filter = None;
+                self.room_filter = None;
+                self.status_filter = None;
+                DashboardEffect::None
+            }
+            KeyCode::Enter => self.activate_selected(),
+            _ => DashboardEffect::None,
+        }
+    }
+
+    fn handle_text_input_key(&mut self, key: KeyEvent) -> Option<DashboardEffect> {
+        if let Some(target) = self.confirm_pending {
+            match key.code {
+                KeyCode::Esc => {
+                    self.confirm_pending = None;
+                    self.confirm_input.clear();
+                    self.notice = Some("Cancelled.".into());
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Backspace => {
+                    self.confirm_input.pop();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Enter => {
+                    if self.confirm_input.trim() == "CONFIRM" {
+                        self.confirm_pending = None;
+                        self.confirm_input.clear();
+                        if target == "reset_factory" {
+                            self.logs.clear();
+                            return Some(DashboardEffect::ResetFactory);
+                        }
+                        return Some(DashboardEffect::ConfirmSetting { target });
+                    }
+                    self.notice = Some("Type CONFIRM exactly to proceed.".into());
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Char(c) => {
+                    self.confirm_input.push(c);
+                    return Some(DashboardEffect::None);
+                }
+                _ => return Some(DashboardEffect::None),
+            }
+        }
+        if self.typing_reply {
+            match key.code {
+                KeyCode::Esc => {
+                    self.typing_reply = false;
+                    self.reply_input.clear();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Backspace => {
+                    self.reply_input.pop();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Enter => {
+                    let answer = self.reply_input.trim().to_string();
+                    self.typing_reply = false;
+                    self.reply_input.clear();
+                    if !answer.is_empty()
+                        && let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
+                            .get(self.list_index)
+                    {
+                        return Some(DashboardEffect::AnswerQuery {
+                            query_id: q.id.clone(),
+                            answer,
+                        });
+                    }
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Char(c) => {
+                    self.reply_input.push(c);
+                    return Some(DashboardEffect::None);
+                }
+                _ => return Some(DashboardEffect::None),
+            }
+        }
+        if self.creating_task {
+            match key.code {
+                KeyCode::Esc => {
+                    self.creating_task = false;
+                    self.new_task_title.clear();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Backspace => {
+                    self.new_task_title.pop();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Enter => {
+                    let title = self.new_task_title.trim().to_string();
+                    self.creating_task = false;
+                    self.new_task_title.clear();
+                    if !title.is_empty() {
+                        let repo_id = (self.repo_scope != "ALL").then(|| self.repo_scope.clone());
+                        return Some(DashboardEffect::CreateTask {
+                            title,
+                            repo_id,
+                            room_id: Some("FORGE".into()),
+                        });
+                    }
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Char(c) => {
+                    self.new_task_title.push(c);
+                    return Some(DashboardEffect::None);
+                }
+                _ => return Some(DashboardEffect::None),
+            }
+        }
+        if self.adding_repo {
+            match key.code {
+                KeyCode::Esc => {
+                    self.adding_repo = false;
+                    self.repo_input.clear();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Backspace => {
+                    self.repo_input.pop();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Enter => {
+                    let path = self.repo_input.trim().to_string();
+                    self.adding_repo = false;
+                    self.repo_input.clear();
+                    if !path.is_empty() {
+                        return Some(DashboardEffect::LinkRepo { path });
+                    }
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Char(c) => {
+                    self.repo_input.push(c);
+                    return Some(DashboardEffect::None);
+                }
+                _ => return Some(DashboardEffect::None),
+            }
+        }
+        None
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) -> DashboardEffect {
+        let MouseEventKind::Down(MouseButton::Left) = mouse.kind else {
+            return DashboardEffect::None;
+        };
+        let Some(Hit::Row(id)) = self.hits.at(mouse.column, mouse.row) else {
+            return DashboardEffect::None;
+        };
+        match id {
+            HIT_REPO_SCOPE => self.cycle_repo_scope(),
+            HIT_RUN_PAUSE => {
+                self.running = !self.running;
+                DashboardEffect::ToggleRunning(self.running)
+            }
+            HIT_SETTINGS => self.set_tab(FoundryTab::Settings),
+            HIT_TELEM_SPRINT => self.set_tab(FoundryTab::Sprints),
+            HIT_TELEM_SPEC => self.set_tab(FoundryTab::Specs),
+            HIT_TELEM_TASK => self.set_tab(FoundryTab::Tasks),
+            10_000..=10_005 => {
+                self.logs.set_filter(LogLevel::FILTERS[id - 10_000]);
+                DashboardEffect::None
+            }
+            10_099 => {
+                self.logs.toggle_auto_scroll();
+                DashboardEffect::None
+            }
+            x if (HIT_TAB_BASE..HIT_TAB_BASE + FoundryTab::NAV.len()).contains(&x) => {
+                self.set_tab(FoundryTab::NAV[x - HIT_TAB_BASE])
+            }
+            x if (HIT_ROOM_BASE..HIT_ROOM_BASE + FoundryRoom::ALL.len()).contains(&x) => {
+                let room = FoundryRoom::ALL[x - HIT_ROOM_BASE];
+                self.selected = InspectorTarget::Room(room.id().to_string());
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+            x if (HIT_FLOOR_AGENT_BASE..HIT_FLOOR_AGENT_BASE + 100).contains(&x) => {
+                self.selected = InspectorTarget::Agent((x - HIT_FLOOR_AGENT_BASE) as u32);
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+            x if (HIT_REPO_BASE..HIT_REPO_BASE + 100).contains(&x) => {
+                let mut repos: Vec<_> = self.snapshot.repos.keys().cloned().collect();
+                repos.sort();
+                if let Some(repo_id) = repos.get(x - HIT_REPO_BASE) {
+                    self.selected = InspectorTarget::Repo(repo_id.clone());
+                }
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+            x if (HIT_AGENT_BASE..HIT_AGENT_BASE + 100).contains(&x) => {
+                self.selected = InspectorTarget::Agent((x - HIT_AGENT_BASE) as u32);
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+            HIT_INSP_PRIMARY => self.inspector_primary(),
+            HIT_INSP_SECONDARY => self.inspector_secondary(),
+            x if (HIT_VIEW_FILTER_BASE..HIT_VIEW_ROW_BASE).contains(&x) => {
+                self.handle_view_filter_click(x - HIT_VIEW_FILTER_BASE)
+            }
+            x if (HIT_VIEW_ROW_BASE..HIT_VIEW_ACT_BASE).contains(&x) => {
+                self.list_index = x - HIT_VIEW_ROW_BASE;
+                if self.active_tab == FoundryTab::Settings {
+                    self.activate_settings_row()
+                } else {
+                    self.sync_selection_from_index();
+                    DashboardEffect::PersistTuiState(self.current_tui_state())
+                }
+            }
+            x if (HIT_VIEW_ACT_BASE..HIT_VIEW_ACT2_BASE).contains(&x) => {
+                self.handle_view_act_click(x - HIT_VIEW_ACT_BASE, false)
+            }
+            x if (HIT_VIEW_ACT2_BASE..HIT_VIEW_ACT2_BASE + 200).contains(&x) => {
+                self.handle_view_act_click(x - HIT_VIEW_ACT2_BASE, true)
+            }
+            _ => DashboardEffect::None,
+        }
+    }
+
+    fn handle_view_filter_click(&mut self, idx: usize) -> DashboardEffect {
+        match self.active_tab {
+            FoundryTab::Queries => {
+                if let Some(&f) = QueryFilter::ALL.get(idx) {
+                    self.query_filter = f;
+                    self.list_index = 0;
+                }
+                DashboardEffect::None
+            }
+            FoundryTab::Tasks => {
+                self.creating_task = true;
+                self.new_task_title.clear();
+                DashboardEffect::None
+            }
+            FoundryTab::Prs => {
+                let items = filtered_prs(&self.snapshot, &self.repo_scope);
+                let groups: Vec<_> = items
+                    .iter()
+                    .filter(|pr| pr.state == crate::foundry::store::models::PrState::Open)
+                    .filter_map(|pr| pr.merge_set.as_deref())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if let Some(&group) = groups.get(idx) {
+                    return DashboardEffect::MergeSet {
+                        group: group.to_string(),
+                    };
+                }
+                DashboardEffect::None
+            }
+            _ => DashboardEffect::None,
+        }
+    }
+
+    fn handle_view_act_click(&mut self, idx: usize, secondary: bool) -> DashboardEffect {
+        match self.active_tab {
+            FoundryTab::Queries => {
+                if let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter).get(idx)
+                    && let Some(opt) = q.options.first()
+                {
+                    return DashboardEffect::AnswerQuery {
+                        query_id: q.id.clone(),
+                        answer: opt.clone(),
+                    };
+                }
+                DashboardEffect::None
+            }
+            FoundryTab::Specs => {
+                let mut specs: Vec<_> = self
+                    .snapshot
+                    .progress
+                    .keys()
+                    .filter(|(t, _)| *t == Table::Spec)
+                    .map(|(_, id)| id.clone())
+                    .collect();
+                specs.sort();
+                if let Some(spec) = specs.get(idx) {
+                    self.spec_filter = Some(spec.clone());
+                    return self.set_tab(FoundryTab::Tasks);
+                }
+                DashboardEffect::None
+            }
+            FoundryTab::Tasks => {
+                self.list_index = idx;
+                self.cycle_selected_task()
+            }
+            FoundryTab::Prs => {
+                if let Some(pr) = filtered_prs(&self.snapshot, &self.repo_scope).get(idx) {
+                    return if secondary {
+                        DashboardEffect::MergePr { pr_id: pr.id.clone() }
+                    } else {
+                        DashboardEffect::ApprovePr { pr_id: pr.id.clone() }
+                    };
+                }
+                DashboardEffect::None
+            }
+            _ => DashboardEffect::None,
+        }
+    }
+
+    fn inspector_primary(&mut self) -> DashboardEffect {
+        match &self.selected {
+            InspectorTarget::Repo(id) => {
+                self.repo_scope = id.clone();
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+            InspectorTarget::Sprint(_) => self.set_tab(FoundryTab::Sprints),
+            InspectorTarget::Spec(id) => {
+                self.spec_filter = Some(id.clone());
+                self.set_tab(FoundryTab::Tasks)
+            }
+            InspectorTarget::Task(id) => {
+                if let Some(task) = self.snapshot.tasks.get(id) {
+                    let next = next_task_status(task.status);
+                    return DashboardEffect::CycleTaskStatus {
+                        task_id: task.id.clone(),
+                        next,
+                    };
+                }
+                DashboardEffect::None
+            }
+            InspectorTarget::Pr(id) => DashboardEffect::ApprovePr { pr_id: id.clone() },
+            _ => DashboardEffect::None,
+        }
+    }
+
+    fn inspector_secondary(&mut self) -> DashboardEffect {
+        match &self.selected {
+            InspectorTarget::Repo(_) => {
+                self.repo_scope = "ALL".to_string();
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+            InspectorTarget::Pr(id) => DashboardEffect::MergePr { pr_id: id.clone() },
+            _ => DashboardEffect::None,
+        }
+    }
+
+    fn cycle_selected_task(&mut self) -> DashboardEffect {
+        if let Some(task) = filtered_tasks(
+            &self.snapshot,
+            &self.repo_scope,
+            self.spec_filter.as_deref(),
+            self.room_filter.as_deref(),
+            self.status_filter,
+        )
+        .get(self.list_index)
+        {
+            return DashboardEffect::CycleTaskStatus {
+                task_id: task.id.clone(),
+                next: next_task_status(task.status),
+            };
+        }
+        DashboardEffect::None
+    }
+
+    fn sync_selection_from_index(&mut self) {
+        match self.active_tab {
+            FoundryTab::Fortress => {
+                let room = FoundryRoom::ALL[self.list_index % FoundryRoom::ALL.len()];
+                self.selected = InspectorTarget::Room(room.id().to_string());
+            }
+            FoundryTab::Queries => {
+                if let Some(q) = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter).get(self.list_index) {
+                    self.selected = InspectorTarget::Query(q.id.clone());
+                }
+            }
+            FoundryTab::Tasks => {
+                if let Some(t) = filtered_tasks(
+                    &self.snapshot,
+                    &self.repo_scope,
+                    self.spec_filter.as_deref(),
+                    self.room_filter.as_deref(),
+                    self.status_filter,
+                )
+                .get(self.list_index)
+                {
+                    self.selected = InspectorTarget::Task(t.id.clone());
+                }
+            }
+            FoundryTab::Prs => {
+                if let Some(pr) = filtered_prs(&self.snapshot, &self.repo_scope).get(self.list_index) {
+                    self.selected = InspectorTarget::Pr(pr.id.clone());
+                }
+            }
+            FoundryTab::Settings => {
+                self.list_index = self.list_index.min(SETTINGS_ROWS - 1);
+            }
+            _ => {}
+        }
+    }
+
+    fn activate_selected(&mut self) -> DashboardEffect {
+        match self.active_tab {
+            FoundryTab::Settings => self.activate_settings_row(),
+            FoundryTab::Queries => {
+                self.typing_reply = true;
+                self.reply_input.clear();
+                DashboardEffect::None
+            }
+            FoundryTab::Tasks => self.cycle_selected_task(),
+            _ => {
+                self.sync_selection_from_index();
+                DashboardEffect::PersistTuiState(self.current_tui_state())
+            }
+        }
+    }
+
+    fn activate_settings_row(&mut self) -> DashboardEffect {
+        match self.list_index.min(SETTINGS_ROWS - 1) {
+            0 => {
+                let idx = ThemeName::ALL
+                    .iter()
+                    .position(|t| *t == self.theme)
+                    .unwrap_or(0);
+                self.theme = ThemeName::ALL[(idx + 1) % ThemeName::ALL.len()];
+                DashboardEffect::SetConfig {
+                    key: "theme".into(),
+                    value: self.theme.as_str().into(),
+                }
+            }
+            1 => {
+                self.show_bubbles = !self.show_bubbles;
+                DashboardEffect::SetConfig {
+                    key: "show_bubbles".into(),
+                    value: if self.show_bubbles { "on" } else { "off" }.into(),
+                }
+            }
+            2 => {
+                self.show_trails = !self.show_trails;
+                DashboardEffect::SetConfig {
+                    key: "show_trails".into(),
+                    value: if self.show_trails { "on" } else { "off" }.into(),
+                }
+            }
+            3 => {
+                self.show_packets = !self.show_packets;
+                DashboardEffect::SetConfig {
+                    key: "show_packets".into(),
+                    value: if self.show_packets { "on" } else { "off" }.into(),
+                }
+            }
+            4 => {
+                self.auto_assign = !self.auto_assign;
+                DashboardEffect::SetConfig {
+                    key: "auto_assign".into(),
+                    value: if self.auto_assign { "on" } else { "off" }.into(),
+                }
+            }
+            5 => {
+                self.confirm_pending = Some("auto_merge");
+                self.confirm_input.clear();
+                DashboardEffect::None
+            }
+            6 => {
+                self.logs.clear();
+                self.notice = Some("Logs cleared.".into());
+                DashboardEffect::None
+            }
+            7 => {
+                self.confirm_pending = Some("reset_factory");
+                self.confirm_input.clear();
+                DashboardEffect::None
+            }
+            8 => {
+                self.adding_repo = true;
+                self.repo_input.clear();
+                DashboardEffect::None
+            }
+            _ => DashboardEffect::None,
+        }
+    }
+
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
+        self.hits = HitMap::default();
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let palette = self.theme.palette();
+
+        let top_h = TOPBAR_ROWS.min(area.height);
+        let top_area = Rect::new(area.x, area.y, area.width, top_h);
+        let body = Rect::new(area.x, area.y + top_h, area.width, area.height.saturating_sub(top_h));
+
+        let pending_queries = self
+            .snapshot
+            .questions
+            .values()
+            .filter(|q| q.status == QuestionStatus::Pending)
+            .count();
+        let processing_queries = self
+            .snapshot
+            .questions
+            .values()
+            .filter(|q| q.status == QuestionStatus::Processing)
+            .count();
+
+        render_topbar(
+            top_area,
+            buf,
+            &TopbarState {
+                active_tab: self.active_tab,
+                repo_scope: &self.repo_scope,
+                repo_count: self.snapshot.repos.len(),
+                pending_queries,
+                processing_queries,
+                running: self.running,
+                palette: &palette,
+                focused: self.focus == FocusZone::Topbar,
+            },
+            &mut self.hits,
+        );
+
+        let show_right = body.width >= 88;
+        let right_w = if show_right {
+            ((u32::from(body.width) * u32::from(DASHBOARD_RIGHT_SHARE)) / 100)
+                .max(u32::from(DASHBOARD_MIN_RIGHT_COLS))
+                .min(u32::from(body.width / 2)) as u16
+        } else {
+            0
+        };
+        let center_w = body.width.saturating_sub(right_w);
+        let center = Rect::new(body.x, body.y, center_w, body.height);
+        let logs_h = ((u32::from(center.height) * 30) / 100)
+            .max(4)
+            .min(u32::from(center.height.saturating_sub(4))) as u16;
+        let viewport = Rect::new(center.x, center.y, center.width, center.height.saturating_sub(logs_h));
+        let logs_area = Rect::new(center.x, viewport.bottom(), center.width, logs_h);
+
+        match self.active_tab {
+            FoundryTab::Fortress => {
+                let selected_room = match &self.selected {
+                    InspectorTarget::Room(id) => FoundryRoom::from_id(id),
+                    _ => None,
+                };
+                let selected_agent = match self.selected {
+                    InspectorTarget::Agent(idx) => Some(idx),
+                    _ => None,
+                };
+                render_floor6(
+                    viewport,
+                    buf,
+                    &Floor6State {
+                        snapshot: &self.snapshot,
+                        repo_scope: &self.repo_scope,
+                        selected_room,
+                        selected_agent,
+                        show_bubbles: self.show_bubbles,
+                        show_trails: self.show_trails,
+                        show_packets: self.show_packets,
+                        tick: self.tick,
+                        palette: &palette,
+                        focused: self.focus == FocusZone::Viewport,
+                    },
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Queries => {
+                render_queries(
+                    viewport,
+                    buf,
+                    &QueriesViewState {
+                        snapshot: &self.snapshot,
+                        repo_scope: &self.repo_scope,
+                        filter: self.query_filter,
+                        selected: self.list_index,
+                        reply_input: &self.reply_input,
+                        typing_reply: self.typing_reply,
+                        palette: &palette,
+                    },
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Sprints => {
+                render_sprints(
+                    viewport,
+                    buf,
+                    &self.snapshot,
+                    &self.repo_scope,
+                    self.list_index,
+                    &palette,
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Specs => {
+                render_specs(
+                    viewport,
+                    buf,
+                    &self.snapshot,
+                    &self.repo_scope,
+                    self.list_index,
+                    &palette,
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Tasks => {
+                render_tasks(
+                    viewport,
+                    buf,
+                    &TasksViewState {
+                        snapshot: &self.snapshot,
+                        repo_scope: &self.repo_scope,
+                        spec_filter: self.spec_filter.as_deref(),
+                        room_filter: self.room_filter.as_deref(),
+                        status_filter: self.status_filter,
+                        selected: self.list_index,
+                        creating: self.creating_task,
+                        new_task_title: &self.new_task_title,
+                        palette: &palette,
+                    },
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Prs => {
+                render_prs(
+                    viewport,
+                    buf,
+                    &self.snapshot,
+                    &self.repo_scope,
+                    self.list_index,
+                    &palette,
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Settings => {
+                render_settings_tab(
+                    viewport,
+                    buf,
+                    &SettingsTabState {
+                        config: &self.config,
+                        theme: self.theme,
+                        show_bubbles: self.show_bubbles,
+                        show_trails: self.show_trails,
+                        show_packets: self.show_packets,
+                        auto_assign: self.auto_assign,
+                        selected: self.list_index.min(SETTINGS_ROWS - 1),
+                        confirm_pending: self.confirm_pending,
+                        confirm_input: &self.confirm_input,
+                        repo_input: &self.repo_input,
+                        adding_repo: self.adding_repo,
+                        notice: self.notice.as_deref(),
+                        palette: &palette,
+                    },
+                    &mut self.hits,
+                );
+            }
+        }
+
+        render_logs(
+            logs_area,
+            buf,
+            &self.logs,
+            &self.repo_scope,
+            &palette,
+            self.focus == FocusZone::Logs,
+            &mut self.hits,
+        );
+
+        if show_right {
+            let right_area = Rect::new(center.right(), body.y, right_w, body.height);
+            let insp_area = render_overview(
+                right_area,
+                buf,
+                &RightColumnState {
+                    snapshot: &self.snapshot,
+                    metrics: self.metrics,
+                    budget: self.budget,
+                    repo_scope: &self.repo_scope,
+                    selected: &self.selected,
+                    palette: &palette,
+                    focused: self.focus == FocusZone::Right,
+                },
+                &mut self.hits,
+            );
+            render_inspector(
+                insp_area,
+                buf,
+                &self.snapshot,
+                &self.selected,
+                self.pr_diff_preview.as_deref(),
+                &palette,
+                &mut self.hits,
+            );
+        }
+    }
+}
+
+fn next_task_status(current: TaskStatus) -> TaskStatus {
+    match current {
+        TaskStatus::Queued => TaskStatus::Coding,
+        TaskStatus::Coding => TaskStatus::PrOpen,
+        TaskStatus::PrOpen => TaskStatus::InReview,
+        TaskStatus::InReview | TaskStatus::Remediating => TaskStatus::WaitingCi,
+        TaskStatus::WaitingCi => TaskStatus::MergeReady,
+        TaskStatus::MergeReady => TaskStatus::Merged,
+        TaskStatus::Merged => TaskStatus::Queued,
+        TaskStatus::BlockedUser | TaskStatus::Failed => TaskStatus::Queued,
+    }
+}
+
+pub const DASHBOARD_TICK: Duration = Duration::from_millis(250);

@@ -47,6 +47,9 @@ fn task(id: &str, retries: u32) -> TaskRecord {
         branch_name: None,
         retry_count: retries,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -66,6 +69,15 @@ fn pull(task: &str, provider: VcsProvider) -> PullRequestRecord {
         review_rounds: 0,
         open_review_issues: None,
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     }
 }
 

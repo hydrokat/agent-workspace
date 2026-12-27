@@ -90,6 +90,8 @@ pub struct Snapshot {
     pub prs: BTreeMap<String, PullRequestRecord>,
     pub messages: VecDeque<AgentMessageRecord>,
     pub ideas: BTreeMap<String, IdeaRecord>,
+    pub repos: BTreeMap<String, RepoRecord>,
+    pub tui_state: FoundryTuiState,
 }
 
 impl Snapshot {
@@ -133,8 +135,10 @@ impl Snapshot {
             | Table::WorkspaceMeta
             | Table::KbChunk
             | Table::DocLink
-            | Table::Repo
             | Table::FoundryTuiState => {}
+            Table::Repo => {
+                self.repos.remove(id);
+            }
             Table::Idea => {
                 self.ideas.remove(id);
             }
@@ -711,10 +715,15 @@ impl FoundryApp {
             }
             FoundryEvent::LedgerUpdated(_) => self.touch(&[Footer]),
             // Shown once the dashboard draws reviews, deploys and ideas (p-045).
-            FoundryEvent::ReviewCycleUpdated(_)
-            | FoundryEvent::DeployRunUpdated(_)
-            | FoundryEvent::RepoUpdated(_)
-            | FoundryEvent::TuiStateUpdated(_) => {}
+            FoundryEvent::ReviewCycleUpdated(_) | FoundryEvent::DeployRunUpdated(_) => {}
+            FoundryEvent::RepoUpdated(repo) => {
+                snapshot.repos.insert(repo.id.clone(), repo);
+                self.touch(&[Canvas, Strip]);
+            }
+            FoundryEvent::TuiStateUpdated(tui_state) => {
+                snapshot.tui_state = tui_state;
+                self.touch(&[Tabs, Canvas, Strip]);
+            }
             FoundryEvent::IdeaUpdated(idea) => {
                 snapshot.ideas.insert(idea.id.clone(), idea);
                 self.touch(&[Chat]);
