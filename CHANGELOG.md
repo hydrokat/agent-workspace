@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-27
+
+Adds Foundry CLI Orchestrator mode (`./run.sh --foundry`), the 62-tool Foundry MCP control plane, KB/spec/sprint CRUD skills (`/kb-add`, `/kb-ask`, `/kb-forget`, `/tandem-mode`, `/foundry-orchestrator`, `/build`), the redesigned 6-room Foundry Ratatui dashboard with 3-way MCP/mouse/keyboard sync, and the Tandem-mode **Specs & Sprints** browser window with review comments and a sidebar separator. **Version impact: Minor.**
+
+### Added
+
+- **Foundry CLI Orchestrator mode and skills (Version impact: Minor)**: `./run.sh --foundry` opens a 2-pane tmux session with a native Orchestrator CLI (`agy`, `claude`, or `opencode`, with model picker) on the left and the live Foundry dashboard on the right, switching focus with `Ctrl+g` (auto-zooming below 110 columns). Added `/foundry-orchestrator`, `/build`, and Foundry mode detection + Idea → Sprint → Specs → Tasks rolldown in `/idea`.
+- **Full Foundry MCP control plane and SurrealDB v4 schema (Version impact: Minor)**: added `repo` and `foundry_tui_state` tables, `QuestionStatus::Processing`, cross-repo/room metadata, declarative `ToolPolicy` enforcement, `link_codebase_repo`, and MCP tools covering agents, ideas, tasks, queries, activities, repos, PRs (including coordinated merge sets and diffs), and TUI state.
+- **KB, spec, sprint CRUD MCP tools and skills (Version impact: Minor)**: added `kb_list`, `kb_delete` (with `--section`/`--reason`), `spec_show`, `spec_waves`, `spec_delete`, `sprint_list`, `sprint_show`, `sprint_update`, `sprint_delete`, and `tandem_mode_switch`. Added `/kb-add`, `/kb-ask`, `/kb-forget`, and `/tandem-mode`; retired `/knowledge`.
+- **Redesigned 6-room Foundry dashboard (Version impact: Minor)**: Topbar with `REPO:` scoping, `[1] FORTRESS`–`[6] PRS` tabs, `QUERIES` badge, `[RUNNING]/[PAUSED]`, and `[⚙ SETTINGS]`; 6-room floor (`FORGE`, `WORKSHOP`, `ARCHIVES`, `TAVERN`, `DEPOT`, `BASTION`) with `X-REPO SYNC CORRIDOR`; bounded redacted logs; non-blocking host CPU/RAM telemetry; contextual inspector with redacted PR diff preview; 4 themes (`foundry`, `phosphor`, `ice`, `crimson`); `CONFIRM`-gated `auto_merge` and `reset_factory`; and seamless 3-way MCP/mouse/keyboard sync.
+- **Tandem-mode Specs & Sprints browser window (Version impact: Minor)**: added a non-selectable sidebar separator between `+ Add agent` and `⇅ Pull Requests`, and a `▤ Specs & Sprints` button right below `⇅ Pull Requests` opening `tandem planning` with `Sprints`/`Specs`/`Tasks` tabs, markdown detail viewer, and inline review comments appended under `## Review Comments` in both store and folder modes.
+
 ## [2.2.0] — 2026-12-27
 
 Fixes workspaces that moved to the database: the status pane works again, and package knowledgebase updates arrive through `/workspace-sync`. Every new phase now starts from a clean build. In a workspace that uses the database, run `update` and then type `/workspace-sync`; the first time, every package note waits once. The `MarkdownSync` removal announced for `2.1.0` is still not in this release. **Version impact: Minor.**
