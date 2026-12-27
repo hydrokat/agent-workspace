@@ -145,7 +145,8 @@ export async function main(argv) {
     case 'doctor': {
       const { run } = await import('./commands/doctor.js');
       const ok = await run(context);
-      if (!ok) process.exit(1);
+      // process.exit() would drop report lines still queued on a pipe.
+      if (!ok) process.exitCode = 1;
       break;
     }
     case 'web': {

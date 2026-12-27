@@ -1,8 +1,11 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeTmp, cleanup, runCli, fileExists, readFile, writeFile } from './helpers.js';
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'agent-workspace.js');
 
 describe('doctor', () => {
   let dir;
@@ -92,6 +95,25 @@ describe('doctor', () => {
 
     // clean up
     cleanup(legacyDir);
+  });
+
+  it('prints its whole report when the reader is slow', async () => {
+    const legacyDir = join(dir, '.gemini/skills');
+    mkdirSync(legacyDir, { recursive: true });
+    try {
+      const { code, stdout } = await new Promise((resolve) => {
+        const proc = spawn(process.execPath, [BIN, 'doctor'], { cwd: dir });
+        let stdout = '';
+        proc.stdout.on('data', (d) => { stdout += d; });
+        proc.on('close', (code) => resolve({ code, stdout }));
+        // Blocks this process, so nothing reads the pipe while doctor writes.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+      });
+      assert.equal(code, 1);
+      assert.ok(stdout.includes('.gemini/skills'), 'the last lines of the report arrive');
+    } finally {
+      cleanup(legacyDir);
+    }
   });
 
   it('warns when workflows/default-delivery.yaml is missing without failing', async () => {
