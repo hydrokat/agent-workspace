@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-27
+
+Fixes workspaces that moved to the database: the status pane works again, and package knowledgebase updates arrive through `/workspace-sync`. Every new phase now starts from a clean build. In a workspace that uses the database, run `update` and then type `/workspace-sync`; the first time, every package note waits once. The `MarkdownSync` removal announced for `2.1.0` is still not in this release. **Version impact: Minor.**
+
 ### Added
 
 - **Every new phase starts from a clean, fresh build (Version impact: Minor)**: `/spec-planner` adds a first task that deletes build output, dependencies (npm, Composer, Cargo, Python and others) and the project's own Docker containers, networks and built images, then installs, builds and runs the tests. No other task can start until it passes. It is for local development only, and keeps Docker volumes, `.env` files, shared download caches and other projects. Phases you already planned are unchanged. See `knowledgebase/guidelines/fresh-start.md`.
