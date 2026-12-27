@@ -61,7 +61,7 @@ Compatibility sync rules:
 - **Progress Tracking:** Keep active work current via `tandem spec in-progress` (store mode) or `specs/in-progress.md` (folder mode) so collisions are avoided.
   - List every task or spec currently in progress, including the ongoing task, its next step, owning spec (or `adhoc`), role, session ID, and branch/worktree.
   - Remove an entry as soon as its task completes.
-- **Knowledgebase:** Record reusable patterns and lessons learned via `tandem kb add` / `tandem kb append` (or under `knowledgebase/best-practices/` in folder mode). Cite notes by `tandem kb show <id>`.
+- **Knowledgebase:** Record reusable patterns and lessons learned via `tandem kb add` / `tandem kb append` (or under `knowledgebase/best-practices/` in folder mode). Cite notes by `tandem kb show <id>`. In store mode, files in `knowledgebase/` are package updates waiting for the user to type `/workspace-sync`; do not read, edit, or delete them otherwise.
 - **Private Store State:** Never commit `.factory/` or backup bundles; see `docs/workspace-store.md` for recovery, fresh clones, and cloud agents without a store.
 
 ### 5. Engineering Standards

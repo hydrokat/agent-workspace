@@ -2,6 +2,13 @@ import { mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { log } from './log.js';
 import { readTemplate } from './assets.js';
+import { STORE_FOLDERS, isStoreAuthorized } from './store-migration.js';
+
+/** In a migrated workspace the database holds these folders, so they are not created again. */
+function keptAsFiles(target) {
+  const inStore = isStoreAuthorized(target);
+  return (rel) => !inStore || !STORE_FOLDERS.includes(rel.split('/')[0]);
+}
 
 export function ensureDir(target, rel) {
   const full = join(target, rel);
@@ -27,7 +34,7 @@ export function ensureDirs(target) {
     '.agent-workspace',
     '.tmp',
   ];
-  for (const dir of dirs) ensureDir(target, dir);
+  for (const dir of dirs.filter(keptAsFiles(target))) ensureDir(target, dir);
 }
 
 export function createIfMissing(target, rel, content, dryRun = false) {
@@ -63,7 +70,8 @@ export function initStarterFiles(target, dryRun = false) {
     ['workflows/default-delivery.yaml', readTemplate('workflows', 'default-delivery.yaml')],
     ['.agent-workspace/.gitignore', 'tandem-session.json\ncoordination/\n*.bak\n'],
   ];
+  const isKept = keptAsFiles(target);
   for (const [rel, content] of starters) {
-    createIfMissing(target, rel, content, dryRun);
+    if (isKept(rel)) createIfMissing(target, rel, content, dryRun);
   }
 }

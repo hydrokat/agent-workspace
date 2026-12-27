@@ -8,6 +8,7 @@ import { log, configure } from '../core/log.js';
 import { listAgents, listSkills } from '../core/assets.js';
 import { CANONICAL_SKILLS, LEGACY_GEMINI_SKILLS, isOwnSkill, staleSkills } from '../core/skills.js';
 import { PROVIDER_MCP_FILES } from '../core/mcp-config.js';
+import { countWaitingNotes, waitingNotesMessage } from '../core/knowledge.js';
 import { isStoreAuthorized, MIGRATION_RECORD_REL, STORE_FOLDERS } from '../core/store-migration.js';
 
 function check(passed, label) {
@@ -26,7 +27,8 @@ export async function run({ flags, cwd }) {
   const providers = manifest?.providers ?? ['claude'];
   const results = [];
 
-  for (const dir of ['.agents/agents', '.agents/skills', 'knowledgebase', 'specs']) {
+  const inStore = isStoreAuthorized(cwd);
+  for (const dir of ['.agents/agents', '.agents/skills', ...(inStore ? [] : ['knowledgebase', 'specs'])]) {
     results.push(check(existsSync(join(cwd, dir)), `Dir exists: ${dir}`));
   }
   results.push(check(existsSync(join(cwd, 'AGENTS.md')), 'AGENTS.md present'));
@@ -120,7 +122,7 @@ export async function run({ flags, cwd }) {
 
   results.push(check(staleSkills(cwd, LEGACY_GEMINI_SKILLS, manifest, new Set()).length === 0, 'No legacy .gemini/skills directory'));
 
-  if (isStoreAuthorized(cwd)) {
+  if (inStore) {
     log.ok('Workspace store authority: store');
     const migPath = join(cwd, MIGRATION_RECORD_REL);
     if (existsSync(migPath)) {
@@ -131,7 +133,9 @@ export async function run({ flags, cwd }) {
         log.warn(`Could not parse ${MIGRATION_RECORD_REL}`);
       }
     }
-    for (const folder of STORE_FOLDERS) {
+    const waiting = countWaitingNotes(cwd);
+    if (waiting > 0) log.warn(waitingNotesMessage(waiting));
+    for (const folder of STORE_FOLDERS.filter((name) => name !== 'knowledgebase' || waiting === 0)) {
       if (existsSync(join(cwd, folder))) {
         log.warn(`Leftover folder present in store mode: ${folder}/ (run /workspace-sync to check)`);
       }

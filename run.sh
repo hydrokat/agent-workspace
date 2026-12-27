@@ -1317,6 +1317,17 @@ run_source() {
   exec "$bin" ${PASSTHRU[@]+"${PASSTHRU[@]}"}
 }
 
+# The database holds the notes, so package updates wait as files until the user syncs them.
+remind_knowledge_sync() {
+  local folder="$ROOT_DIR/knowledgebase" count what="updates are"
+  grep -Eq '"authority"[[:space:]]*:[[:space:]]*"store"' "$ROOT_DIR/.factory/workspace.json" 2>/dev/null || return 0
+  [ -d "$folder" ] && [ ! -L "$folder" ] || return 0
+  count="$(find "$folder" -type f ! -name .DS_Store ! -name Thumbs.db ! -name desktop.ini 2>/dev/null | wc -l | tr -d ' ')"
+  [ "$count" -gt 0 ] || return 0
+  [ "$count" -ne 1 ] || what="update is"
+  printf '%s knowledgebase %s waiting. Type /workspace-sync in an agent.\n' "$count" "$what"
+}
+
 start_web_if_requested() {
   [ "$WEB_MODE" -eq 1 ] || return 0
 
@@ -1403,6 +1414,7 @@ main() {
     [ "$(get_var "INST_$tool")" -eq 1 ] && check_latest "$tool"
   done
   report
+  remind_knowledge_sync
   if [ "$CHECK_ONLY" -eq 1 ]; then
     fresh_reset
     local code=0

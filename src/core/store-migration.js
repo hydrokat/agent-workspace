@@ -8,6 +8,8 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { currentBranch } from './git.js';
+import { recordMigratedNotes } from './knowledge.js';
+import { templatesDir } from './assets.js';
 
 export const STORE_FOLDERS = ['specs', 'sprints', 'knowledgebase'];
 export const ROOT_IGNORE_ENTRIES = ['.factory/', '/specs/', '/sprints/', '/knowledgebase/'];
@@ -20,12 +22,24 @@ function runGit(cwd, args) {
   return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), status: r.status ?? 1 };
 }
 
+/** The release that belongs to this package, or the `tandem` on the PATH when it cannot be downloaded. */
+export function findTandem(env = process.env) {
+  if (env.TANDEM_NO_FETCH === '1') return 'tandem';
+  const runSh = join(templatesDir(), '..', 'run.sh');
+  const fetched = spawnSync('bash', [runSh, '--fetch-only'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] });
+  return /^TANDEM_SELF=(.+)$/m.exec(fetched.stdout ?? '')?.[1] ?? 'tandem';
+}
+
+let tandemCommand;
+
 function defaultRunTandem(cwd, args) {
-  const r = spawnSync('tandem', [...args, '--root', cwd], {
+  tandemCommand ??= findTandem();
+  const r = spawnSync(tandemCommand, [...args, '--root', cwd], {
     cwd,
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+  if (r.error) return { ok: false, out: '', err: `tandem could not be started (${r.error.code}); run ./run.sh once, then try again`, status: 1 };
   return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim(), status: r.status ?? 1 };
 }
 
@@ -106,6 +120,11 @@ export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent
   return { ok: blockers.length === 0, blockers, unrelated: [] };
 }
 
+/** One `git add` per path: git refuses the whole command when it ignores one of them. */
+function stage(cwd, paths) {
+  for (const path of paths) runGit(cwd, ['add', '-A', '--', path]);
+}
+
 function ensureLocalIdentity(cwd) {
   if (!runGit(cwd, ['config', 'user.name']).out) {
     runGit(cwd, ['config', 'user.name', 'agent-workspace']);
@@ -122,6 +141,8 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
     runTandem = defaultRunTandem,
     onStep = () => {},
   } = options;
+
+  if (isStoreAuthorized(cwd)) return { ok: true, stage: 'already-migrated' };
 
   const pre = checkMigrationPreconditions(cwd, { env, allowAgent });
   if (!pre.ok) {
@@ -143,7 +164,7 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
   const existingFolders = STORE_FOLDERS.filter((f) => existsSync(join(cwd, f)));
   let preCommit = '';
   if (existingFolders.length > 0) {
-    runGit(cwd, ['add', '-A', '--', ...existingFolders]);
+    stage(cwd, existingFolders);
     if (runGit(cwd, ['diff', '--cached', '--quiet']).status !== 0) {
       const c = runGit(cwd, ['commit', '-q', '-m', 'chore: snapshot specs, sprints, and knowledgebase before store migration']);
       if (!c.ok) return { ok: false, stage: 'pre-commit', error: c.err };
@@ -164,7 +185,7 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
   if (!verify.ok) return { ok: false, stage: 'verify', error: verify.err || verify.out };
   onStep('verify');
 
-  mkdirSync(join(cwd, '.factory'), { recursive: true });
+  recordMigratedNotes(cwd);
   writeFileSync(join(cwd, '.factory', 'workspace.json'), JSON.stringify({ authority: 'store' }, null, 2) + '\n', 'utf8');
 
   ensureRootGitignore(cwd);
@@ -189,7 +210,7 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
   mkdirSync(join(cwd, '.agent-workspace'), { recursive: true });
   writeFileSync(join(cwd, MIGRATION_RECORD_REL), JSON.stringify(record, null, 2) + '\n', 'utf8');
 
-  runGit(cwd, ['add', '-A', '--', '.gitignore', MIGRATION_RECORD_REL, ...existingFolders]);
+  stage(cwd, ['.gitignore', MIGRATION_RECORD_REL, ...existingFolders]);
   let migrationCommit = '';
   if (runGit(cwd, ['diff', '--cached', '--quiet']).status !== 0) {
     const c2 = runGit(cwd, ['commit', '-q', '-m', 'chore: migrate specs, sprints, and knowledgebase into tandem store']);
