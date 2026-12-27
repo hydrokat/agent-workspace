@@ -12,7 +12,7 @@ The Foundry is a terminal workspace launched with `./run.sh --foundry` (or
   chosen at first start or configured under `[orchestrator]` in
   `.factory/config.toml`). It chats with you and operates the Foundry through
   the Foundry MCP server.
-- **Right pane**: the live Foundry Ratatui dashboard (`tandem foundry --dashboard`),
+- **Right pane**: the live Foundry Ratatui dashboard (`./run.sh foundry --dashboard`),
   synced in real time over SurrealDB `LIVE SELECT`. Press `Ctrl+g` to switch
   focus between the Orchestrator CLI and the dashboard (auto-zooms below 110
   columns).
@@ -766,6 +766,12 @@ Foundry is next opened.
 | `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
 | `agy_permissions` | `"sandboxed"` | what `agy` may do without asking. `"auto"` can overwrite files outside the worktree and `"skip"` blocks almost nothing; both count as `"sandboxed"` until you confirm them |
 | `auto_merge` | `false` | `true` merges requests that passed everything, once you confirm it; see [Auto-merge](#auto-merge) |
+| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the left Orchestrator pane |
+| `theme` | `"foundry"` | `"foundry"`, `"phosphor"`, `"ice"`, or `"crimson"` |
+| `show_bubbles` | `true` | show speech bubbles on the 6-room Foundry floor |
+| `show_trails` | `true` | show corridor trails on the 6-room Foundry floor |
+| `show_packets` | `true` | show animated packets in the X-Repo Sync Corridor |
+| `auto_assign` | `true` | automatically assign ready tasks in Foundry |
 | `base_branch` | the repository's default | a plain branch name |
 | `checks_file` | every check the forge reports | a file in the repository listing required checks |
 | `[staging]` | none | `deploy_workflow` (a `.yml` file name), `health_url` (https, or http on localhost) or `probe_argv` (an argument list, never a shell line), `timeout_secs` (1 to 300, default 120) |
