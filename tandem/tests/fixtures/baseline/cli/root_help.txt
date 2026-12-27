@@ -40,6 +40,7 @@ Commands:
   rename-agent      rename an agent to a custom label
   factory           Factory Mode commands (deprecated): ideas, events, status, rebuild
   prs               list pull requests for the workspace repositories
+  planning          browse specs, tasks, and sprints and leave review comments
   foundry           open the Foundry dashboard for this workspace
   agent-setup       install the Foundry's agent: its script, and the locked packages from npm
   self-check        check what the Foundry needs: tandem, Bun, the agent and Claude Code
@@ -48,6 +49,7 @@ Commands:
   sprint            manage sprints stored in the workspace store
   kb                search and manage knowledgebase notes in the workspace store
   mcp               run the stdio MCP server for specs, sprints, and knowledge
+  mode              switch the workspace TUI between tandem and foundry modes
 
 Options:
       --resume   resume the saved session without asking

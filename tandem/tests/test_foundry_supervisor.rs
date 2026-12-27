@@ -74,6 +74,9 @@ fn task(code: &str, path: &str) -> TaskRecord {
         branch_name: None,
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -96,6 +99,12 @@ fn slot(index: u32, tech_role: &str) -> AgentSlot {
         mood: "ok".into(),
         last_task: None,
         prs_merged: 0,
+        repo_id: None,
+        cli: None,
+        model: None,
+        tools: Vec::new(),
+        bubble: None,
+        convo_log: Vec::new(),
     }
 }
 

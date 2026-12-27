@@ -8,14 +8,16 @@ description: Use when the user wants to take a raw feature or product idea throu
 ## Overview
 
 `/idea` takes a raw idea through feasibility and planning with a deterministic verdict gate in between:
-- **Classic Mode** (default outside Factory Mode): chains `/feasibility --save` and `/spec-planner`, producing a saved feasibility report under `specs/feasibility/` and a phase under `specs/p-###-…/`.
-- **Factory Mode** (auto-detected when `TANDEM_FACTORY=1`, `TANDEM_ROLE=orchestrator`, `TANDEM_FACTORY_IDEA`, or an active Factory session is running, or when `--factory` is passed): creates a new Factory idea (or reuses a bound blank `Inbox` placeholder) via `factory.py ensure-idea`, stores the feasibility study, advances Gate 1 (`select-direction`), stores the 5-section Factory plan in `Planning` state, and stops at user-only **Gate 2** (`Ready for development`), after which the Factory runner and Orchestrator worker team execute the workflow stages.
+- **Classic Mode** (default outside Factory/Foundry Mode): chains `/feasibility --save` and `/spec-planner`, producing a saved feasibility report under `specs/feasibility/` and a phase under `specs/p-###-…/`.
+- **Foundry Mode** (auto-detected when `TANDEM_FOUNDRY=1` or when `--foundry` is passed): creates or updates a Foundry Idea via MCP (`foundry_idea_create` / `foundry_idea_update`), supports conversational refinement with the Orchestrator, and rolls the approved idea down into Sprint (`sprint_new` / `sprint_update`) -> Specs (`spec_new` / `spec_write`) -> Tasks (`foundry_task_create`) so `/build` can execute it.
+- **Factory Mode** (deprecated; auto-detected when `TANDEM_FACTORY=1`, `TANDEM_ROLE=orchestrator`, `TANDEM_FACTORY_IDEA`, or an active Factory session is running, or when `--factory` is passed): creates a new Factory idea (or reuses a bound blank `Inbox` placeholder) via `factory.py ensure-idea`, stores the feasibility study, advances Gate 1 (`select-direction`), stores the 5-section Factory plan in `Planning` state, and stops at user-only **Gate 2** (`Ready for development`), after which the Factory runner and Orchestrator worker team execute the workflow stages.
 
 ```text
-/idea <idea text> [--auto] [--factory] [--stage feasibility|plan|all] [--report <path>]
+/idea <idea text> [--auto] [--foundry] [--factory] [--stage feasibility|plan|all] [--report <path>]
 ```
 
 - `<idea text>`: What to build, in the user's words. Required unless `--stage plan --report <path>` is given.
+- `--foundry`: Force Foundry Mode (Idea -> Sprint -> Specs -> Tasks rolldown via Foundry MCP).
 - `--factory`: (deprecated) Force the Factory Mode ideation-to-plan pipeline. Factory Mode is deprecated in favour of the Foundry (`./run.sh foundry`) and keeps working until it is removed.
 - `--stage`: `feasibility` runs Steps 1–3 and stops with status `assessed`; `plan` runs Step 4 from a saved `--report`; `all` (default) runs everything.
 - `--report <path>`: Saved feasibility report under `specs/feasibility/` to plan from (required with `--stage plan`).
@@ -27,10 +29,10 @@ If neither `<idea text>` nor `--report` is provided:
 - Interactive: ask the user what the idea is.
 - `--auto`: stop immediately and emit `idea_result` with status `invalid-input`.
 
-Detect the active execution mode (`classic` or `factory`):
+Detect the active execution mode (`classic`, `foundry`, or `factory`):
 
 ```bash
-python3 .agents/skills/idea/scripts/idea.py mode [--factory]
+python3 .agents/skills/idea/scripts/idea.py mode [--foundry] [--factory]
 ```
 
 When `<idea text>` is provided, compute the slug (never interpolate idea text unquoted):
@@ -102,6 +104,16 @@ Invoke `/spec-planner` with:
 - the report's **Recommended** approach (plus caveats as assumptions when applicable).
 
 `/spec-planner` runs its full workflow without skipping any step. When `--auto` is set, invoke `/spec-planner` in **Unattended Mode**: it must ask nothing, use its suggested branch and primary merge target, leave new phases in the backlog without invoking `/pm-new-sprint`, record scope-changing ambiguities under `Open Questions` in `impl.md` with affected tasks marked `Blocked`, and list every default taken under `Decisions Taken Unattended` in `impl.md`.
+
+### Foundry Mode (`mode == "foundry"`)
+
+1. Record or update the idea via Foundry MCP (`foundry_idea_create` or `foundry_idea_update`), capturing `idea_id`.
+2. After feasibility passes the gate, roll the idea down into structured workspace records via MCP:
+   - Create or update the sprint (`sprint_plan` / `sprint_update`), linking the idea's goals and scope.
+   - Create each spec phase (`spec_new` / `spec_write`) under that sprint with clear acceptance criteria and `repos`.
+   - Create executable Foundry tasks (`foundry_task_create`) bound to the sprint, spec, repo, and target room (`FORGE`, `WORKSHOP`, `ARCHIVES`, `TAVERN`, `DEPOT`, `BASTION`).
+3. If the user asks to modify or enhance the idea in chat, update the Idea first via `foundry_idea_update`, then propagate the delta down to the Sprint, Specs, and Tasks.
+4. Confirm the rolled-down Sprint, Specs, and Tasks are ready for `/build`.
 
 ### Factory Mode (`mode == "factory"`)
 

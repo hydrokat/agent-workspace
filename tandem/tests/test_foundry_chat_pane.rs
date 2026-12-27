@@ -76,6 +76,11 @@ fn question(id: &str, kind: QuestionKind, prompt: &str, options: &[&str]) -> Que
             kind: ActorKind::Agent,
             id: "Doren".into(),
         },
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     }
 }
 
@@ -99,6 +104,15 @@ fn pull(id: &str, number: u64, provider: VcsProvider) -> PullRequestRecord {
         review_rounds: 1,
         open_review_issues: Some(0),
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     }
 }
 
@@ -876,6 +890,12 @@ async fn a_dwarf_is_dismissed_and_woken_by_name_or_slot() {
             mood: "upbeat".into(),
             last_task: None,
             prs_merged: 0,
+            repo_id: None,
+            cli: None,
+            model: None,
+            tools: Vec::new(),
+            bubble: None,
+            convo_log: Vec::new(),
         })
         .await
         .unwrap();

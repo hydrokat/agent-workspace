@@ -86,10 +86,12 @@ pub enum Table {
     WorkspaceMeta,
     KbChunk,
     DocLink,
+    Repo,
+    FoundryTuiState,
 }
 
 impl Table {
-    pub const ALL: [Table; 21] = [
+    pub const ALL: [Table; 23] = [
         Table::FactoryState,
         Table::Spec,
         Table::Sprint,
@@ -111,6 +113,8 @@ impl Table {
         Table::WorkspaceMeta,
         Table::KbChunk,
         Table::DocLink,
+        Table::Repo,
+        Table::FoundryTuiState,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -136,6 +140,8 @@ impl Table {
             Table::WorkspaceMeta => "workspace_meta",
             Table::KbChunk => "kb_chunk",
             Table::DocLink => "doc_link",
+            Table::Repo => "repo",
+            Table::FoundryTuiState => "foundry_tui_state",
         }
     }
 }

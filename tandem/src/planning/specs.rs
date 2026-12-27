@@ -1345,6 +1345,107 @@ pub async fn set_task_status<D: Documents>(
     Ok((task.status.clone(), status.to_string(), changed))
 }
 
+pub fn remove_impl_task_lines(impl_text: &str, task_id: &str) -> String {
+    let timeline_prefix = format!("- **{task_id}**:");
+    let task_done_prefix = format!("- [x] {task_id}:");
+    let task_done_upper_prefix = format!("- [X] {task_id}:");
+    let task_todo_prefix = format!("- [ ] {task_id}:");
+    let mut lines: Vec<&str> = impl_text
+        .split('\n')
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with(&timeline_prefix)
+                && !trimmed.starts_with(&task_todo_prefix)
+                && !trimmed.starts_with(&task_done_prefix)
+                && !trimmed.starts_with(&task_done_upper_prefix)
+        })
+        .collect();
+    if impl_text.ends_with('\n') && lines.last() != Some(&"") {
+        lines.push("");
+    }
+    lines.join("\n")
+}
+
+pub async fn delete_task<D: Documents>(
+    docs: &D,
+    phase_arg: &str,
+    task_id: &str,
+) -> Result<(String, Vec<String>), PlanningError> {
+    let dir = resolve_phase_dir(docs, phase_arg).await?;
+    if is_legacy_phase_dir(&dir) {
+        return Err(PlanningError::Invalid(
+            "legacy phases are read-only".to_string(),
+        ));
+    }
+    let entries = docs.list_prefix(&format!("specs/{dir}/")).await?;
+    let files = group_by_dir(entries, "specs")
+        .remove(&dir)
+        .unwrap_or_default();
+    let phase = parse_phase(&dir, &files);
+    let task = phase
+        .tasks
+        .iter()
+        .find(|t| t.id == task_id)
+        .ok_or_else(|| PlanningError::NotFound(format!("task not found: {task_id}")))?;
+    if task.task_type.as_deref() == Some(DELIVERY) {
+        return Err(PlanningError::Refused(
+            "cannot delete the delivery task".to_string(),
+        ));
+    }
+    let task_doc_id = format!("specs/{dir}/{task_id}.md");
+    let mut ops = vec![DocOp::Delete {
+        id: task_doc_id.clone(),
+    }];
+    let mut changed = vec![task_doc_id];
+    if let Some(impl_text) = files.get("impl.md") {
+        let updated = remove_impl_task_lines(impl_text, task_id);
+        if updated != *impl_text {
+            let impl_id = format!("specs/{dir}/impl.md");
+            ops.push(DocOp::Put {
+                id: impl_id.clone(),
+                kind: DocumentKind::SpecImpl,
+                media_type: DocumentMediaType::Markdown,
+                body: updated,
+            });
+            changed.push(impl_id);
+        }
+    }
+    docs.apply(ops).await?;
+    Ok((dir, changed))
+}
+
+pub async fn delete_phase<D: Documents>(
+    docs: &D,
+    phase_arg: &str,
+) -> Result<(String, Vec<String>), PlanningError> {
+    let dir = resolve_phase_dir(docs, phase_arg).await?;
+    if is_legacy_phase_dir(&dir) {
+        return Err(PlanningError::Invalid(
+            "legacy phases are read-only".to_string(),
+        ));
+    }
+    let sprints = super::sprints::list_sprints(docs).await?;
+    for sprint in sprints {
+        if sprint.status == "locked" && sprint.phases.iter().any(|p| p.phase == dir) {
+            return Err(PlanningError::Refused(format!(
+                "cannot delete phase {dir}: it belongs to locked sprint {}",
+                sprint.sprint
+            )));
+        }
+    }
+    let entries = docs.list_prefix(&format!("specs/{dir}/")).await?;
+    if entries.is_empty() {
+        return Err(PlanningError::NotFound(format!("phase not found: {dir}")));
+    }
+    let deleted: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+    let ops = deleted
+        .iter()
+        .map(|id| DocOp::Delete { id: id.clone() })
+        .collect();
+    docs.apply(ops).await?;
+    Ok((dir, deleted))
+}
+
 pub async fn normalize_task<D: Documents>(
     docs: &D,
     phase_arg: &str,

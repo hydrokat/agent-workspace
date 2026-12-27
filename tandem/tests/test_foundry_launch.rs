@@ -191,11 +191,36 @@ fn the_dashboard_has_the_keyboard_when_the_session_opens() {
     }
     let dir = TempDir::new();
     let workspace = dir.path().join("ws");
-    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(workspace.join(".factory")).unwrap();
     let workspace = workspace.canonicalize().unwrap();
+    let fake_bin = dir.path().join("bin");
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let fake_claude = fake_bin.join("claude");
+    std::fs::write(
+        &fake_claude,
+        "#!/usr/bin/env sh\nif [ \"$1\" = \"--version\" ]; then echo \"1.0.0\"; exit 0; fi\nsleep 30\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        workspace.join(".factory/config.toml"),
+        "[orchestrator]\ncli = \"claude\"\n",
+    )
+    .unwrap();
     let inner = tandem::tmux::client::socket_for(&workspace);
     let outer = format!("tandem-test-outer-{}", std::process::id());
     let _servers = Servers(vec![inner.clone(), outer.clone()]);
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var_os("PATH")
+            .unwrap_or_default()
+            .to_string_lossy()
+    );
 
     let started = Command::new("tmux")
         .args(["-L", &outer, "-f", "/dev/null", "new-session", "-d"])
@@ -206,7 +231,7 @@ fn the_dashboard_has_the_keyboard_when_the_session_opens() {
             env!("CARGO_BIN_EXE_tandem")
         ))
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PATH", path_env)
         .env("HOME", dir.path())
         .env("TANDEM_STATE_DIR", dir.path().join("state"))
         .env("TANDEM_UPDATE_CHECK", "0")
@@ -224,7 +249,7 @@ fn the_dashboard_has_the_keyboard_when_the_session_opens() {
         if clients.status.success() && !clients.stdout.is_empty() {
             let panes = Command::new("tmux")
                 .args(["-L", &inner, "list-panes", "-t", "tandem:main", "-F"])
-                .arg("#{pane_active} #{@tandem_role}")
+                .arg("#{pane_active} #{@tandem_role} #{@tandem_kind} #{@tandem_mode}")
                 .output()
                 .unwrap();
             seen = String::from_utf8_lossy(&panes.stdout).into_owned();
@@ -232,5 +257,12 @@ fn the_dashboard_has_the_keyboard_when_the_session_opens() {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(seen.contains("1 agent"), "panes: {seen:?}");
+    assert!(
+        seen.contains("1 orchestrator agent foundry"),
+        "panes: {seen:?}"
+    );
+    assert!(
+        seen.contains("0 foundry_dashboard foundry_dashboard foundry"),
+        "panes: {seen:?}"
+    );
 }

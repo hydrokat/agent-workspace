@@ -571,6 +571,12 @@ never holds a key or password.
 | `[models]` | each role's own | the model of the `planner`, `coder`, `reviewer`, `integrator` and `hotfixer` |
 | `agy_permissions` | `"sandboxed"` | what Gemini agents on your `agy` login may do. `"auto"` and `"skip"` are risky and need your `CONFIRM` |
 | `auto_merge` | `false` | merge what passed everything (Step 7); confirmed in `/settings` only |
+| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the left Orchestrator pane |
+| `theme` | `"foundry"` | `"foundry"`, `"phosphor"`, `"ice"`, or `"crimson"` |
+| `show_bubbles` | `true` | show speech bubbles on the Foundry floor |
+| `show_trails` | `true` | show corridor trails on the Foundry floor |
+| `show_packets` | `true` | show animated X-Repo Sync Corridor packets |
+| `auto_assign` | `true` | automatically assign ready tasks |
 | `max_workers` | 5 | agents at once, 1 to 16 |
 | `token_budget` | 500000 | tokens a sprint before the footer warns. Cached input counts, so one small idea can use millions |
 | `review_cycle_cap` | 3 | review rounds before you are asked |

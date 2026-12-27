@@ -175,6 +175,9 @@ pub enum Command {
     #[command(about = "list pull requests for the workspace repositories")]
     Prs(PrsArgs),
 
+    #[command(about = "browse specs, tasks, and sprints and leave review comments")]
+    Planning,
+
     #[command(about = "open the Foundry dashboard for this workspace")]
     Foundry(crate::foundry::orchestrator::act::FoundryArgs),
 
@@ -198,6 +201,31 @@ pub enum Command {
 
     #[command(about = "run the stdio MCP server for specs, sprints, and knowledge")]
     Mcp(crate::mcp::McpArgs),
+
+    #[command(about = "switch the workspace TUI between tandem and foundry modes")]
+    Mode(ModeArgs),
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct ModeArgs {
+    #[arg(value_enum, help = "target workspace TUI mode")]
+    pub mode: TargetMode,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[value(rename_all = "lowercase")]
+pub enum TargetMode {
+    Tandem,
+    Foundry,
+}
+
+impl From<TargetMode> for LaunchMode {
+    fn from(value: TargetMode) -> Self {
+        match value {
+            TargetMode::Tandem => LaunchMode::Tandem,
+            TargetMode::Foundry => LaunchMode::Foundry,
+        }
+    }
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -500,6 +528,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 crate::prs_view::run_prs(&workspace)?;
             }
         },
+        Some(Command::Planning) => {
+            crate::planning_view::run_planning(&workspace)?;
+        }
         Some(Command::AnswerQuery(args)) => {
             crate::commands::answer_query_cmd(&workspace, &config, &args.id, &args.answer);
         }
@@ -531,7 +562,7 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     std::process::exit(code);
                 }
             }
-            None => open_foundry(&workspace, args.reduced_motion)?,
+            None => open_foundry(&workspace, args.reduced_motion, args.dashboard)?,
         },
         Some(Command::AgentSetup(args)) => {
             if args.antigravity {
@@ -561,6 +592,14 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
         Some(Command::Mcp(args)) => {
             crate::mcp::run_mcp_cmd(args)?;
         }
+        Some(Command::Mode(args)) => {
+            let target: LaunchMode = args.mode.into();
+            let result = crate::commands::switch_mode(&workspace, &config, target)?;
+            println!(
+                "{}",
+                serde_json::to_string(&result).map_err(anyhow::Error::from)?
+            );
+        }
         Some(Command::WebQr) => {
             crate::commands::web_qr_cmd(&workspace, &config)?;
         }
@@ -572,14 +611,23 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-fn open_foundry(workspace: &Path, reduced_motion: bool) -> Result<(), CliError> {
+fn open_foundry(workspace: &Path, reduced_motion: bool, dashboard: bool) -> Result<(), CliError> {
     let still = std::env::var("TANDEM_REDUCED_MOTION").is_ok_and(|v| v == "1");
-    crate::foundry::tui::run(workspace, reduced_motion || still)
-        .map_err(|e| anyhow::anyhow!("{e}").into())
+    let use_dash = dashboard || std::env::var("TANDEM_FOUNDRY").is_ok_and(|v| v == "1");
+    let res = if use_dash {
+        crate::foundry::tui::run_dashboard(workspace, reduced_motion || still)
+    } else {
+        crate::foundry::tui::run(workspace, reduced_motion || still)
+    };
+    res.map_err(|e| anyhow::anyhow!("{e}").into())
 }
 
 #[cfg(not(unix))]
-fn open_foundry(_workspace: &Path, _reduced_motion: bool) -> Result<(), CliError> {
+fn open_foundry(
+    _workspace: &Path,
+    _reduced_motion: bool,
+    _dashboard: bool,
+) -> Result<(), CliError> {
     Err(anyhow::anyhow!("tandem foundry needs a Unix system").into())
 }
 
@@ -761,7 +809,60 @@ pub fn launch(
     }
     note_legacy_session();
     if mode == LaunchMode::Foundry {
-        return crate::commands::start(&[], workspace, &effective_config, None);
+        let factory_dir = workspace.join(".factory");
+        let cfg = crate::foundry::config::FactoryConfig::load(
+            &factory_dir,
+            &crate::foundry::config::Seed::default(),
+        )
+        .unwrap_or_default();
+        let chosen = if let Some(cli) = cfg.orchestrator.cli {
+            vec![AgentSpec {
+                cli,
+                role: "orchestrator".to_string(),
+                model: cfg
+                    .orchestrator
+                    .model
+                    .unwrap_or_else(|| "default".to_string()),
+                index: 1,
+                skip_permissions: false,
+                cwd: Some(workspace.to_string_lossy().to_string()),
+                conversation: None,
+                name: Some("Foundry Orchestrator".to_string()),
+                idea: None,
+            }]
+        } else {
+            let installed = crate::wizard::runner::installed_clis();
+            let any_installed = crate::foundry::config::ORCHESTRATOR_CLIS
+                .iter()
+                .any(|c| installed.get(*c).copied().unwrap_or(false));
+            if any_installed {
+                match crate::wizard::runner::run_foundry_orchestrator_picker(Some(installed), None)?
+                {
+                    Some(spec) => {
+                        let _ = crate::foundry::config::FactoryConfig::set(
+                            &factory_dir,
+                            "orchestrator.cli",
+                            &spec.cli,
+                        );
+                        if !spec.model.trim().is_empty() && spec.model != "default" {
+                            let _ = crate::foundry::config::FactoryConfig::set(
+                                &factory_dir,
+                                "orchestrator.model",
+                                &spec.model,
+                            );
+                        }
+                        vec![spec]
+                    }
+                    None => {
+                        eprintln!("Cancelled.");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                Vec::new()
+            }
+        };
+        return crate::commands::start(&chosen, workspace, &effective_config, None);
     }
     let mut saved = if fresh {
         if let Err(e) = crate::state::discard(&crate::state::state_path_for(workspace, factory)) {

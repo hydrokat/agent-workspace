@@ -23,6 +23,21 @@ agy_permissions = "sandboxed"
 # confirm it in /settings.
 auto_merge = false
 
+# TUI color theme: "foundry", "phosphor", "ice" or "crimson".
+theme = "foundry"
+
+# Canvas display and dispatch preferences.
+show_bubbles = true
+show_trails = true
+show_packets = true
+auto_assign = true
+
+# Optional default Orchestrator CLI ("agy", "claude" or "opencode") and model
+# for the left split pane in `tandem --foundry`.
+# [orchestrator]
+# cli = "claude"
+# model = "claude-sonnet-5-6"
+
 # How many agents may work at once, the integrator included (1 to 16).
 max_workers = {max_workers}
 

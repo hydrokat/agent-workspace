@@ -545,6 +545,11 @@ impl<D: FoundryDb> VerifyGate<D> {
                             status: QuestionStatus::Pending,
                             actor: Self::system(),
                             severity: Some(QuestionSeverity::Critical),
+                            progress_pct: 0,
+                            resolved_at: None,
+                            repo_id: None,
+                            room_id: None,
+                            priority: None,
                         })
                         .await
                         .map_err(storage)?;
@@ -811,6 +816,11 @@ impl<D: FoundryDb> VerifyGate<D> {
                 status: QuestionStatus::Pending,
                 actor: Self::system(),
                 severity: Some(QuestionSeverity::Escalated),
+                progress_pct: 0,
+                resolved_at: None,
+                repo_id: None,
+                room_id: None,
+                priority: None,
             })
             .await
             .map_err(storage)?;

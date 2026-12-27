@@ -6,14 +6,42 @@ merges each one with your permission, then checks staging and cleans up. It is e
 until its [live canary](#live-canary) has passed. It replaces Factory Mode, which
 is deprecated and keeps working until [it can be removed](#removing-factory-mode).
 
-The Foundry is a terminal dashboard for the workspace in the current folder:
-a chat on the left, and on the right an ASCII and emoji fortress where each agent
-slot is a dwarf.
+The Foundry is a terminal workspace launched with `./run.sh --foundry` (or
+`tandem --foundry`). It opens a **2-pane tmux session**:
+- **Left pane**: your native Orchestrator CLI (`agy`, `claude`, or `opencode`,
+  chosen at first start or configured under `[orchestrator]` in
+  `.factory/config.toml`). It chats with you and operates the Foundry through
+  the Foundry MCP server.
+- **Right pane**: the live Foundry Ratatui dashboard (`./run.sh foundry --dashboard`),
+  synced in real time over SurrealDB `LIVE SELECT`. Press `Ctrl+g` to switch
+  focus between the Orchestrator CLI and the dashboard (auto-zooms below 110
+  columns).
 
 ```bash
-./run.sh foundry                    # open the dashboard
+./run.sh --foundry                  # 2-pane Orchestrator CLI + Foundry dashboard
+./run.sh foundry --dashboard        # open the dashboard directly
 ./run.sh foundry --reduced-motion   # no flicker, no walking
 ```
+
+The redesigned dashboard is organized around:
+- **Topbar**: `╔═ FOUNDRY ═╗`, `REPO:` scope filter (workspace + `codebase-symlinks/`),
+  tabs `[1] FORTRESS`, `[2] QUERIES` (with pending/processing badge), `[3] SPRINTS`,
+  `[4] SPECS`, `[5] TASKS`, `[6] PRS`, `[RUNNING]`/`[PAUSED]`, and `[⚙ SETTINGS]`.
+- **Center**: 70% active viewport (6-room Foundry floor: `FORGE`, `WORKSHOP`,
+  `ARCHIVES`, `TAVERN`, `DEPOT`, `BASTION` connected by the `X-REPO SYNC CORRIDOR`;
+  or the active secondary tab) and 30% real-time redacted agent logs.
+- **Right column**: live host CPU/RAM and token budget telemetry with sprint/spec/task
+  jump links, Repositories, Active Agents, and the Contextual Inspector (with
+  redacted, bounded PR diff previews).
+
+Every control works interchangeably via **Orchestrator MCP chat**, **mouse clicks**,
+or **keyboard-only navigation** (`1`–`6`, `,` Settings, `Space` run/pause, `r` cycle
+repo scope, `Tab`/`Shift+Tab` focus ring, `j`/`k`/Arrows, `Enter`, `Esc`). When a
+text input is active (`r` reply in Queries, `n` new task, Add Repository, or `CONFIRM`
+gate), shortcut keys type literally.
+
+Related skills: `/tandem-mode [tandem|foundry]`, `/foundry-orchestrator`, `/idea`,
+`/build`, `/kb-add`, `/kb-ask`, and `/kb-forget`.
 
 It needs a real terminal on macOS or Linux. `TANDEM_REDUCED_MOTION=1` also turns
 motion off, keeping the status glyphs. `TANDEM_ASCII=1` draws the glyphs and
@@ -738,6 +766,12 @@ Foundry is next opened.
 | `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
 | `agy_permissions` | `"sandboxed"` | what `agy` may do without asking. `"auto"` can overwrite files outside the worktree and `"skip"` blocks almost nothing; both count as `"sandboxed"` until you confirm them |
 | `auto_merge` | `false` | `true` merges requests that passed everything, once you confirm it; see [Auto-merge](#auto-merge) |
+| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the left Orchestrator pane |
+| `theme` | `"foundry"` | `"foundry"`, `"phosphor"`, `"ice"`, or `"crimson"` |
+| `show_bubbles` | `true` | show speech bubbles on the 6-room Foundry floor |
+| `show_trails` | `true` | show corridor trails on the 6-room Foundry floor |
+| `show_packets` | `true` | show animated packets in the X-Repo Sync Corridor |
+| `auto_assign` | `true` | automatically assign ready tasks in Foundry |
 | `base_branch` | the repository's default | a plain branch name |
 | `checks_file` | every check the forge reports | a file in the repository listing required checks |
 | `[staging]` | none | `deploy_workflow` (a `.yml` file name), `health_url` (https, or http on localhost) or `probe_argv` (an argument list, never a shell line), `timeout_secs` (1 to 300, default 120) |

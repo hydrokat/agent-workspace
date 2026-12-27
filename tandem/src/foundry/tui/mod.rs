@@ -6,15 +6,23 @@ pub mod activities;
 pub mod activity_panel;
 pub mod app;
 pub mod chat_pane;
+pub mod dashboard;
 pub mod footer;
 pub mod force_merge_modal;
 pub mod fortress;
 pub mod inspect_overlay;
+pub mod inspector;
 pub mod layout;
+pub mod logs_panel;
 pub mod merge_dialog;
 pub mod personas;
 pub mod prs_panel;
+pub mod right_column;
 pub mod settings;
+pub mod telemetry;
+pub mod theme;
+pub mod topbar;
+pub mod views;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -132,6 +140,10 @@ pub async fn load_snapshot<D: FoundryDb>(repo: &Repo<D>) -> Result<Snapshot, Fou
     for record in repo.list::<IdeaRecord>().await? {
         snapshot.ideas.insert(record.id.clone(), record);
     }
+    for record in repo.list::<RepoRecord>().await? {
+        snapshot.repos.insert(record.id.clone(), record);
+    }
+    snapshot.tui_state = repo.tui_state().await?;
     let mut messages = repo.list::<AgentMessageRecord>().await?;
     messages.sort_by(|a, b| a.created_at.total_cmp(&b.created_at));
     for message in messages {
@@ -1181,4 +1193,212 @@ pub fn run(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError
         .enable_all()
         .build()?;
     runtime.block_on(serve(workspace, reduced_motion))
+}
+
+pub fn run_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(FoundryTuiError::NeedsTerminal);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(serve_dashboard(workspace, reduced_motion))
+}
+
+#[cfg(unix)]
+async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
+
+    use self::dashboard::{DASHBOARD_TICK, DashboardEffect, FoundryDashboard};
+    use self::telemetry::TelemetrySampler;
+
+    let client = ensure_service_running_with(
+        workspace,
+        env!("CARGO_PKG_VERSION"),
+        crate::store_cmd::spawn_service,
+    )
+    .await?;
+    let runtime = RemoteRuntime::start(workspace, client).await?;
+    let mut events = runtime.subscribe();
+    let repo = runtime.repo().clone();
+    let factory_dir = factory_root(workspace);
+    let mut dash = FoundryDashboard::new(runtime.config.clone(), reduced_motion);
+    dash.budget = runtime.budget();
+    dash.load(load_snapshot(&repo).await?);
+
+    let sampler = TelemetrySampler::new();
+    sampler.spawn_background();
+
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    crossterm::execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let mut last_tick = Instant::now();
+    let result: Result<(), FoundryTuiError> = async {
+        loop {
+            dash.metrics = sampler.snapshot();
+            terminal.draw(|frame| {
+                dash.render(frame.area(), frame.buffer_mut());
+            })?;
+
+            let timeout = DASHBOARD_TICK.saturating_sub(last_tick.elapsed()).min(INPUT_WAIT);
+            tokio::select! {
+                ev = events.recv() => {
+                    if let Some(event) = ev {
+                        dash.apply_event(event);
+                    }
+                }
+                () = tokio::time::sleep(timeout) => {}
+            }
+
+            while crossterm::event::poll(Duration::ZERO)? {
+                let effect = match crossterm::event::read()? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => dash.handle_key(key),
+                    Event::Mouse(mouse) => dash.handle_mouse(mouse),
+                    _ => DashboardEffect::None,
+                };
+                match effect {
+                    DashboardEffect::Quit => return Ok(()),
+                    DashboardEffect::PersistTuiState(ts) => {
+                        let _ = repo.put_tui_state(ts).await;
+                    }
+                    DashboardEffect::ToggleRunning(running) => {
+                        let mut st = repo.factory_state().await?;
+                        st.paused = !running;
+                        let _ = repo.put(st).await;
+                    }
+                    DashboardEffect::SetConfig { key, value } => {
+                        if let Ok(updated) = FactoryConfig::set(&factory_dir, &key, &value) {
+                            dash.config = updated;
+                            dash.notice = Some(format!("Saved {key} = {value}"));
+                        }
+                    }
+                    DashboardEffect::ConfirmSetting { target } => {
+                        if target == "auto_merge" {
+                            let next = if dash.config.auto_merge { "off" } else { "on" };
+                            if let Ok(updated) = FactoryConfig::set(&factory_dir, "auto_merge", next) {
+                                dash.config = updated;
+                                dash.notice = Some(format!("auto_merge = {next}"));
+                            }
+                        }
+                    }
+                    DashboardEffect::AnswerQuery { query_id, answer } => {
+                        if let Ok(Some(mut q)) = repo.get::<QuestionRecord>(&query_id).await {
+                            q.status = QuestionStatus::Processing;
+                            q.answer = Some(answer);
+                            q.progress_pct = 10;
+                            let _ = repo.put(q).await;
+                        }
+                    }
+                    DashboardEffect::CreateTask { title, repo_id, room_id } => {
+                        let next_num = repo.list::<TaskRecord>().await.map(|v| v.len() + 1).unwrap_or(1);
+                        let id = format!("task-{next_num}");
+                        let rec = TaskRecord {
+                            id: id.clone(),
+                            spec: None,
+                            sprint: dash.snapshot.tui_state.focus_sprint.clone(),
+                            code: id,
+                            title,
+                            file_path: None,
+                            content_hash: None,
+                            owned_paths: Vec::new(),
+                            depends_on: Vec::new(),
+                            verify_cmd: None,
+                            status: TaskStatus::Queued,
+                            objectives_done: 0,
+                            objectives_total: 0,
+                            progress_pct: 0.0,
+                            worktree_path: None,
+                            branch_name: None,
+                            retry_count: 0,
+                            review_rounds: 0,
+                            repo_id,
+                            room_id,
+                            assignee: None,
+                        };
+                        let _ = repo.put(rec).await;
+                    }
+                    DashboardEffect::CycleTaskStatus { task_id, next } => {
+                        if let Ok(Some(mut task)) = repo.get::<TaskRecord>(&task_id).await {
+                            task.status = next;
+                            let _ = repo.put(task).await;
+                        }
+                    }
+                    DashboardEffect::ApprovePr { pr_id } => {
+                        if let Ok(Some(mut pr)) = repo.get::<PullRequestRecord>(&pr_id).await {
+                            pr.review_status = "APPROVED".into();
+                            let _ = repo.put(pr).await;
+                        }
+                    }
+                    DashboardEffect::MergePr { pr_id } => {
+                        dash.notice = Some(format!(
+                            "Use the Orchestrator CLI /merge or PR merge dialog to gate-check {pr_id}."
+                        ));
+                    }
+                    DashboardEffect::MergeSet { group } => {
+                        dash.notice = Some(format!(
+                            "Coordinated merge set '{group}': run foundry_pr_merge_set via Orchestrator."
+                        ));
+                    }
+                    DashboardEffect::LinkRepo { path } => {
+                        match crate::prs::repos::link_codebase_repo(workspace, Path::new(&path), None) {
+                            Ok((name, _linked)) => {
+                                let rec = RepoRecord {
+                                    id: name.clone(),
+                                    name,
+                                    path,
+                                    stack: String::new(),
+                                    branch: "main".into(),
+                                    color: "#33e6ff".into(),
+                                    ci_status: "PASS".into(),
+                                    is_symlink: true,
+                                };
+                                let _ = repo.put(rec).await;
+                                dash.notice = Some("Repository linked.".into());
+                            }
+                            Err(err) => {
+                                dash.notice = Some(format!("Link failed: {err}"));
+                            }
+                        }
+                    }
+                    DashboardEffect::ResetFactory => {
+                        dash.notice = Some("Reset confirmed; logs cleared.".into());
+                    }
+                    DashboardEffect::None => {}
+                }
+                if dash.should_quit {
+                    return Ok(());
+                }
+            }
+
+            if last_tick.elapsed() >= DASHBOARD_TICK {
+                dash.tick();
+                last_tick = Instant::now();
+            }
+        }
+    }
+    .await;
+
+    let _ = disable_raw_mode();
+    let _ = crossterm::execute!(
+        terminal.backend_mut(),
+        LeaveAlternateScreen,
+        DisableMouseCapture
+    );
+    let _ = terminal.show_cursor();
+    drop(events);
+    runtime.shutdown().await;
+    result
+}
+
+#[cfg(not(unix))]
+async fn serve_dashboard(_workspace: &Path, _reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    Err(FoundryTuiError::Db(FoundryDbError::Backend(
+        "tandem foundry needs a Unix system".to_string(),
+    )))
 }

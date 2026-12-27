@@ -61,6 +61,11 @@ fn question(id: &str, task: &str, severity: QuestionSeverity, prompt: &str) -> Q
             kind: ActorKind::Agent,
             id: "slot-1".into(),
         },
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     }
 }
 
@@ -93,6 +98,9 @@ fn task(id: &str, status: TaskStatus) -> TaskRecord {
         branch_name: None,
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -194,6 +202,15 @@ fn status_says_the_factory_the_slots_and_the_requests() {
             review_rounds: 0,
             open_review_issues: None,
             waiting_ci_since: None,
+            title: None,
+            author: None,
+            repo_id: None,
+            room_id: None,
+            merge_set: None,
+            merge_order: None,
+            additions: 0,
+            deletions: 0,
+            diff_preview: None,
         },
     );
     let mut app = app_with(snapshot);

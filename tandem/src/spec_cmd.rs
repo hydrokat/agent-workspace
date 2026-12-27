@@ -15,8 +15,8 @@ use crate::foundry::store::models::{Actor, ActorKind, DocumentKind, DocumentMedi
 use crate::foundry::store::repo::Repo;
 use crate::planning::markdown::heading_lines;
 use crate::planning::specs::{
-    lint_phase, list_phases, new_phase, new_task, next_phase_number, normalize_task, parse_phase,
-    resolve_phase_dir, set_task_status,
+    delete_phase, delete_task, lint_phase, list_phases, new_phase, new_task, next_phase_number,
+    normalize_task, parse_phase, resolve_phase_dir, set_task_status,
 };
 use crate::planning::waves::{DEFAULT_PARALLEL, plan_waves, waves_section};
 use crate::planning::{DocOp, Documents, PlanningError, StoreDocuments, group_by_dir};
@@ -110,6 +110,13 @@ pub enum SpecAction {
     },
     History {
         id: String,
+    },
+    Delete {
+        phase: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        confirm: bool,
     },
     InProgress {
         #[arg(long)]
@@ -473,6 +480,30 @@ pub async fn exec_spec_action<D: crate::foundry::store::FoundryDb>(
         SpecAction::History { id } => {
             let revs = store.history(id).await?;
             Ok((json!({ "id": id, "revisions": revs }), 0))
+        }
+        SpecAction::Delete {
+            phase,
+            task,
+            confirm,
+        } => {
+            if !confirm {
+                return Err(PlanningError::Refused(
+                    "spec delete requires --confirm".to_string(),
+                ));
+            }
+            let (dir, deleted) = match task {
+                Some(task_id) => delete_task(&docs, phase, task_id).await?,
+                None => delete_phase(&docs, phase).await?,
+            };
+            repo.audit(
+                actor,
+                "spec.delete",
+                &dir,
+                json!({ "task": task, "deleted": deleted }),
+            )
+            .await
+            .map_err(|e| PlanningError::Invalid(e.to_string()))?;
+            Ok((json!({ "phase": dir, "task": task, "deleted": deleted }), 0))
         }
         SpecAction::InProgress { note, clear } => {
             let doc_id = "specs/in-progress.md";

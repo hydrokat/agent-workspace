@@ -408,6 +408,11 @@ impl<D: FoundryDb> Integrator<D> {
                     kb_vagueness_reason: None,
                     status: QuestionStatus::Pending,
                     actor: actor(),
+                    progress_pct: 0,
+                    resolved_at: None,
+                    repo_id: None,
+                    room_id: None,
+                    priority: None,
                 })
                 .await
                 .map_err(storage)?;
@@ -696,6 +701,11 @@ impl<D: FoundryDb> Integrator<D> {
                 kb_vagueness_reason: None,
                 status: QuestionStatus::Pending,
                 actor: actor(),
+                progress_pct: 0,
+                resolved_at: None,
+                repo_id: None,
+                room_id: None,
+                priority: None,
             })
             .await
             .map_err(storage)?;

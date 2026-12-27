@@ -35,6 +35,8 @@ __pycache__/
 .pytest_cache/
 dist/
 build/
+!templates/skills/build/
+!templates/skills/build/**
 tandem/dist/
 tandem/build/
 *.profraw

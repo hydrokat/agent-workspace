@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tandem Mode"
+  short_description: "Switch the workspace TUI between tandem and foundry modes."
+  default_prompt: "/tandem-mode"

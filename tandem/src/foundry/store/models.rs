@@ -9,7 +9,15 @@ use crate::factory::redact::{RedactContext, redact};
 
 pub const FACTORY_STATE_ID: &str = "main";
 pub const WORKSPACE_META_ID: &str = "main";
+pub const FOUNDRY_TUI_STATE_ID: &str = "main";
 pub const DEFAULT_MAX_WORKERS: u32 = 5;
+pub const FOUNDRY_ROOMS: [&str; 6] = [
+    "FORGE", "WORKSHOP", "ARCHIVES", "TAVERN", "DEPOT", "BASTION",
+];
+pub const FOUNDRY_TABS: [&str; 7] = [
+    "FORTRESS", "QUERIES", "SPRINTS", "SPECS", "TASKS", "PRS", "SETTINGS",
+];
+pub const FOUNDRY_THEMES: [&str; 4] = ["foundry", "phosphor", "ice", "crimson"];
 
 pub trait Record: Serialize + DeserializeOwned + Send + Sized {
     const TABLE: Table;
@@ -152,6 +160,7 @@ screaming!(QuestionKind {
 });
 screaming!(QuestionStatus {
     Pending,
+    Processing,
     Answered,
     Dismissed,
 });
@@ -368,6 +377,12 @@ pub struct TaskRecord {
     pub branch_name: Option<String>,
     pub retry_count: u32,
     pub review_rounds: u32,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
 }
 
 impl Record for TaskRecord {
@@ -400,6 +415,16 @@ pub struct QuestionRecord {
     pub actor: Actor,
     #[serde(default)]
     pub severity: Option<QuestionSeverity>,
+    #[serde(default)]
+    pub progress_pct: u8,
+    #[serde(default)]
+    pub resolved_at: Option<f64>,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
 }
 
 impl Record for QuestionRecord {
@@ -411,6 +436,18 @@ impl Record for QuestionRecord {
         self.options.iter_mut().for_each(|o| scrub_text(o, context));
         scrub_option(&mut self.answer, context);
         scrub_option(&mut self.kb_vagueness_reason, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        if self.progress_pct > 100 {
+            return Err(FoundryDbError::InvalidInput(
+                "progress_pct must be between 0 and 100".to_string(),
+            ));
+        }
+        if let Some(at) = self.resolved_at {
+            require_finite(&[at])?;
+        }
+        Ok(())
     }
 }
 
@@ -435,6 +472,18 @@ pub struct AgentSlot {
     pub mood: String,
     pub last_task: Option<String>,
     pub prs_merged: u32,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub cli: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub bubble: Option<String>,
+    #[serde(default)]
+    pub convo_log: Vec<String>,
 }
 
 impl Record for AgentSlot {
@@ -444,9 +493,18 @@ impl Record for AgentSlot {
     fn scrub(&mut self, context: &RedactContext) {
         scrub_text(&mut self.activity, context);
         scrub_text(&mut self.mood, context);
+        scrub_option(&mut self.bubble, context);
+        self.convo_log
+            .iter_mut()
+            .for_each(|line| scrub_text(line, context));
     }
 
     fn validate(&self) -> Result<(), FoundryDbError> {
+        if self.convo_log.len() > 200 {
+            return Err(FoundryDbError::InvalidInput(
+                "convo_log exceeds 200 entries".to_string(),
+            ));
+        }
         require_finite(&[self.heartbeat_at.unwrap_or(0.0)])
     }
 }
@@ -501,6 +559,24 @@ pub struct PullRequestRecord {
     /// finishes, the request closes, or the wait expires.
     #[serde(default)]
     pub waiting_ci_since: Option<f64>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub merge_set: Option<String>,
+    #[serde(default)]
+    pub merge_order: Option<u32>,
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
 }
 
 impl Record for PullRequestRecord {
@@ -509,6 +585,8 @@ impl Record for PullRequestRecord {
 
     fn scrub(&mut self, context: &RedactContext) {
         scrub_text(&mut self.url, context);
+        scrub_option(&mut self.title, context);
+        scrub_option(&mut self.diff_preview, context);
     }
 }
 
@@ -690,6 +768,10 @@ pub struct IdeaRecord {
     pub options: Vec<String>,
     pub chosen_option: Option<u32>,
     pub spec: Option<String>,
+    #[serde(default)]
+    pub sprint: Option<String>,
+    #[serde(default)]
+    pub task_ids: Vec<String>,
     pub actor: Actor,
     pub created_at: f64,
 }
@@ -853,6 +935,142 @@ impl Record for WorkspaceMetaRecord {
         }
         if let Some(at) = self.migrated_at {
             require_finite(&[at])?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub stack: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub ci_status: String,
+    #[serde(default)]
+    pub is_symlink: bool,
+}
+
+impl Record for RepoRecord {
+    const TABLE: Table = Table::Repo;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_text(&mut self.name, context);
+        scrub_text(&mut self.path, context);
+        scrub_text(&mut self.stack, context);
+        scrub_text(&mut self.branch, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        if self.name.trim().is_empty() {
+            return Err(FoundryDbError::InvalidInput(
+                "repo name must not be empty".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundryTuiState {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    #[serde(default = "default_tab")]
+    pub active_tab: String,
+    #[serde(default = "default_scope")]
+    pub repo_scope: String,
+    #[serde(default)]
+    pub selected_kind: Option<String>,
+    #[serde(default)]
+    pub selected_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub running: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_true")]
+    pub show_bubbles: bool,
+    #[serde(default = "default_true")]
+    pub show_trails: bool,
+    #[serde(default = "default_true")]
+    pub show_packets: bool,
+    #[serde(default = "default_true")]
+    pub auto_assign: bool,
+    #[serde(default)]
+    pub focus_sprint: Option<String>,
+    #[serde(default)]
+    pub focus_spec: Option<String>,
+    #[serde(default)]
+    pub focus_task: Option<String>,
+    #[serde(default)]
+    pub last_room_event: Option<String>,
+}
+
+fn default_tab() -> String {
+    "FORTRESS".to_string()
+}
+
+fn default_scope() -> String {
+    "ALL".to_string()
+}
+
+fn default_theme() -> String {
+    "foundry".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for FoundryTuiState {
+    fn default() -> Self {
+        Self {
+            id: FOUNDRY_TUI_STATE_ID.to_string(),
+            active_tab: default_tab(),
+            repo_scope: default_scope(),
+            selected_kind: Some("room".to_string()),
+            selected_id: Some("FORGE".to_string()),
+            running: true,
+            theme: default_theme(),
+            show_bubbles: true,
+            show_trails: true,
+            show_packets: true,
+            auto_assign: true,
+            focus_sprint: None,
+            focus_spec: None,
+            focus_task: None,
+            last_room_event: None,
+        }
+    }
+}
+
+impl Record for FoundryTuiState {
+    const TABLE: Table = Table::FoundryTuiState;
+    record_id!();
+
+    fn scrub(&mut self, context: &RedactContext) {
+        scrub_option(&mut self.last_room_event, context);
+    }
+
+    fn validate(&self) -> Result<(), FoundryDbError> {
+        if !FOUNDRY_TABS.contains(&self.active_tab.as_str()) {
+            return Err(FoundryDbError::InvalidInput(format!(
+                "invalid active_tab {:?}",
+                self.active_tab
+            )));
+        }
+        if !FOUNDRY_THEMES.contains(&self.theme.as_str()) {
+            return Err(FoundryDbError::InvalidInput(format!(
+                "invalid theme {:?}",
+                self.theme
+            )));
         }
         Ok(())
     }

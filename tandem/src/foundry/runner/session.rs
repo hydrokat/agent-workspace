@@ -578,6 +578,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                             id: format!("slot-{}", spec.slot),
                         },
                         severity: Some(severity),
+                        progress_pct: 0,
+                        resolved_at: None,
+                        repo_id: None,
+                        room_id: None,
+                        priority: None,
                     })
                     .await
                     .map_err(storage)?;

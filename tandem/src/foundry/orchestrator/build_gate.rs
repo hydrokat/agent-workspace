@@ -327,6 +327,11 @@ impl<D: FoundryDb> BuildGate<D> {
                 status: QuestionStatus::Pending,
                 actor: system(),
                 severity: None,
+                progress_pct: 0,
+                resolved_at: None,
+                repo_id: None,
+                room_id: None,
+                priority: None,
             })
             .await?;
         self.repo

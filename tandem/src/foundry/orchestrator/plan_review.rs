@@ -290,6 +290,11 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                 status: QuestionStatus::Pending,
                 actor: system(),
                 severity: Some(QuestionSeverity::Escalated),
+                progress_pct: 0,
+                resolved_at: None,
+                repo_id: None,
+                room_id: None,
+                priority: None,
             })
             .await?;
         Ok(())
@@ -470,6 +475,11 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                     id: "planner".into(),
                 },
                 severity: Some(QuestionSeverity::Escalated),
+                progress_pct: 0,
+                resolved_at: None,
+                repo_id: None,
+                room_id: None,
+                priority: None,
             })
             .await?;
         Ok(())

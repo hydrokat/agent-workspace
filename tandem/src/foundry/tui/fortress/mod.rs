@@ -1,5 +1,6 @@
 //! The Foundry floor, its pub and its Quarters.
 
+pub mod floor6;
 pub mod map;
 pub mod pathfind;
 pub mod render;

@@ -15,7 +15,8 @@ use crate::foundry::store::models::{Actor, DocumentKind, DocumentMediaType};
 use crate::foundry::store::repo::Repo;
 use crate::knowledge::links::extract_links;
 use crate::knowledge::notes::{
-    add_note, append_note, lint_kb, move_note, normalize_kb_id, render_readme,
+    add_note, append_note, delete_note, forget_section, lint_kb, move_note, normalize_kb_id,
+    render_readme,
 };
 use crate::knowledge::search::{index_document, search_kb};
 use crate::spec_cmd::{current_actor, read_bounded_stdin};
@@ -75,6 +76,10 @@ pub enum KbAction {
         id: String,
         #[arg(long)]
         confirm: bool,
+        #[arg(long)]
+        section: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
     },
     Links {
         id: String,
@@ -243,7 +248,12 @@ pub async fn exec_kb_action<D: FoundryDb>(
                 0,
             ))
         }
-        KbAction::Delete { id, confirm } => {
+        KbAction::Delete {
+            id,
+            confirm,
+            section,
+            reason,
+        } => {
             if !confirm {
                 return Err(DocumentError::Db(
                     crate::foundry::store::FoundryDbError::InvalidInput(
@@ -251,8 +261,45 @@ pub async fn exec_kb_action<D: FoundryDb>(
                     ),
                 ));
             }
-            let doc_id = normalize_kb_id(id)?;
-            let tomb = store.delete(&doc_id, ExpectedRevision::Any, actor).await?;
+            if let Some(heading) = section {
+                let (record, removed) = forget_section(
+                    &store,
+                    repo,
+                    id,
+                    heading,
+                    ExpectedRevision::Any,
+                    reason.as_deref(),
+                    actor,
+                )
+                .await?;
+                let text = if removed {
+                    format!(
+                        "Removed section {heading:?} from {} (rev {})",
+                        record.id, record.revision
+                    )
+                } else {
+                    format!("Section {heading:?} not found in {}", record.id)
+                };
+                return Ok((
+                    json!({
+                        "id": record.id,
+                        "section": heading,
+                        "removed": removed,
+                        "revision": record.revision
+                    }),
+                    text,
+                    0,
+                ));
+            }
+            let tomb = delete_note(
+                &store,
+                repo,
+                id,
+                ExpectedRevision::Any,
+                reason.as_deref(),
+                actor,
+            )
+            .await?;
             Ok((
                 json!({ "id": tomb.id, "deleted": true, "revision": tomb.revision }),
                 format!("Deleted {} (revisions kept)", tomb.id),

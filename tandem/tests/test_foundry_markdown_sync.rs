@@ -188,6 +188,11 @@ async fn a_task_blocked_on_a_pending_question_stays_blocked_until_it_is_settled(
             id: "slot-1".into(),
         },
         severity: Some(QuestionSeverity::Destructive),
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     };
     repo.put(question.clone()).await.unwrap();
 

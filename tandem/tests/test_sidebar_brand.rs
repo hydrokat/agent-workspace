@@ -201,10 +201,10 @@ fn test_sidebar_brand_focus_navigation() {
     app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert!(app.brand_focused);
 
-    // Up from brand wraps to last selectable row (PullRequests)
+    // Up from brand wraps to last selectable row (Planning, after Separator)
     app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert!(!app.brand_focused);
-    assert_eq!(app.selected, 3);
+    assert_eq!(app.selected, 5);
 
     // Down from last selectable row wraps back to brand
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));

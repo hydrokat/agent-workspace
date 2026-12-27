@@ -48,6 +48,9 @@ fn task(id: &str, retries: u32) -> TaskRecord {
         branch_name: None,
         retry_count: retries,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     }
 }
 
@@ -68,6 +71,11 @@ fn question(status: QuestionStatus) -> QuestionRecord {
             kind: ActorKind::Agent,
             id: "slot-1".into(),
         },
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     }
 }
 
@@ -305,6 +313,12 @@ mod ipc {
             mood: "ok".into(),
             last_task: None,
             prs_merged: 0,
+            repo_id: None,
+            cli: None,
+            model: None,
+            tools: Vec::new(),
+            bubble: None,
+            convo_log: Vec::new(),
         })
         .await
         .unwrap();

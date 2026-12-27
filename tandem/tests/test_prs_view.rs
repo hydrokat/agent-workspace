@@ -592,16 +592,23 @@ fn sidebar(runner: &Arc<MockTmux>) -> (TempDir, SidebarApp) {
 fn sidebar_appends_a_selectable_pull_requests_row() {
     let runner = MockTmux::new("main\t0\n");
     let (_t, mut app) = sidebar(&runner);
-    assert_eq!(app.rows.last(), Some(&SidebarRow::PullRequests));
+    let len = app.rows.len();
+    assert_eq!(app.rows[len - 1], SidebarRow::Planning);
+    assert_eq!(app.rows[len - 2], SidebarRow::PullRequests);
+    assert_eq!(app.rows[len - 3], SidebarRow::Separator);
+    assert!(!SidebarRow::Separator.is_selectable());
     assert!(SidebarRow::PullRequests.is_selectable());
-    assert_eq!(app.rows[app.rows.len() - 2], SidebarRow::AddAgent);
+    assert!(SidebarRow::Planning.is_selectable());
+    assert_eq!(app.rows[len - 4], SidebarRow::AddAgent);
 
     app.handle_key(&key(KeyCode::End));
-    assert_eq!(app.selected, app.rows.len() - 1);
+    assert_eq!(app.selected, len - 1);
 
     let mut term = Terminal::new(TestBackend::new(30, 12)).unwrap();
     term.draw(|f| app.render(f.area(), f.buffer_mut())).unwrap();
-    assert!(text(term.backend().buffer()).contains("⇅ Pull Requests"));
+    let screen = text(term.backend().buffer());
+    assert!(screen.contains("⇅ Pull Requests"));
+    assert!(screen.contains("▤ Specs & Sprints"));
 }
 
 #[test]
@@ -615,6 +622,7 @@ fn sidebar_enter_on_pull_requests_opens_the_window_and_keeps_agent_rows() {
     assert!(first_agent.is_some());
 
     app.handle_key(&key(KeyCode::End));
+    app.handle_key(&key(KeyCode::Up));
     app.handle_key(&key(KeyCode::Enter));
     assert!(
         runner
@@ -628,7 +636,7 @@ fn sidebar_enter_on_pull_requests_opens_the_window_and_keeps_agent_rows() {
 fn sidebar_click_on_pull_requests_opens_the_window() {
     let runner = MockTmux::new("main\t0\nprs\t0\n");
     let (_t, mut app) = sidebar(&runner);
-    let row = app.rows.len() as u16;
+    let row = (app.rows.len() - 1) as u16;
     app.handle_mouse(&click(2, row), ratatui::layout::Rect::new(0, 0, 30, 12));
     assert!(
         runner

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Build"
+  short_description: "Execute a Foundry idea's sprint end-to-end via Foundry MCP orchestration."
+  default_prompt: "/build"

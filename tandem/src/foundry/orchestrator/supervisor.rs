@@ -178,6 +178,11 @@ pub(super) async fn ask_the_user<D: FoundryDb>(
         status: QuestionStatus::Pending,
         actor,
         severity: Some(QuestionSeverity::Escalated),
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     })
     .await
     .map_err(storage)?;

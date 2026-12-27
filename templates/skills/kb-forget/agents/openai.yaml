@@ -1,0 +1,4 @@
+interface:
+  display_name: "KB Forget"
+  short_description: "Delete an obsolete or erroneous KB note or section from the store."
+  default_prompt: "/kb-forget"

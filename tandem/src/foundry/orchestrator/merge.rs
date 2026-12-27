@@ -576,6 +576,11 @@ pub async fn send_back<D: FoundryDb>(
         status: QuestionStatus::Answered,
         actor: user(),
         severity: None,
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     })
     .await
     .map_err(storage)?;

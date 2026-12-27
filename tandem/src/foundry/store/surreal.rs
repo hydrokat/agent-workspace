@@ -71,6 +71,8 @@ const fn live_query(table: Table) -> &'static str {
         Table::WorkspaceMeta => "LIVE SELECT * FROM workspace_meta",
         Table::KbChunk => "LIVE SELECT * FROM kb_chunk",
         Table::DocLink => "LIVE SELECT * FROM doc_link",
+        Table::Repo => "LIVE SELECT * FROM repo",
+        Table::FoundryTuiState => "LIVE SELECT * FROM foundry_tui_state",
     }
 }
 

@@ -11,8 +11,9 @@ use crate::foundry::store::backup::require_human_caller;
 use crate::foundry::store::documents::DocumentStore;
 use crate::foundry::store::repo::Repo;
 use crate::planning::sprints::{
-    add_phase, backlog, create_sprint, lint_sprint, list_sprints, lock_sprint, next_sprint_number,
-    next_work, resolve_sprint, sprint_status, unlock_sprint,
+    SprintUpdate, add_phase, backlog, create_sprint, delete_sprint, lint_sprint, list_sprints,
+    lock_sprint, next_sprint_number, next_work, resolve_sprint, sprint_status, unlock_sprint,
+    update_sprint,
 };
 use crate::planning::{PlanningError, StoreDocuments};
 use crate::spec_cmd::current_actor;
@@ -101,6 +102,28 @@ pub enum SprintAction {
         backup: Option<PathBuf>,
         #[arg(long)]
         apply: bool,
+    },
+    Update {
+        sprint: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        start_date: Option<String>,
+        #[arg(long)]
+        end_date: Option<String>,
+        #[arg(long)]
+        capacity_days: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        remove_phase: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Delete {
+        sprint: String,
+        #[arg(long)]
+        confirm: bool,
     },
     Commands,
 }
@@ -261,11 +284,64 @@ pub async fn exec_sprint_action<D: crate::foundry::store::FoundryDb>(
                 .map_err(|e| PlanningError::Invalid(e.to_string()))?;
             Ok((result, 0))
         }
+        SprintAction::Update {
+            sprint,
+            title,
+            start_date,
+            end_date,
+            capacity_days,
+            status,
+            remove_phase,
+            reason,
+        } => {
+            let cap = match capacity_days {
+                Some(raw) => Some(raw.parse::<f64>().map_err(|_| {
+                    PlanningError::Invalid(format!("invalid capacity_days {raw:?}"))
+                })?),
+                None => None,
+            };
+            let model = update_sprint(
+                &docs,
+                sprint.as_deref(),
+                SprintUpdate {
+                    title: title.clone(),
+                    start_date: start_date.clone(),
+                    end_date: end_date.clone(),
+                    capacity_days: cap,
+                    status: status.clone(),
+                    remove_phase: remove_phase.clone(),
+                    reason: reason.clone(),
+                },
+            )
+            .await?;
+            repo.audit(
+                actor,
+                "sprint.update",
+                &model.sprint,
+                json!({ "status": model.status, "remove_phase": remove_phase }),
+            )
+            .await
+            .map_err(|e| PlanningError::Invalid(e.to_string()))?;
+            Ok((serde_json::to_value(model)?, 0))
+        }
+        SprintAction::Delete { sprint, confirm } => {
+            if !confirm {
+                return Err(PlanningError::Refused(
+                    "sprint delete requires --confirm".to_string(),
+                ));
+            }
+            let (id, deleted) = delete_sprint(&docs, sprint).await?;
+            repo.audit(actor, "sprint.delete", &id, json!({ "deleted": deleted }))
+                .await
+                .map_err(|e| PlanningError::Invalid(e.to_string()))?;
+            Ok((json!({ "sprint": id, "deleted": deleted }), 0))
+        }
         SprintAction::Commands => Ok((
             json!({
                 "commands": [
-                    "next-sprint", "resolve", "create", "add-phase", "lock", "unlock",
-                    "list", "show", "backlog", "status", "next-work", "lint", "commands"
+                    "next-sprint", "resolve", "create", "add-phase", "update", "delete",
+                    "lock", "unlock", "list", "show", "backlog", "status", "next-work",
+                    "lint", "commands"
                 ]
             }),
             0,

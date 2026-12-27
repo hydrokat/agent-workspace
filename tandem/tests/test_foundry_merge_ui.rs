@@ -43,6 +43,15 @@ fn pull(number: u64) -> PullRequestRecord {
         review_rounds: 1,
         open_review_issues: Some(0),
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     }
 }
 

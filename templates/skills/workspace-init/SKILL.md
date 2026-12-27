@@ -75,7 +75,7 @@ The script scans one directory up from the workspace, lists sibling directories 
 
 ### 5. Follow-Up
 After initialization:
-- use `/knowledge` to refine the knowledgebase content
+- use `/kb-add` (and `/kb-ask` / `/kb-forget`) to maintain the knowledgebase content
 - use the specs planner skill to create the first phase plan
 - use `/workspace-sync` if Gemini or Claude compatibility outputs are needed
 - review `knowledgebase/context-history/codebase-map.md` and tighten the purpose line for any linked repo whose role is still unclear

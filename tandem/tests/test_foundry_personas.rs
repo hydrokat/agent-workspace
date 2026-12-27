@@ -198,6 +198,9 @@ async fn the_gate_warden_is_summoned_to_deliver_a_finished_sprint() {
         branch_name: None,
         retry_count: 0,
         review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     })
     .await
     .unwrap();

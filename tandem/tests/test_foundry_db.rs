@@ -156,6 +156,11 @@ fn question(id: &str, prompt: &str) -> QuestionRecord {
         kb_vagueness_reason: None,
         status: QuestionStatus::Pending,
         actor: agent(),
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
     }
 }
 
@@ -263,6 +268,9 @@ async fn every_record_type_round_trips_through_the_schema() {
         branch_name: Some("foundry/x".into()),
         retry_count: 2,
         review_rounds: 1,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
     });
     round_trip!(question("q-1", "which?"));
     round_trip!(AgentSlot {
@@ -283,6 +291,12 @@ async fn every_record_type_round_trips_through_the_schema() {
         mood: "content".into(),
         last_task: None,
         prs_merged: 0,
+        repo_id: None,
+        cli: None,
+        model: None,
+        tools: Vec::new(),
+        bubble: None,
+        convo_log: Vec::new(),
     });
     round_trip!(worker_run("run-1", "s-1", 10, 0.25));
     round_trip!(PullRequestRecord {
@@ -300,6 +314,15 @@ async fn every_record_type_round_trips_through_the_schema() {
         review_rounds: 2,
         open_review_issues: Some(0),
         waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
     });
     round_trip!(message("m-1", 2, 5.0));
 
