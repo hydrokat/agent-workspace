@@ -314,7 +314,7 @@ Skills in `.agents/skills/` are triggered by name in Claude Code, Antigravity, C
 | `/pm-commands` | Catalog of all PM and sprint management commands |
 | `/pm-backlogs [specs|tasks|all] [sprint]` | Scan unscheduled backlog specs and tasks, folding chosen items or task subsets into active sprint or planning next sprint |
 | `/spec-plan` | Plan a phase: branches, scope, tasks with Affected Paths and Depends On, sprint sizing (splits oversized work into `/pm-new-sprint`), and delivery task |
-| `/spec-implement [phase] [task]` | Implement a phase or active sprint task: queries `sprints.py next-work` by default, plans parallel waves, claims tasks, keeps progress in sync, runs `/code-cleanup --diff` |
+| `/spec-implement [phase] [task]` | Implement a phase or active sprint task: queries `sprints.py next-work` by default, runs the phase's fresh start first (deletes build output, dependencies and the project's own Docker containers and images, then rebuilds and tests), plans parallel waves, claims tasks, keeps progress in sync, runs `/code-cleanup --diff` |
 | `/spec-compile [all\|completed\|incomplete\|NNN\|NNN-NNN]` | Compile completed and incomplete specs into `specs/compiled/`; preserves archived phases from guarded phase pruning |
 | `/spec-explain [phase]` | Explain a phase: what it fixes, what it develops, why, where, and its state |
 | `/explain <module or feature> [--non-technical]` | Explain how part of the codebase works, technically by default or in plain language |

@@ -10,8 +10,8 @@ use super::markdown::{
     resolve_status, section, split_sections, update_impl_status,
 };
 use super::templates::{
-    DELIVERY_TASK_TEMPLATE, IMPL_TEMPLATE, TASK_TEMPLATE, asset_placeholders, fill,
-    find_template_fields, metadata_blocks, strip_code,
+    DELIVERY_TASK_TEMPLATE, FRESH_START_TASK_TEMPLATE, IMPL_TEMPLATE, TASK_TEMPLATE,
+    asset_placeholders, fill, find_template_fields, metadata_blocks, strip_code,
 };
 use super::{DocOp, Documents, PlanningError, group_by_dir};
 use crate::foundry::store::models::{DocumentKind, DocumentMediaType};
@@ -21,6 +21,8 @@ pub const MAX_PATH_TEXT: usize = 300;
 pub const MAX_PATHS: usize = 50;
 pub const DELIVERY: &str = "Delivery";
 pub const DELIVERY_TITLE: &str = "Delivery: Commit, PR, Review, CI, Merge";
+pub const FRESH_START: &str = "Fresh Start";
+pub const FRESH_START_TITLE: &str = "Fresh Start: Clean, Rebuild, Test";
 pub const TYPES: &[&str] = &["New Feature", "Enhancement", "Bug Fix"];
 
 const IMPL_SECTIONS: &[&str] = &[
@@ -315,6 +317,11 @@ pub fn parse_task(
         .is_some_and(|t| t.to_ascii_lowercase().starts_with("delivery"))
     {
         task_type = Some(DELIVERY.to_string());
+    } else if title
+        .as_deref()
+        .is_some_and(|t| t.to_ascii_lowercase().starts_with("fresh start:"))
+    {
+        task_type = Some(FRESH_START.to_string());
     } else if task_type.is_none()
         && let Some((_, _, Some(entry_type))) = impl_entry
     {
@@ -631,10 +638,16 @@ pub fn lint_phase(
         }
         let body = files.get(&fname).map(String::as_str).unwrap_or("");
         let (_, sections) = split_sections(body);
-        let required: &[&[&str]] = if task.task_type.as_deref() == Some(DELIVERY) {
-            &[&["objectives"], &["status"]]
-        } else {
-            &[
+        let required: &[&[&str]] = match task.task_type.as_deref() {
+            Some(DELIVERY) => &[&["objectives"], &["status"]],
+            Some(FRESH_START) => &[
+                &["objectives"],
+                &["fresh start result"],
+                &["testing"],
+                &["security"],
+                &["status"],
+            ],
+            _ => &[
                 &["description"],
                 &["requirement classification"],
                 &["objectives"],
@@ -643,7 +656,7 @@ pub fn lint_phase(
                 &["testing", "test results", "tests"],
                 &["security"],
                 &["status"],
-            ]
+            ],
         };
         for names in required {
             if !has_section(&sections, names) {
@@ -694,6 +707,26 @@ pub fn lint_phase(
                 ),
             );
         }
+    }
+
+    let fresh: Vec<&str> = phase
+        .tasks
+        .iter()
+        .filter(|t| t.task_type.as_deref() == Some(FRESH_START))
+        .map(|t| t.id.as_str())
+        .collect();
+    if fresh.is_empty() && impl_text.is_some_and(|text| names_fresh_start_task(text)) {
+        push(
+            "impl.md",
+            "fresh-start-missing",
+            "impl.md names a fresh start task, but the phase has none".to_string(),
+        );
+    } else if fresh.len() > 1 || fresh.first().is_some_and(|id| phase.tasks[0].id != *id) {
+        push(
+            &format!("{}.md", fresh[fresh.len() - 1]),
+            "fresh-start-not-first",
+            "a phase has one fresh start task, and it comes first".to_string(),
+        );
     }
 
     let deliveries: Vec<&Task> = phase
@@ -763,6 +796,39 @@ pub fn lint_phase(
         ok: problems.is_empty(),
         problems,
     })
+}
+
+fn names_fresh_start_task(impl_text: &str) -> bool {
+    let (_, sections) = split_sections(impl_text);
+    section(&sections, &["fresh start"])
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| line.strip_prefix("- **Task**:"))
+        .any(|rest| {
+            let id = rest.trim_start().trim_start_matches('`');
+            id.strip_prefix("t-")
+                .is_some_and(|n| n.len() >= 3 && n.as_bytes()[..3].iter().all(u8::is_ascii_digit))
+        })
+}
+
+/// Whether the fresh start task `text` records a result for every repository,
+/// and each one is `Passed`.
+pub fn fresh_start_passed(text: &str) -> bool {
+    let (_, sections) = split_sections(text);
+    let mut results = section(&sections, &["fresh start result"])
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| line.strip_prefix("- **Result**"))
+        .map(|rest| {
+            let outcome = rest.split_once(':').map_or("", |(_, after)| after);
+            outcome
+                .trim_start()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("")
+        })
+        .peekable();
+    results.peek().is_some() && results.all(|outcome| outcome == "Passed")
 }
 
 pub fn done_gaps(task: &Task) -> Vec<&'static str> {
@@ -943,6 +1009,7 @@ pub async fn new_phase<D: Documents>(
     target: &str,
     pattern: Option<&str>,
     pattern_source: Option<&str>,
+    no_fresh_start: Option<&str>,
 ) -> Result<(String, Vec<String>), PlanningError> {
     check_slug(slug)?;
     let title = clean_line(title, "title", MAX_TITLE)?;
@@ -952,7 +1019,17 @@ pub async fn new_phase<D: Documents>(
     let pattern_source = clean_line(pattern_source.unwrap_or("N/A"), "pattern source", MAX_TITLE)?;
     let num = next_phase_number(docs).await?;
     let dir = format!("p-{num:03}-{slug}");
-    let delivery_id = "t-001";
+    let (starts, fresh_note) = match no_fresh_start {
+        None => (
+            vec![("t-001", FRESH_START_TITLE), ("t-002", DELIVERY_TITLE)],
+            "- **Task**: `t-001` cleans, rebuilds and tests every repository before any other task starts"
+                .to_string(),
+        ),
+        Some(reason) => (
+            vec![("t-001", DELIVERY_TITLE)],
+            format!("- **Task**: None — {}", clean_line(reason, "reason", MAX_TITLE)?),
+        ),
+    };
 
     let mut impl_fields = BTreeMap::new();
     impl_fields.insert("title", title);
@@ -966,39 +1043,47 @@ pub async fn new_phase<D: Documents>(
         if multi { "Multi Repo" } else { "Single Repo" }.to_string(),
     );
     impl_fields.insert("primary_repo", slug.to_string());
+    impl_fields.insert("fresh_start", fresh_note);
+    let listed = |line: &dyn Fn(&str, &str) -> String| {
+        let lines: Vec<String> = starts.iter().map(|(id, title)| line(id, title)).collect();
+        lines.join("\n")
+    };
     impl_fields.insert(
         "timeline",
-        format!("- **{delivery_id}**: {DELIVERY_TITLE} (Pending)"),
+        listed(&|id, title| format!("- **{id}**: {title} (Pending)")),
     );
-    impl_fields.insert("tasks", format!("- [ ] {delivery_id}: {DELIVERY_TITLE}"));
+    impl_fields.insert("tasks", listed(&|id, title| format!("- [ ] {id}: {title}")));
     let impl_body = fill(IMPL_TEMPLATE, &impl_fields, "impl.md")?;
 
-    let mut del_fields = BTreeMap::new();
-    del_fields.insert("task_id", delivery_id.to_string());
-    del_fields.insert("branch", branch);
-    del_fields.insert("target", target);
-    let delivery_body = fill(DELIVERY_TASK_TEMPLATE, &del_fields, "delivery-task.md")?;
-
-    docs.apply(vec![
-        DocOp::Put {
-            id: format!("specs/{dir}/{delivery_id}.md"),
+    let mut files = vec!["impl.md".to_string()];
+    let mut ops = Vec::new();
+    for (id, task_title) in &starts {
+        let mut fields = BTreeMap::new();
+        fields.insert("task_id", id.to_string());
+        fields.insert("branch", branch.clone());
+        fields.insert("target", target.clone());
+        let (template, name) = if *task_title == DELIVERY_TITLE {
+            (DELIVERY_TASK_TEMPLATE, "delivery-task.md")
+        } else {
+            (FRESH_START_TASK_TEMPLATE, "fresh-start-task.md")
+        };
+        ops.push(DocOp::Put {
+            id: format!("specs/{dir}/{id}.md"),
             kind: DocumentKind::SpecTask,
             media_type: DocumentMediaType::Markdown,
-            body: delivery_body,
-        },
-        DocOp::Put {
-            id: format!("specs/{dir}/impl.md"),
-            kind: DocumentKind::SpecImpl,
-            media_type: DocumentMediaType::Markdown,
-            body: impl_body,
-        },
-    ])
-    .await?;
+            body: fill(template, &fields, name)?,
+        });
+        files.push(format!("{id}.md"));
+    }
+    ops.push(DocOp::Put {
+        id: format!("specs/{dir}/impl.md"),
+        kind: DocumentKind::SpecImpl,
+        media_type: DocumentMediaType::Markdown,
+        body: impl_body,
+    });
+    docs.apply(ops).await?;
 
-    Ok((
-        dir,
-        vec!["impl.md".to_string(), format!("{delivery_id}.md")],
-    ))
+    Ok((dir, files))
 }
 
 pub async fn new_task<D: Documents>(
@@ -1191,8 +1276,28 @@ pub async fn set_task_status<D: Documents>(
         .iter()
         .find(|t| t.id == task_id)
         .ok_or_else(|| PlanningError::NotFound(format!("task not found: {task_id}")))?;
+    let unfinished = phase
+        .tasks
+        .iter()
+        .find(|t| t.task_type.as_deref() == Some(FRESH_START) && t.status != "Done");
+    if let Some(fresh) = unfinished
+        && fresh.id != task_id
+        && !matches!(status, "Pending" | "Blocked")
+    {
+        return Err(PlanningError::Refused(format!(
+            "{} (fresh start) must be Done before {task_id} can start",
+            fresh.id
+        )));
+    }
     if status == "Done" {
-        let gaps = done_gaps(task);
+        let mut gaps = done_gaps(task);
+        if task.task_type.as_deref() == Some(FRESH_START)
+            && !files
+                .get(&format!("{task_id}.md"))
+                .is_some_and(|text| fresh_start_passed(text))
+        {
+            gaps.push("a passing fresh start result");
+        }
         if !gaps.is_empty() {
             return Err(PlanningError::Refused(format!(
                 "{task_id} cannot be Done: finish {} first",

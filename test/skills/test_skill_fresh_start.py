@@ -391,7 +391,7 @@ def test_run_cleans_verifies_and_records_the_result(repo: Repo) -> None:
     text = task.read_text()
     assert data["result"] == "Passed" and paths(data["removed"]) == ["node_modules"]
     assert "- **Result** (`ws`): Passed" in text and "Not run yet" not in text and "## Status\n- [ ] Pending" in text
-    assert "`npm ci`" in text
+    assert "`npm ci`" in text and data["result_text"] in text
     repo.bad("run", "--record", "specs/p-001-demo/t-001.md", FAIL='["npm", "ci"]')
     text = task.read_text()
     assert text.count("- **Result**") == 1 and "- **Result** (`ws`): Failed" in text
@@ -574,3 +574,20 @@ def test_docker_can_be_turned_off(repo: Repo, docker: Docker) -> None:
 
 def test_docker_is_not_needed_without_a_compose_file(repo: Repo) -> None:
     assert repo.ok("scan")["docker"] == []
+
+
+def test_a_configured_folder_around_other_targets_is_deleted_once(repo: Repo) -> None:
+    node(repo, "gen/app")
+    repo.write(".gitignore", IGNORE + "gen/out/\n")
+    repo.write(".fresh-start.json", '{"remove": ["gen/out", "gen/out/deep"]}')
+    repo.commit()
+    repo.write("gen/out/deep/x")
+    assert paths(repo.ok("clean")["removed"]) == ["gen/out"]
+
+
+def test_a_configured_folder_with_tandems_database_is_kept(repo: Repo) -> None:
+    repo.write(".gitignore", IGNORE + "gen/\n")
+    repo.write(".fresh-start.json", '{"remove": ["gen"]}')
+    repo.commit()
+    database = repo.write("gen/.agent-workspace/foundry.db")
+    assert repo.bad("clean")["kept"][0]["reason"] == "holds .agent-workspace" and database.exists()

@@ -39,7 +39,8 @@ describe('npm pack contents', () => {
     const skills = 'templates/skills';
     const required = [
       'spec-planner/scripts/specs.py', 'spec-planner/assets/impl.md', 'spec-planner/assets/task.md',
-      'spec-planner/assets/delivery-task.md', 'spec-implement/assets/task-metadata.md',
+      'spec-planner/assets/delivery-task.md', 'spec-planner/assets/fresh-start-task.md',
+      'spec-planner/scripts/fresh_start.py', 'spec-implement/assets/task-metadata.md',
       'spec-compile/assets/completed.md', 'spec-compile/assets/incomplete.md',
       'spec-explain/SKILL.md', 'spec-explain/agents/openai.yaml', 'spec-explain/assets/explanation.md',
       'explain/SKILL.md', 'explain/agents/openai.yaml', 'explain/scripts/locate.py',

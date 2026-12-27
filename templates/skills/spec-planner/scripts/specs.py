@@ -25,7 +25,9 @@ Read commands:
 
 Scaffold commands (render ../assets/*.md; `{{field}}` is script-filled, `[prose]` is for the agent):
   new-phase (--repo SLUG | --multi) --title T --branch B --target B [--pattern P] [--pattern-source S]
-                              Creates specs/p-###-<slug>/impl.md and the delivery task t-001.md.
+            [--no-fresh-start REASON]
+                              Creates specs/p-###-<slug>/impl.md, the fresh start task t-001.md and the delivery
+                              task t-002.md. --no-fresh-start leaves the fresh start out and records why.
                               {"phase", "path", "files"}. Exit 1 if the directory already exists.
   new-task PHASE --title T --type {New Feature,Enhancement,Bug Fix} [--depends t-###...] [--paths P...]
                               Inserts the task before the delivery task, renumbers the delivery task, and
@@ -34,6 +36,8 @@ Scaffold commands (render ../assets/*.md; `{{field}}` is script-filled, `[prose]
                               Writes the new delivery file, then the new task file, then impl.md.
   lint PHASE                  {"phase", "ok", "problems": [{file, code, message}]}; exit 1 when not ok.
                               Codes: missing-section, delivery-missing, delivery-not-last, multiple-deliveries,
+                              fresh-start-missing, fresh-start-not-first (phases without a `## Fresh Start` section
+                              in impl.md were planned before it existed and need none),
                               task-not-in-impl, task-file-missing, status-mismatch, title-mismatch,
                               placeholder, unrendered-field.
 
@@ -42,7 +46,8 @@ Parallel planning:
                               Orders the unfinished tasks into waves that can run side by side. Edges come from
                               ## Depends On; tasks whose ## Affected Paths overlap (equal, parent/child, same
                               glob root, or a shared HOT_FILES name) never share a wave; a task with no paths
-                              runs alone; the delivery task runs alone, last. Other Depends On entries are gates:
+                              runs alone; the fresh start task runs alone, first; the delivery task runs alone,
+                              last. Other Depends On entries are gates:
                               the task is `gated` until a --cleared text is contained in the gate text.
                               Tasks claimed in coordination (`coord.py claims`) or In Progress count as running.
                               {"waves": [[ids]], "order": [ids], "tasks": {id: {title, status, state, wave,
@@ -55,7 +60,9 @@ Status and compile commands:
                               STATUS is Pending | In Progress | Blocked | In Review | Done. Updates the task's
                               ## Status and the impl.md Timeline label and Tasks checkbox together.
                               Done is refused (exit 1, {"missing": [...]}) unless the objectives, testing, and
-                              security checklists are fully checked (a delivery task needs only objectives).
+                              security checklists are fully checked (a delivery task needs only objectives, and a
+                              fresh start also needs a `Passed` result for every repository). No other task can
+                              leave Pending, except to Blocked, before the phase's fresh start is Done.
                               {"task", "from", "to", "changed", "files"}.
   normalize PHASE TASK        Appends the missing sections of ../../spec-implement/assets/task-metadata.md before
                               ## Status. Existing content is never rewritten. {"task", "added": [...]}.
@@ -100,12 +107,15 @@ PLACEHOLDER_RE = re.compile(r"\[[^\]\n]{3,}\]")
 FENCED_RE = re.compile(r"^(`{3,}|~{3,}).*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 DELIVERY_TITLE = "Delivery: Commit, PR, Review, CI, Merge"
+FRESH_START_TITLE = "Fresh Start: Clean, Rebuild, Test"
 IMPL_SECTIONS = ("branch strategy", "repository scope", "code structure diagram", "timeline", "tasks")
 TASK_SECTIONS = (
     ("affected paths",), ("depends on",), ("testing", "test results", "tests"), ("security",),
     ("knowledge updates", "knowledgebase updates"),
 )
 DELIVERY_SECTIONS = (("objectives",), ("status",))
+FRESH_START_SECTIONS = (("objectives",), ("fresh start result",), ("testing",), ("security",), ("status",))
+FRESH_RESULT_RE = re.compile(r"^- \*\*Result\*\*[^:]*:?\s*(\w*)")
 STATUS_LINE_RE = re.compile(r"^- \[[ xX]\].*$", re.MULTILINE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RANGE_RE = re.compile(r"^(\d{3})-(\d{3})$")
@@ -126,6 +136,7 @@ METADATA_ALIASES = {
 STATUSES = ("Pending", "In Progress", "Blocked", "In Review", "Done")
 TYPES = ("New Feature", "Enhancement", "Bug Fix")
 DELIVERY = "Delivery"
+FRESH_START = "Fresh Start"
 CLEANUP_ROW_RE = re.compile(r"^\| \d{4}-\d{2}-\d{2} \| phase \| p-(\d{3})-[a-z0-9-]+ \|", re.MULTILINE)
 PHASE_DIR_RE = re.compile(r"^p-(\d{3})-[a-z0-9-]+$")
 LEGACY_DIR_RE = re.compile(r"^phase-(\d{3})(?:-[a-z0-9-]+)?$")
@@ -381,6 +392,8 @@ def parse_task(
     type_name = next((t for t in TYPES if task_type and t.lower() in task_type.lower()), None)
     if title and title.lower().startswith("delivery"):
         type_name = DELIVERY
+    elif title and title.lower().startswith("fresh start:"):
+        type_name = FRESH_START
     elif type_name is None and impl_entry and impl_entry["type"]:
         type_name = impl_entry["type"]
     if type_name is None and text is not None:
@@ -851,19 +864,32 @@ def cmd_new_phase(args: argparse.Namespace) -> None:
     phase_dir = specs / dirname
     if phase_dir.exists() or phase_dir.is_symlink():
         fail(f"{dirname} already exists", 1)
-    delivery_id = "t-001"
+    fresh_id = "t-001"
+    if args.no_fresh_start is None:
+        delivery_id = "t-002"
+        starts = [(fresh_id, FRESH_START_TITLE), (delivery_id, DELIVERY_TITLE)]
+        fresh_note = f"- **Task**: `{fresh_id}` cleans, rebuilds and tests every repository before any other task starts"
+    else:
+        delivery_id = fresh_id
+        starts = [(delivery_id, DELIVERY_TITLE)]
+        fresh_note = f"- **Task**: None — {clean_line(args.no_fresh_start, 'reason', MAX_TITLE)}"
     impl = render("impl.md", {
         "title": title, "branch": branch, "target": target, "pattern": pattern, "pattern_source": source,
         "phase_dir": dirname, "scope_type": "Multi Repo" if args.multi else "Single Repo",
-        "primary_repo": slug,
-        "timeline": f"- **{delivery_id}**: {DELIVERY_TITLE} (Pending)",
-        "tasks": f"- [ ] {delivery_id}: {DELIVERY_TITLE}",
+        "primary_repo": slug, "fresh_start": fresh_note,
+        "timeline": "\n".join(f"- **{task_id}**: {name} (Pending)" for task_id, name in starts),
+        "tasks": "\n".join(f"- [ ] {task_id}: {name}" for task_id, name in starts),
     })
-    delivery = render("delivery-task.md", {"task_id": delivery_id, "branch": branch, "target": target})
+    bodies = {
+        task_id: render("delivery-task.md" if name == DELIVERY_TITLE else "fresh-start-task.md",
+                        {"task_id": task_id, "branch": branch, "target": target})
+        for task_id, name in starts
+    }
     phase_dir.mkdir()
-    write_atomic(phase_dir / f"{delivery_id}.md", delivery)
+    for task_id, body in bodies.items():
+        write_atomic(phase_dir / f"{task_id}.md", body)
     write_atomic(phase_dir / "impl.md", impl)
-    emit({"phase": dirname, "path": f"specs/{dirname}", "files": ["impl.md", f"{delivery_id}.md"]})
+    emit({"phase": dirname, "path": f"specs/{dirname}", "files": ["impl.md", *(f"{t}.md" for t in bodies)]})
 
 
 def insert_task_lines(
@@ -1022,7 +1048,7 @@ def cmd_lint(args: argparse.Namespace) -> None:
         ):
             problem(name, "task-not-in-impl", f"{name} is not listed in impl.md Tasks")
         _, sections = split_sections(texts.get(name, ""))
-        required = DELIVERY_SECTIONS if task.type == DELIVERY else TASK_SECTIONS
+        required = {DELIVERY: DELIVERY_SECTIONS, FRESH_START: FRESH_START_SECTIONS}.get(task.type or "", TASK_SECTIONS)
         for names in required:
             if not has_section(sections, names):
                 problem(name, "missing-section", f"missing section: {names[0].title()}")
@@ -1039,6 +1065,12 @@ def cmd_lint(args: argparse.Namespace) -> None:
             if listed_task and listed_task.title and normalize_title(entry["title"]) != normalize_title(listed_task.title):
                 problem(f"{task_id}.md", "title-mismatch",
                         f"impl.md lists '{entry['title']}', the file says '{listed_task.title}'")
+    fresh = [t.id for t in phase.tasks if t.type == FRESH_START]
+    planned = section(split_sections(impl_text or "")[1], "fresh start") or []
+    if not fresh and any(re.match(r"^- \*\*Task\*\*:\s*`?t-\d{3}", line) for line in planned):
+        problem("impl.md", "fresh-start-missing", "impl.md names a fresh start task, but the phase has none")
+    elif fresh and (len(fresh) > 1 or phase.tasks[0].id != fresh[0]):
+        problem(f"{fresh[-1]}.md", "fresh-start-not-first", "a phase has one fresh start task, and it comes first")
     deliveries = [t for t in phase.tasks if t.type == DELIVERY]
     if not deliveries:
         problem("impl.md", "delivery-missing", "the phase has no delivery task")
@@ -1132,12 +1164,23 @@ def done_gaps(task: Task) -> list[str]:
     return gaps
 
 
+def fresh_start_passed(text: str) -> bool:
+    lines = section(split_sections(text)[1], "fresh start result") or []
+    results = [m.group(1) for m in map(FRESH_RESULT_RE.match, lines) if m]
+    return bool(results) and all(r == "Passed" for r in results)
+
+
 def cmd_set_status(args: argparse.Namespace) -> None:
     if args.status not in STATUSES:
         fail(f"invalid status: choose one of {', '.join(STATUSES)}")
-    specs, directory, _, task = load_task(args)
+    specs, directory, phase, task = load_task(args)
+    unfinished = next((t.id for t in phase.tasks if t.type == FRESH_START and t.status != "Done"), None)
+    if unfinished and task.id != unfinished and args.status not in ("Pending", "Blocked"):
+        fail(f"{unfinished} (fresh start) must be Done before {task.id} can start", 1, missing=["fresh start"])
     if args.status == "Done":
         gaps = done_gaps(task)
+        if task.type == FRESH_START and not fresh_start_passed((directory / f"{task.id}.md").read_text(encoding="utf-8")):
+            gaps.append("a passing fresh start result")
         if gaps:
             fail(f"{task.id} cannot be Done: finish {', '.join(gaps)} first", 1, missing=gaps)
     task_path, impl_path = directory / f"{task.id}.md", directory / "impl.md"
@@ -1635,6 +1678,9 @@ def plan_waves(
     in_review = {i for i in ids if by_id[i].status == "In Review" and i not in done | running}
     pending = [i for i in ids if i not in done | running | blocked | in_review]
     delivery = next((i for i in ids if by_id[i].type == DELIVERY), None)
+    fresh = next((i for i in ids if by_id[i].type == FRESH_START), None)
+    needs = {i: [*([fresh] if fresh and i != fresh and fresh not in by_id[i].depends_on else []), *by_id[i].depends_on]
+             for i in ids}
     held: dict[str, list[str]] = {}
     changed = True
     while changed:
@@ -1643,7 +1689,7 @@ def plan_waves(
             if task_id in held:
                 continue
             why_held: list[str] = []
-            for dep in by_id[task_id].depends_on:
+            for dep in needs[task_id]:
                 if dep not in by_id:
                     why_held.append(f"depends:{dep} (unknown task)")
                 elif dep in blocked:
@@ -1661,7 +1707,7 @@ def plan_waves(
     nodes = [i for i in ids if i in running or (i in pending and i not in held)]
     dep_edges: dict[str, set[str]] = {n: set() for n in nodes}
     for n in nodes:
-        for dep in by_id[n].depends_on:
+        for dep in needs[n]:
             if dep in dep_edges:
                 dep_edges[dep].add(n)
         if n == delivery:
@@ -1742,13 +1788,15 @@ def plan_waves(
         elif i in held:
             state, reasons = "waiting", list(held[i])
         else:
-            reasons += [f"depends:{d}" for d in task.depends_on if d in nodes]
+            reasons += [f"depends:{d}" for d in needs[i] if d in nodes]
+            if i == fresh:
+                reasons.append("fresh-start:first")
             if i == delivery:
                 reasons.append("delivery:last")
             for pred, why in sorted(conflict_with[i].items()):
                 conflicts.append(pred)
                 reasons.append(why)
-            if feet[i] is None and i != delivery:
+            if feet[i] is None and i not in (delivery, fresh):
                 reasons.append("unknown-footprint")
             reasons += [f"gate:{g['gate']}" for g in gates if g["task"] == i]
             has_preds = bool(preds[i])
@@ -1836,6 +1884,7 @@ def build_parser() -> argparse.ArgumentParser:
     new_phase.add_argument("--target", required=True)
     new_phase.add_argument("--pattern")
     new_phase.add_argument("--pattern-source")
+    new_phase.add_argument("--no-fresh-start", metavar="REASON")
     new_task = sub.add_parser("new-task")
     new_task.add_argument("phase")
     new_task.add_argument("--title", required=True)

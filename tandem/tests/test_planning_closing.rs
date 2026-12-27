@@ -63,6 +63,7 @@ async fn cleanup_requires_closed_sprint_and_verified_backup_and_keeps_revisions(
         "trunk",
         None,
         None,
+        Some("not under test"),
     )
     .await
     .unwrap();

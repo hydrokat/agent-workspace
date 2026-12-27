@@ -107,6 +107,14 @@ Before finalizing a new phase, evaluate sprint sizing and alignment with active 
    - If an active sprint is `locked`, inform the user that no new phase can be added until the next sprint opens unless this phase is an emergency `hotfix` (`sprints.py add-phase --hotfix --reason "<reason>"`).
 3. If `sprints.py` is unavailable or no `sprints/` directory exists, proceed with normal standalone spec planning.
 
+### 4d. Fresh Start
+Every phase begins by proving that the project builds from nothing. `specs.py new-phase` adds this as task `t-001`, and no other task of the phase can start before it is `Done`.
+
+1. Local development only. Planning never deletes anything: the task runs when development starts (`/spec-implement`).
+2. For every repository in Repository Scope, run `python3 .agents/skills/spec-planner/scripts/fresh_start.py --root <checkout> scan` and check the listed projects and steps. If the repository needs other build or test commands, plan a committed `.fresh-start.json` (see `knowledgebase/guidelines/fresh-start.md`).
+3. The script deletes build output, dependencies (npm, Composer, Cargo, Python and similar) and this project's own Docker containers, networks and built images, then installs, builds and tests. It keeps Docker volumes, `.env` files, shared download caches and every other project.
+4. Leave the task out only when the user asks or the phase has nothing to build, with `new-phase --no-fresh-start "<reason>"`. The reason is recorded in `impl.md`.
+
 ### 5. Creating a New Phase
 When a user asks to "create a plan" for a new milestone:
 1. Identify the next phase number: `python3 .agents/skills/spec-planner/scripts/specs.py next-phase` (it counts `p-###-*` and legacy `phase-XXX` directories).
@@ -119,16 +127,16 @@ When a user asks to "create a plan" for a new milestone:
 6b. Complete **Check Active & Planned Work**.
 6c. Complete **Sprint Sizing & Sprint Integration**: if oversized, split into multiple cohesive phases and invoke `/pm-new-sprint`. If fitting into an active open sprint, run `sprints.py add-phase`. If active sprint is locked, require `--hotfix` and reason or defer to next sprint.
 7. Break the milestone into implementation tasks.
-8. Create the phase and its final delivery task from the templates:
-   `python3 .agents/skills/spec-planner/scripts/specs.py new-phase (--repo <repo-slug> | --multi) --title "<phase title>" --branch <working-branch> --target <merge-branch> [--pattern "<branch pattern>"] [--pattern-source "<source>"]`
-   It writes `specs/p-###-[repo-or-multi]/impl.md` from `assets/impl.md` and the delivery task `t-001.md` from `assets/delivery-task.md`, with the numbers, branches, and scope filled in.
+8. Create the phase with its first task (fresh start) and its final delivery task from the templates:
+   `python3 .agents/skills/spec-planner/scripts/specs.py new-phase (--repo <repo-slug> | --multi) --title "<phase title>" --branch <working-branch> --target <merge-branch> [--pattern "<branch pattern>"] [--pattern-source "<source>"] [--no-fresh-start "<reason>"]`
+   It writes `specs/p-###-[repo-or-multi]/impl.md` from `assets/impl.md`, the fresh start task `t-001.md` from `assets/fresh-start-task.md`, and the delivery task `t-002.md` from `assets/delivery-task.md`, with the numbers, branches, and scope filled in.
 9. Add each implementation task: `python3 .agents/skills/spec-planner/scripts/specs.py new-task <phase> --title "<title>" --type "<New Feature|Enhancement|Bug Fix>" [--depends t-###…] [--paths <path>…]`. It renders `assets/task.md`, inserts the task before the delivery task, renumbers the delivery task so it stays last, and updates the `impl.md` Timeline and Tasks lists.
 10. Fill every `[...]` placeholder in `impl.md` and the task files with the real plan content (description, classification, knowledge references, codebase guide, structure diagram, STRIDE threat model, UI mockups, objectives, and the rest). Leave nothing in brackets.
 11. Generate the plan's parallelism: `python3 .agents/skills/spec-planner/scripts/specs.py waves <phase> --write` fills the `## Parallel Waves` section of `impl.md` from each task's `## Depends On` and `## Affected Paths`. Re-run it whenever tasks, dependencies, or paths change.
 12. Run `python3 .agents/skills/spec-planner/scripts/specs.py lint <phase>` and fix every reported problem (missing sections, unfilled placeholders, status or title disagreement between `impl.md` and the task files, delivery task not last) until it reports `"ok": true`.
 13. Update `GEMINI.md` to point to the new active phase when that file exists.
 
-If `specs.py` or its `assets/` are unavailable or fail, say so and do the same work by hand: copy the files in `assets/` (or the templates under **Templates**), replace each `{{field}}` yourself, keep the delivery task last, and keep `impl.md` in sync.
+If `specs.py` or its `assets/` are unavailable or fail, say so and do the same work by hand: copy the files in `assets/` (or the templates under **Templates**), replace each `{{field}}` yourself, keep the fresh start first and the delivery task last, and keep `impl.md` in sync.
 
 ### 6. Adding a Task to an Existing Phase
 When a user asks to "add a task" or "break down" part of a phase:
@@ -152,6 +160,7 @@ The templates live in `assets/` next to this file. `specs.py` renders them; they
 |---|---|---|
 | `assets/impl.md` | `impl.md` (Implementation Plan, including the generated `## Parallel Waves` section) | `title`, `branch`, `target`, `pattern`, `pattern_source`, `phase_dir`, `scope_type`, `primary_repo`, `timeline`, `tasks` |
 | `assets/task.md` | `t-###.md` (Task) | `task_id`, `title`, `type`, `paths`, `depends`, `branch`, `target` |
+| `assets/fresh-start-task.md` | the first task, which cleans, rebuilds and tests | `task_id`, `branch`, `target` |
 | `assets/delivery-task.md` | the final delivery task | `task_id`, `branch`, `target` |
 
 Everything else in a template is a `[...]` placeholder for the agent to replace with real content. `specs.py lint` fails while a placeholder or a `{{field}}` is left in a phase file.
@@ -174,6 +183,7 @@ Every task file includes `## Affected Paths` and `## Depends On` so overlapping 
 - **Requirement Classification**: Every code-changing task MUST classify its requirement as `New Feature`, `Enhancement`, or `Bug Fix`, with a short rationale and regression risk.
 - **No Regressions**: Development tasks MUST identify affected existing behavior and require tests or validation that prove the change does not introduce regressions.
 - **Active Work Check**: Always complete **Check Active & Planned Work** before tasking, and give every code-changing task `## Affected Paths` and `## Depends On`.
+- **Fresh Start First**: The first task in every new phase MUST be the fresh start, and it MUST pass before any other task starts. Use `fresh_start.py`; never replace it with `docker system prune` or `git clean -X`. Phases planned before this rule are not required to add it.
 - **Delivery Task Last**: The final task in every phase MUST be the delivery task: commit > create PR > code review and remediation loop until review passes > pipeline wait and fix loop until pipelines pass > merge PR.
 - **Workspace Is Delivered Too (folder mode only)**: In folder mode, when the agent workspace is itself a git repository, the delivery task commits (and, when it has a remote, PRs and merges) the workspace's own changes. In store mode (`.factory/workspace.json` sets `"authority": "store"`), specs, sprints, and knowledgebase notes live in the shared workspace store (`tandem spec`, `tandem sprint`, `tandem kb`) with immutable revision history — never commit `specs/`, `sprints/`, or `knowledgebase/` directly to git.
 - **Test-First**: A task is not "Pending → In Progress → Done" without its unit tests written *before* implementation code and passing before the task is marked complete.

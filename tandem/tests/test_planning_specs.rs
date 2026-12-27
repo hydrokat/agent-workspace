@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::documents::DocumentStore;
-use tandem::foundry::store::models::{Actor, ActorKind};
+use tandem::foundry::store::models::{Actor, ActorKind, DocumentKind, DocumentMediaType};
 use tandem::foundry::store::repo::Repo;
 use tandem::planning::specs::{
     check_branch, check_slug, clean_line, deleted_phase_numbers, lint_phase, list_phases,
     new_phase, new_task, next_phase_number, parse_archive, parse_phase, set_task_status,
 };
 use tandem::planning::waves::plan_waves;
-use tandem::planning::{Documents, PlanningError, StoreDocuments, group_by_dir};
+use tandem::planning::{DocOp, Documents, PlanningError, StoreDocuments, group_by_dir};
 
 fn store_docs() -> StoreDocuments<FakeFoundryDb> {
     let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
@@ -50,6 +50,7 @@ async fn new_phase_and_new_task_insert_before_delivery_atomically() {
         "trunk",
         None,
         None,
+        Some("not under test"),
     )
     .await
     .unwrap();
@@ -239,4 +240,156 @@ fn waves_detects_cycles_conflicts_and_scales_to_500_tasks() {
     )
     .unwrap();
     assert_eq!(big_plan.order.len(), 500);
+}
+
+async fn fresh_phase(docs: &StoreDocuments<FakeFoundryDb>) -> String {
+    let (dir, files) = new_phase(
+        docs,
+        "demo",
+        false,
+        "Demo",
+        "feature/demo",
+        "trunk",
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(files, vec!["impl.md", "t-001.md", "t-002.md"]);
+    for name in ["a", "b"] {
+        let paths = [format!("src/{name}.rs")];
+        new_task(docs, &dir, name, "Enhancement", &[], &paths)
+            .await
+            .unwrap();
+    }
+    dir
+}
+
+async fn phase_files(docs: &StoreDocuments<FakeFoundryDb>, dir: &str) -> BTreeMap<String, String> {
+    let entries = docs.list_prefix(&format!("specs/{dir}/")).await.unwrap();
+    group_by_dir(entries, "specs").remove(dir).unwrap()
+}
+
+fn waves_of(dir: &str, files: &BTreeMap<String, String>) -> tandem::planning::waves::WavePlan {
+    let none = BTreeSet::new();
+    plan_waves(&parse_phase(dir, files), 3, &[], &none, &none, &none).unwrap()
+}
+
+#[tokio::test]
+async fn a_phase_starts_with_a_fresh_start_that_every_other_task_waits_for() {
+    let docs = store_docs();
+    let dir = fresh_phase(&docs).await;
+    let files = phase_files(&docs, &dir).await;
+    let phase = parse_phase(&dir, &files);
+    let types: Vec<_> = phase.tasks.iter().map(|t| t.task_type.as_deref()).collect();
+    assert_eq!(
+        types,
+        [
+            Some("Fresh Start"),
+            Some("Enhancement"),
+            Some("Enhancement"),
+            Some("Delivery")
+        ]
+    );
+    let plan = waves_of(&dir, &files);
+    assert_eq!(
+        plan.waves,
+        [vec!["t-001"], vec!["t-002", "t-003"], vec!["t-004"]]
+    );
+    assert_eq!(plan.tasks["t-001"].reasons, ["fresh-start:first"]);
+
+    for status in ["In Progress", "In Review", "Done"] {
+        let refused = set_task_status(&docs, &dir, "t-002", status).await;
+        assert!(matches!(refused, Err(PlanningError::Refused(_))));
+    }
+    set_task_status(&docs, &dir, "t-001", "Blocked")
+        .await
+        .unwrap();
+    let held = waves_of(&dir, &phase_files(&docs, &dir).await);
+    assert!(held.waves.is_empty());
+    assert_eq!(held.held, ["t-002", "t-003", "t-004"]);
+}
+
+#[tokio::test]
+async fn the_fresh_start_is_done_only_with_a_passing_result() {
+    let docs = store_docs();
+    let dir = fresh_phase(&docs).await;
+    let id = format!("specs/{dir}/t-001.md");
+    let ticked = docs
+        .get(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .replace("- [ ]", "- [x]")
+        .replace("- [x] Pending", "- [ ] Pending");
+    let passed = "- **Result** (`demo`): Passed on 2026-12-27";
+    for (result, allowed) in [
+        ("- Not run yet".to_string(), false),
+        (passed.replace("Passed", "Failed"), false),
+        ("- **Result** (`demo`):".to_string(), false),
+        (format!("{passed}\n- **Result** (`web`): Failed"), false),
+        (format!("{passed}\n  - `.`: `npm ci` passed (3 s)"), true),
+    ] {
+        docs.apply(vec![DocOp::Put {
+            id: id.clone(),
+            kind: DocumentKind::SpecTask,
+            media_type: DocumentMediaType::Markdown,
+            body: ticked.replace("- Not run yet", &result),
+        }])
+        .await
+        .unwrap();
+        let outcome = set_task_status(&docs, &dir, "t-001", "Done").await;
+        assert_eq!(outcome.is_ok(), allowed, "{result}: {outcome:?}");
+    }
+    set_task_status(&docs, &dir, "t-002", "In Progress")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn lint_wants_the_planned_fresh_start_first() {
+    let codes = |files: &BTreeMap<String, String>| -> Vec<String> {
+        let report = lint_phase("p-001-demo", files).unwrap();
+        report.problems.into_iter().map(|p| p.code).collect()
+    };
+    let docs = store_docs();
+    let dir = fresh_phase(&docs).await;
+    let files = phase_files(&docs, &dir).await;
+    assert!(!codes(&files).iter().any(|c| c.starts_with("fresh-start")));
+    assert!(files["impl.md"].contains("## Fresh Start\n- **Task**: `t-001`"));
+
+    let mut missing = files.clone();
+    for name in ["impl.md", "t-001.md"] {
+        let text = files[name].replace("Fresh Start: Clean, Rebuild, Test", "Something");
+        missing.insert(name.to_string(), text);
+    }
+    assert!(codes(&missing).contains(&"fresh-start-missing".to_string()));
+    let older = missing["impl.md"].replace("## Fresh Start\n", "## Older Notes\n");
+    missing.insert("impl.md".to_string(), older);
+    assert!(!codes(&missing).iter().any(|c| c.starts_with("fresh-start")));
+
+    let mut late = files.clone();
+    late.insert(
+        "t-005.md".to_string(),
+        files["t-001.md"].replace("# t-001", "# t-005"),
+    );
+    assert!(codes(&late).contains(&"fresh-start-not-first".to_string()));
+
+    let (left_out, names) = new_phase(
+        &docs,
+        "demo",
+        false,
+        "Demo",
+        "feature/demo",
+        "trunk",
+        None,
+        None,
+        Some("the Foundry uses new worktrees"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(names, vec!["impl.md", "t-001.md"]);
+    let text = &phase_files(&docs, &left_out).await["impl.md"];
+    assert!(text.contains("- **Task**: None — the Foundry uses new worktrees"));
 }

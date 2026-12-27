@@ -13,6 +13,9 @@
 - **Involved Repositories**:
   - `[repo-name]`: [role in this phase and relevant path/link]
 
+## Fresh Start
+{{fresh_start}}
+
 ## Phase Objectives
 [High-level goals for this phase]
 

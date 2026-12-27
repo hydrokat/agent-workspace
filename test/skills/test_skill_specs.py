@@ -188,7 +188,19 @@ def mkspecs(tmp_path: Path) -> Path:
 
 def new_phase(root: Path, *extra: str) -> dict[str, Any]:
     args = ["new-phase", "--title", "Demo Phase", "--branch", "feat/demo", "--target", "trunk", *extra]
-    return out(run(root, *args))
+    return out(run(root, *args, "--no-fresh-start", "not under test"))
+
+
+def fresh_phase(root: Path) -> Path:
+    data = out(run(root, "new-phase", "--repo", "r", "--title", "Demo", "--branch", "feat/demo", "--target", "trunk"))
+    assert data["files"] == ["impl.md", "t-001.md", "t-002.md"]
+    return root / data["path"]
+
+
+def finish_fresh_start(phase: Path, *results: str) -> None:
+    task = phase / "t-001.md"
+    text = task.read_text().replace("- [ ]", "- [x]").replace("- [x] Pending", "- [ ] Pending")
+    task.write_text(text.replace("- Not run yet", "\n".join(results) or "- Not run yet"))
 
 
 def fill_placeholders(path: Path) -> None:
@@ -1328,3 +1340,90 @@ def test_show_threat_model_is_bounded_and_strips_control_characters(tmp_path: Pa
     assert len(model) <= 1201 and model.endswith("…")
     assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", model)
     assert model.startswith("[31mred[0m bell\tok\n")
+
+
+def test_a_new_phase_starts_with_a_fresh_start_and_ends_with_delivery(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    phase = fresh_phase(root)
+    task = out(run(root, "new-task", "p-001", "--title", "Build it", "--type", "New Feature", "--paths", "src/a.py"))
+    assert task["task"] == "t-002" and task["delivery"] == "t-003"
+    shown = out(run(root, "show", "p-001"))["tasks"]
+    assert [(t["id"], t["type"]) for t in shown] == [("t-001", "Fresh Start"), ("t-002", "New Feature"), ("t-003", "Delivery")]
+    impl = (phase / "impl.md").read_text()
+    assert "## Fresh Start\n- **Task**: `t-001`" in impl
+    assert "- **t-001**: Fresh Start: Clean, Rebuild, Test (Pending)\n- **t-002**: Build it" in impl
+    text = (phase / "t-001.md").read_text()
+    assert "fresh_start.py" in text and "**Working Branch**: feat/demo" in text and "{{" not in text
+
+
+def test_leaving_the_fresh_start_out_records_the_reason(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    data = new_phase(root, "--repo", "r")
+    assert data["files"] == ["impl.md", "t-001.md"]
+    assert "- **Task**: None — not under test" in (root / "specs/p-001-r/impl.md").read_text()
+    err(run(root, "new-phase", "--repo", "r", "--title", "T", "--branch", "b", "--target", "t", "--no-fresh-start", " "), 2)
+
+
+def test_lint_wants_the_planned_fresh_start_first(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    phase = fresh_phase(root)
+    for file in phase.glob("*.md"):
+        fill_placeholders(file)
+    assert lint_codes(root, "p-001") == set()
+    impl = (phase / "impl.md").read_text()
+    text = (phase / "t-001.md").read_text()
+    (phase / "t-001.md").write_text(text.replace("Fresh Start: Clean, Rebuild, Test", "Something"))
+    (phase / "impl.md").write_text(impl.replace("Fresh Start: Clean, Rebuild, Test", "Something"))
+    assert "fresh-start-missing" in lint_codes(root, "p-001")
+    (phase / "impl.md").write_text(impl.replace("## Fresh Start\n", "## Older Notes\n"))
+    (phase / "t-001.md").write_text(text)
+    assert lint_codes(root, "p-001") == set(), "a phase planned before the section existed stays valid"
+    (phase / "t-000.md").write_text(text.replace("# t-001", "# t-000"))
+    assert "fresh-start-not-first" in lint_codes(root, "p-001")
+
+
+def test_waves_run_the_fresh_start_alone_and_first(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    phase = fresh_phase(root)
+    for name in ("a", "b"):
+        out(run(root, "new-task", "p-001", "--title", name, "--type", "Enhancement", "--paths", f"src/{name}.py"))
+    plan = out(run(root, "waves", "p-001"))
+    assert plan["waves"] == [["t-001"], ["t-002", "t-003"], ["t-004"]]
+    assert plan["tasks"]["t-001"]["state"] == "ready" and plan["tasks"]["t-001"]["reasons"] == ["fresh-start:first"]
+    assert plan["tasks"]["t-002"]["state"] == "waiting" and "depends:t-001" in plan["tasks"]["t-002"]["reasons"]
+    out(run(root, "set-status", "p-001", "t-001", "Blocked"))
+    held = out(run(root, "waves", "p-001"))
+    assert held["waves"] == [] and held["held"] == ["t-002", "t-003", "t-004"]
+    finish_fresh_start(phase, "- **Result** (`r`): Passed on 2026-12-27")
+    out(run(root, "set-status", "p-001", "t-001", "Done"))
+    assert out(run(root, "waves", "p-001"))["waves"] == [["t-002", "t-003"], ["t-004"]]
+
+
+@pytest.mark.parametrize("results", [
+    [], ["- **Result** (`r`): Failed on 2026-12-27"], ["- **Result** (`r`):"],
+    ["- **Result** (`r`): Passed on 2026-12-27", "  - `api`: `npm ci` passed (3 s)", "- **Result** (`web`): Failed on 2026-12-27"],
+])
+def test_the_fresh_start_is_not_done_without_a_passing_result(tmp_path: Path, results: list[str]) -> None:
+    root = mkspecs(tmp_path)
+    finish_fresh_start(fresh_phase(root), *results)
+    assert "a passing fresh start result" in err(run(root, "set-status", "p-001", "t-001", "Done"), 1)["missing"]
+
+
+def test_no_other_task_starts_before_the_fresh_start_is_done(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    phase = fresh_phase(root)
+    out(run(root, "new-task", "p-001", "--title", "a", "--type", "Enhancement", "--paths", "src/a.py"))
+    for status in ("In Progress", "In Review", "Done"):
+        assert "t-001" in err(run(root, "set-status", "p-001", "t-002", status), 1)["error"]
+    out(run(root, "set-status", "p-001", "t-002", "Blocked"))
+    out(run(root, "set-status", "p-001", "t-001", "In Progress"))
+    finish_fresh_start(phase, "- **Result** (`r`): Passed on 2026-12-27", "- **Result** (`web`): Passed on 2026-12-27")
+    out(run(root, "set-status", "p-001", "t-001", "Done"))
+    out(run(root, "set-status", "p-001", "t-002", "In Progress"))
+
+
+def test_a_finished_fresh_start_counts_as_complete(tmp_path: Path) -> None:
+    root = mkspecs(tmp_path)
+    finish_fresh_start(fresh_phase(root), "- **Result** (`r`): Passed on 2026-12-27")
+    out(run(root, "set-status", "p-001", "t-001", "Done"))
+    assert out(run(root, "compile", "all", "--date", "2026-12-27"))["tasks"]["complete"] == 1

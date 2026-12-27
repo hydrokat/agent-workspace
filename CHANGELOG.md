@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Every new phase starts from a clean, fresh build (Version impact: Minor)**: `/spec-planner` adds a first task that deletes build output, dependencies (npm, Composer, Cargo, Python and others) and the project's own Docker containers, networks and built images, then installs, builds and runs the tests. No other task can start until it passes. It is for local development only, and keeps Docker volumes, `.env` files, shared download caches and other projects. Phases you already planned are unchanged. See `knowledgebase/guidelines/fresh-start.md`.
+
 ## [2.1.0] — 2026-12-27
 
 Adds `./run.sh --tandem` and a Foundry tutorial with a recording, and fixes what the first live Foundry runs showed. The full `MarkdownSync` removal and automatic folder deletion that the 2.0.0 notes announced for `2.1.0` are **not** in this release; they move to a later one. **Version impact: Minor.**

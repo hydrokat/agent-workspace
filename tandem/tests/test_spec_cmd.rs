@@ -34,6 +34,7 @@ async fn spec_cli_end_to_end_over_fake_store() {
             target: "trunk".to_string(),
             pattern: None,
             pattern_source: None,
+            no_fresh_start: Some("not under test".to_string()),
         },
         &repo,
         user(),

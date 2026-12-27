@@ -22,7 +22,7 @@ Claude workers run under tandem's agent host instead of the interactive CLI: nob
    - Derive `--repo` or `--multi`, `--title`, `--branch`, and `--target` from the plan snapshot and run record; never prompt interactively.
    - Create the phase:
      ```bash
-     python3 .agents/skills/spec-planner/scripts/specs.py --root "$TANDEM_FACTORY_RUN_DIR/artifacts" new-phase --repo <repo> --title "<title>" --branch <branch> --target <target>
+     python3 .agents/skills/spec-planner/scripts/specs.py --root "$TANDEM_FACTORY_RUN_DIR/artifacts" new-phase --repo <repo> --title "<title>" --branch <branch> --target <target> --no-fresh-start "Factory runs use a new worktree"
      ```
    - Add one task per work slice:
      ```bash

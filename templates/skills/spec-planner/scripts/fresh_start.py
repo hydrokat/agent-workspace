@@ -11,7 +11,8 @@ Stdlib only. JSON on stdout. Exit codes: 0 ok, 1 refused or failed, 2 invalid in
                                         {"result": "Passed"|"Failed", "projects", "seconds", "log"}.
   fresh_start.py [--root DIR] run [--record TASK.md]
                                         clean, then verify. --record writes the outcome to the
-                                        `## Fresh Start Result` section of a Fresh Start task.
+                                        `## Fresh Start Result` section of a Fresh Start task; without it,
+                                        `result_text` holds the same lines.
 
 --root is the top folder of a git checkout inside this project (default: the current folder).
 --allow-shared continues although another active session works in the checkout; --session names your own.
@@ -242,6 +243,8 @@ def folder_facts(path: Path, kind: str) -> tuple[int, str | None]:
     for current, dirs, files in os.walk(path, followlinks=False):
         if ".git" in dirs or ".git" in files:
             reason = "holds a git checkout"
+        if ".agent-workspace" in dirs:
+            reason = "holds .agent-workspace"
         for name in files:
             may_hold_env = kind == "configured" or (kind == "build" and path.name in ("dist", "build", "out"))
             if may_hold_env and name.startswith(".env"):
@@ -260,6 +263,8 @@ def scan(root: Path, config: dict[str, Any]) -> dict[str, Any]:
         path = root / rel
         if rel not in known and (path.exists() or path.is_symlink()):
             found.append((rel, "configured"))
+    folders = [path for path, _ in found]
+    found = [(path, kind) for path, kind in found if not under(path, [f for f in folders if f != path])]
     names = [path for path, _ in found]
     tracked_paths, ignored_paths = tracked(root, names), ignored(root, names)
     remove: list[dict[str, Any]] = []
@@ -710,6 +715,7 @@ def main() -> None:
     if args.command == "run":
         report.update(verify(root, config) if ok else {"result": "Failed", "projects": []})
         ok = ok and report["result"] == "Passed"
+        report["result_text"] = "\n".join(result_lines(root, report))
         if target is not None:
             record(target, root, report)
     print(json.dumps(report))

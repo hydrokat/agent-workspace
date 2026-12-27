@@ -10,6 +10,8 @@ pub const TASK_TEMPLATE: &str =
     include_str!("../../../templates/skills/spec-planner/assets/task.md");
 pub const DELIVERY_TASK_TEMPLATE: &str =
     include_str!("../../../templates/skills/spec-planner/assets/delivery-task.md");
+pub const FRESH_START_TASK_TEMPLATE: &str =
+    include_str!("../../../templates/skills/spec-planner/assets/fresh-start-task.md");
 pub const TASK_METADATA_TEMPLATE: &str =
     include_str!("../../../templates/skills/spec-implement/assets/task-metadata.md");
 
@@ -18,6 +20,7 @@ pub fn template_by_name(name: &str) -> Option<&'static str> {
         "impl.md" => Some(IMPL_TEMPLATE),
         "task.md" => Some(TASK_TEMPLATE),
         "delivery-task.md" => Some(DELIVERY_TASK_TEMPLATE),
+        "fresh-start-task.md" => Some(FRESH_START_TASK_TEMPLATE),
         "task-metadata.md" => Some(TASK_METADATA_TEMPLATE),
         _ => None,
     }
@@ -99,7 +102,12 @@ pub fn strip_code(text: &str) -> String {
 
 pub fn asset_placeholders() -> BTreeSet<String> {
     let mut set = BTreeSet::new();
-    for template in [IMPL_TEMPLATE, TASK_TEMPLATE, DELIVERY_TASK_TEMPLATE] {
+    for template in [
+        IMPL_TEMPLATE,
+        TASK_TEMPLATE,
+        DELIVERY_TASK_TEMPLATE,
+        FRESH_START_TASK_TEMPLATE,
+    ] {
         let visible = strip_code(template);
         let bytes = visible.as_bytes();
         let mut i = 0;

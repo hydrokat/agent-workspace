@@ -59,6 +59,9 @@ pub enum SpecAction {
         pattern: Option<String>,
         #[arg(long)]
         pattern_source: Option<String>,
+        /// Leaves out the first task that cleans and rebuilds, and records why
+        #[arg(long, value_name = "REASON")]
+        no_fresh_start: Option<String>,
     },
     NewTask {
         phase: String,
@@ -249,6 +252,7 @@ pub async fn exec_spec_action<D: crate::foundry::store::FoundryDb>(
             target,
             pattern,
             pattern_source,
+            no_fresh_start,
         } => {
             if repo_slug.is_some() == *multi {
                 return Err(PlanningError::Invalid(
@@ -265,6 +269,7 @@ pub async fn exec_spec_action<D: crate::foundry::store::FoundryDb>(
                 target,
                 pattern.as_deref(),
                 pattern_source.as_deref(),
+                no_fresh_start.as_deref(),
             )
             .await?;
             Ok((

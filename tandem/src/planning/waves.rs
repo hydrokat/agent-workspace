@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::PlanningError;
-use super::specs::{DELIVERY, Phase};
+use super::specs::{DELIVERY, FRESH_START, Phase};
 
 pub const DEFAULT_PARALLEL: usize = 3;
 pub const MAX_PARALLEL: usize = 8;
@@ -222,6 +222,18 @@ pub fn plan_waves(
         .iter()
         .find(|i| by_id[i.as_str()].task_type.as_deref() == Some(DELIVERY))
         .cloned();
+    let fresh = ids
+        .iter()
+        .find(|i| by_id[i.as_str()].task_type.as_deref() == Some(FRESH_START))
+        .cloned();
+    let needs: BTreeMap<&str, Vec<&String>> = ids
+        .iter()
+        .map(|id| {
+            let own = &by_id[id.as_str()].depends_on;
+            let first = fresh.iter().filter(|f| *f != id && !own.contains(f));
+            (id.as_str(), first.chain(own).collect())
+        })
+        .collect();
 
     let mut held: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut changed = true;
@@ -232,7 +244,7 @@ pub fn plan_waves(
                 continue;
             }
             let mut why = Vec::new();
-            for dep in &by_id[task_id.as_str()].depends_on {
+            for &dep in &needs[task_id.as_str()] {
                 if !by_id.contains_key(dep.as_str()) {
                     why.push(format!("depends:{dep} (unknown task)"));
                 } else if blocked.contains(dep) {
@@ -285,7 +297,7 @@ pub fn plan_waves(
     let mut dep_edges: BTreeMap<String, BTreeSet<String>> =
         nodes.iter().map(|n| (n.clone(), BTreeSet::new())).collect();
     for n in &nodes {
-        for dep in &by_id[n.as_str()].depends_on {
+        for &dep in &needs[n.as_str()] {
             if node_set.contains(dep.as_str()) {
                 dep_edges.entry(dep.clone()).or_default().insert(n.clone());
             }
@@ -455,10 +467,13 @@ pub fn plan_waves(
             reasons.extend(why.iter().cloned());
             "waiting"
         } else {
-            for dep in &task.depends_on {
+            for dep in &needs[id.as_str()] {
                 if node_set.contains(dep.as_str()) {
                     reasons.push(format!("depends:{dep}"));
                 }
+            }
+            if fresh.as_deref() == Some(id.as_str()) {
+                reasons.push("fresh-start:first".to_string());
             }
             if delivery.as_deref() == Some(id.as_str()) {
                 reasons.push("delivery:last".to_string());
@@ -469,7 +484,8 @@ pub fn plan_waves(
                     reasons.push(why.clone());
                 }
             }
-            if feet.get(id).is_some_and(Option::is_none) && delivery.as_deref() != Some(id.as_str())
+            if feet.get(id).is_some_and(Option::is_none)
+                && ![&delivery, &fresh].contains(&&Some(id.clone()))
             {
                 reasons.push("unknown-footprint".to_string());
             }
