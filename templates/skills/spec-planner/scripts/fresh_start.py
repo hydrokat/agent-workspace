@@ -605,15 +605,76 @@ def human(size: float) -> str:
     return ""
 
 
-def record_target(value: str) -> Path:
+class StoredTask:
+    """A task in the workspace database, for a workspace that has no `specs/` files."""
+
+    def __init__(self, workspace: Path, doc_id: str) -> None:
+        self.workspace, self.name, self.doc_id = workspace, PurePosixPath(doc_id).name, doc_id
+        self.revision = 0
+
+    def tandem(self, *args: str) -> str:
+        from specs import _resolve_tandem_binary
+
+        binary = _resolve_tandem_binary()
+        if not binary:
+            raise OSError("tandem is required to reach the database; install it or run ./run.sh")
+        proc = subprocess.run([binary, "spec", *args, "--root", str(self.workspace)], capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise OSError(f"{self.doc_id}: {(proc.stderr or proc.stdout).strip()}")
+        return proc.stdout
+
+    def read_text(self) -> str:
+        document = json.loads(self.tandem("read", self.doc_id))
+        self.revision = document["revision"]
+        return document["body"]
+
+    def write_text(self, text: str) -> None:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md") as file:
+            file.write(text)
+            file.flush()
+            self.tandem("write", self.doc_id, "--file", file.name, "--base-revision", str(self.revision))
+
+
+class TaskFile:
+    def __init__(self, path: Path) -> None:
+        self.path, self.name = path, path.name
+
+    def read_text(self) -> str:
+        return self.path.read_text(encoding="utf-8")
+
+    def write_text(self, text: str) -> None:
+        handle, name = tempfile.mkstemp(dir=self.path.parent, prefix=".fresh-start-")
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        shutil.copymode(self.path, name)
+        os.replace(name, self.path)
+
+
+def record_target(value: str) -> TaskFile | StoredTask:
+    sys.dont_write_bytecode = True
+    from specs import _uses_store_authority
+
     path = Path(value).resolve()
     folder = Path.cwd().resolve()
-    workspace = next((d for d in (folder, *folder.parents) if (d / "specs").is_dir()), None)
-    if workspace is None or not path.is_relative_to(workspace / "specs") or not path.is_file():
-        fail("--record takes a task file under specs/")
-    if not FRESH_TITLE_RE.match(path.read_text(encoding="utf-8")):
-        fail(f"{path.name} is not a Fresh Start task")
-    return path
+    workspace = next((d for d in (folder, *folder.parents)
+                      if (d / "specs").is_dir() or (d / ".factory/workspace.json").is_file()), None)
+    refusal = "--record takes a task file under specs/"
+    if workspace is None or not path.is_relative_to(workspace / "specs"):
+        fail(refusal)
+    target: TaskFile | StoredTask
+    if _uses_store_authority(["--root", str(workspace)]):
+        target = StoredTask(workspace, path.relative_to(workspace).as_posix())
+    elif path.is_file():
+        target = TaskFile(path)
+    else:
+        fail(refusal)
+    try:
+        text = target.read_text()
+    except (OSError, ValueError, KeyError) as error:
+        fail(str(error))
+    if not FRESH_TITLE_RE.match(text):
+        fail(f"{target.name} is not a Fresh Start task")
+    return target
 
 
 def result_lines(root: Path, report: dict[str, Any]) -> list[str]:
@@ -635,8 +696,8 @@ def result_lines(root: Path, report: dict[str, Any]) -> list[str]:
     return lines
 
 
-def record(path: Path, root: Path, report: dict[str, Any]) -> None:
-    text = path.read_text(encoding="utf-8")
+def record(target: TaskFile | StoredTask, root: Path, report: dict[str, Any]) -> None:
+    text = target.read_text()
     lines = result_lines(root, report)
     label = lines[0].split(":", 1)[0]
     match = re.search(rf"^## {RESULT_SECTION}\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
@@ -648,11 +709,7 @@ def record(path: Path, root: Path, report: dict[str, Any]) -> None:
     else:
         at = text.find("\n## Status")
         text = text.rstrip("\n") + "\n\n" + section if at < 0 else text[:at + 1] + section + text[at + 1:]
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".fresh-start-")
-    with os.fdopen(handle, "w", encoding="utf-8") as out:
-        out.write(text)
-    shutil.copymode(path, name)
-    os.replace(name, path)
+    target.write_text(text)
 
 
 def other_sessions(root: Path, session: str | None) -> tuple[list[str], list[str]]:
@@ -721,7 +778,11 @@ def main() -> None:
         ok = ok and report["result"] == "Passed"
         report["result_text"] = "\n".join(result_lines(root, report))
         if target is not None:
-            record(target, root, report)
+            try:
+                record(target, root, report)
+            except (OSError, ValueError, KeyError) as error:
+                report["record_error"] = str(error)
+                ok = False
     print(json.dumps(report))
     sys.exit(0 if ok else 1)
 

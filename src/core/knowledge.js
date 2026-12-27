@@ -77,10 +77,15 @@ export function writeWaitingNotes(target, dryRun = false) {
     }
     if (stat) {
       const found = sha256(readFileSync(full));
-      const isOurs = found === record.waiting[rel]?.sha256;
-      record.waiting[rel] = { sha256: hash, managed };
-      if (found === hash) { log.unchanged(rel); continue; }
-      if (!isOurs) { log.skipped(`${rel} (you changed this file; not overwritten)`); continue; }
+      if (found !== hash && found !== record.waiting[rel]?.sha256) {
+        log.skipped(`${rel} (differs from the package's note; not overwritten)`);
+        continue;
+      }
+      if (found === hash) {
+        record.waiting[rel] = { sha256: hash, managed };
+        log.unchanged(rel);
+        continue;
+      }
     }
     record.waiting[rel] = { sha256: hash, managed };
     if (!dryRun) {
