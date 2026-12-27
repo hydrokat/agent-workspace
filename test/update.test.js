@@ -154,14 +154,20 @@ describe('update cleans up stale skills and agents', () => {
   });
   after(() => cleanup(dir));
 
+  const listAsInstalled = (...entries) => {
+    const rel = '.agent-workspace/manifest.json';
+    const manifest = JSON.parse(readFile(dir, rel));
+    manifest.managedFiles.push(...entries);
+    manifest.updatedAt = new Date(Date.now() + 3600_000).toISOString();
+    writeFile(dir, rel, JSON.stringify(manifest, null, 2) + '\n');
+  };
+
   it('removes stale skill directory from .agents/skills and .claude/skills', async () => {
     writeFile(dir, '.agents/skills/stale-skill/SKILL.md', '# Stale');
     writeFile(dir, '.claude/skills/stale-skill/SKILL.md', '# Stale');
 
     const manifestRel = '.agent-workspace/manifest.json';
-    const manifest = JSON.parse(readFile(dir, manifestRel));
-    manifest.managedFiles.push('.agents/skills/stale-skill', '.claude/skills/stale-skill');
-    writeFile(dir, manifestRel, JSON.stringify(manifest, null, 2) + '\n');
+    listAsInstalled('.agents/skills/stale-skill', '.claude/skills/stale-skill');
 
     const { code, stdout } = await runCli(['update', '--yes', '--no-link'], dir);
     assert.equal(code, 0);
@@ -196,6 +202,7 @@ describe('update cleans up stale skills and agents', () => {
     const backupFile = '.agents/skills/spec-planner/scripts/old-helper.py.bak';
     writeFile(dir, staleFile, '# old helper');
     writeFile(dir, backupFile, '# backup');
+    listAsInstalled(staleFile);
 
     const { code, stdout } = await runCli(['update', '--yes', '--no-link'], dir);
     assert.equal(code, 0);
@@ -207,9 +214,7 @@ describe('update cleans up stale skills and agents', () => {
   it('removes legacy .gemini/skills directory and prunes manifest entries', async () => {
     writeFile(dir, '.gemini/skills/specs-planner/SKILL.md', '# Legacy');
     const manifestRel = '.agent-workspace/manifest.json';
-    const manifest = JSON.parse(readFile(dir, manifestRel));
-    manifest.managedFiles.push('.gemini/skills/specs-planner');
-    writeFile(dir, manifestRel, JSON.stringify(manifest, null, 2) + '\n');
+    listAsInstalled('.gemini/skills/specs-planner');
 
     const { code, stdout } = await runCli(['update', '--yes', '--no-link'], dir);
     assert.equal(code, 0);
@@ -223,6 +228,7 @@ describe('update cleans up stale skills and agents', () => {
 
   it('--dry-run does not delete stale skills or files', async () => {
     writeFile(dir, '.agents/skills/dry-stale/SKILL.md', '# Stale');
+    listAsInstalled('.agents/skills/dry-stale');
     const { code } = await runCli(['update', '--yes', '--no-link', '--dry-run'], dir);
     assert.equal(code, 0);
     assert.ok(fileExists(dir, '.agents/skills/dry-stale'), 'stale skill remains after dry-run');

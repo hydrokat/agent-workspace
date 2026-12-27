@@ -7,7 +7,7 @@ import { log, configure } from '../core/log.js';
 import { gatherInitInfo } from '../core/prompts.js';
 import { ensureDirs, initStarterFiles } from '../core/scaffold.js';
 import { installCanonicalAssets, syncAllProviders } from '../core/sync.js';
-import { load as loadManifest, save as saveManifest, create as createManifest } from '../core/manifest.js';
+import { load as loadManifest, save as saveManifest, create as createManifest, bump as bumpManifest } from '../core/manifest.js';
 import { installRuntime } from '../core/runtime.js';
 import { refreshInstalledWebOnUpdate } from './web.js';
 import { linkCodebases } from '../core/link-codebases.js';
@@ -34,6 +34,7 @@ export async function run({ flags, cwd }) {
 
   const pkg = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8'));
   const manifest = createManifest({ projectName, providers, version: pkg.version });
+  if (existing) Object.assign(manifest, { managedFiles: existing.managedFiles, updatedAt: existing.updatedAt });
 
   if (process.platform === 'win32') {
     log.warn('The shared tandem store uses Unix domain sockets; on native Windows, run tandem inside WSL.');
@@ -60,7 +61,7 @@ export async function run({ flags, cwd }) {
     await linkCodebases(cwd, { linkAll, dryRun: flags.dryRun });
   }
 
-  if (!flags.dryRun) saveManifest(cwd, manifest);
+  if (!flags.dryRun) saveManifest(cwd, bumpManifest(manifest, pkg.version));
 
   if (wantsRepo) {
     log.step('Creating a local git repository');
@@ -75,8 +76,8 @@ export async function run({ flags, cwd }) {
     `Workspace initialized: ${cwd}`,
     `Project: ${projectName || '(unnamed)'}`,
     `Providers: ${providers.join(', ')}`,
-    `Agents: ${manifest.managedFiles.filter(f => f.includes('/agents/')).length} files`,
-    `Skills: ${manifest.managedFiles.filter(f => f.includes('/skills/')).length} directories`,
+    `Agents: ${manifest.managedFiles.filter(f => /^\.\w+[\\/]agents[\\/]/.test(f)).length} files`,
+    `Skills: ${manifest.managedFiles.filter(f => /^\.\w+[\\/]skills[\\/][^\\/]+$/.test(f)).length} directories`,
     ok ? '✓ doctor passed' : '⚠ doctor reported issues (see above)',
     '',
     'Next steps:',

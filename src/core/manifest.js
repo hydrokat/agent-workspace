@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 
 const MANIFEST_REL = '.agent-workspace/manifest.json';
 
@@ -7,11 +7,19 @@ export function manifestPath(target) {
   return join(target, MANIFEST_REL);
 }
 
+/** Only relative paths that stay inside the workspace: the list decides what an update may delete. */
+function isSafeEntry(rel) {
+  return typeof rel === 'string' && !rel.includes('\0') && !posix.isAbsolute(rel) && !win32.isAbsolute(rel)
+    && rel.split(/[\\/]/).every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
 export function load(target) {
   const p = manifestPath(target);
   if (!existsSync(p)) return null;
   try {
-    return JSON.parse(readFileSync(p, 'utf8'));
+    const data = JSON.parse(readFileSync(p, 'utf8'));
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return null;
+    return { ...data, managedFiles: Array.isArray(data.managedFiles) ? data.managedFiles.filter(isSafeEntry) : [] };
   } catch {
     return null;
   }

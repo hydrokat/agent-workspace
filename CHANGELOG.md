@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- **`update` deleted your own skills (Version impact: Patch)**: every skill folder the package does not ship, and every extra file inside a shipped skill, was removed without a backup, including skills added with `npx skills add`. `update` now removes only what it installed earlier and no longer ships, and saves a file you edited as `.bak` first. If a shipped skill has the name of one of yours, yours stays. `init --force` keeps the list this depends on, and `doctor` accepts your own skills. The first update to this version is already protected.
 - **Tandem could not start from a deeply nested folder (Version impact: Patch)**: every key binding holds the full path to tandem and to your workspace, and together they could be longer than tmux accepts ("command too long"). They are now sent in parts.
 - **`tandem spec edit` started the workspace database only to refuse an agent (Version impact: Patch)**: the database then ran for ten more minutes. It now refuses before it starts the database.
 
