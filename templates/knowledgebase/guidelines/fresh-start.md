@@ -13,6 +13,8 @@ python3 .agents/skills/spec-planner/scripts/fresh_start.py --root <checkout> run
 
 `scan` only lists. `run` deletes what `scan` lists, installs from the lockfiles, builds, runs the full tests, and writes the result to the task. `<checkout>` is the top folder of the repository or worktree the phase will be developed in.
 
+Run both from the agent workspace, not from inside the other repository: only folders of this project and its `codebase-symlinks/` are accepted.
+
 ## What Is Deleted
 
 - Build output and dependencies that sit beside their manifest: `target`, `node_modules`, `vendor`, `.venv`, `dist`, `build`, `.next`, `coverage` and similar, plus Python caches.

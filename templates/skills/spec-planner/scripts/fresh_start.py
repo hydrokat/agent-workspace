@@ -104,7 +104,8 @@ def main_checkout(root: Path) -> Path:
 
 def project_folders() -> list[Path]:
     here = Path.cwd().resolve()
-    workspace = next((d for d in (here, *here.parents) if (d / "specs").is_dir()), None)
+    workspace = next((d for d in (here, *here.parents)
+                      if (d / "specs").is_dir() or (d / ".factory/workspace.json").is_file()), None)
     if workspace is None:
         return []
     folders = [workspace, main_checkout(workspace)]
@@ -125,6 +126,8 @@ def check_root(value: str) -> Path:
     if top != root:
         fail(f"--root must be the top folder of the checkout: {top}")
     folders = project_folders()
+    if not folders:
+        fail("run this from the agent workspace, which has a specs/ folder", 1)
     candidates = (root, main_checkout(root))
     if not any(c == f or f in c.parents for c in candidates for f in folders):
         fail(f"{root} is outside this project; link it in codebase-symlinks/ first", 1)

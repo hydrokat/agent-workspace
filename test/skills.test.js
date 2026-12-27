@@ -180,7 +180,7 @@ describe('script-first skills ship their scripts and templates', () => {
   });
 
   it('installed scripts run from the workspace with python3', { skip: !hasPython }, () => {
-    const run = (rel, ...args) => JSON.parse(execFileSync('python3', [`${dir}/.agents/skills/${rel}`, ...args], { cwd: dir, encoding: 'utf8' }));
+    const run = (rel, ...args) => JSON.parse(execFileSync('python3', [`${dir}/.agents/skills/${rel}`, ...args], { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
     assert.equal(run('spec-planner/scripts/specs.py', 'next-phase').next, '001');
     const phase = run('spec-planner/scripts/specs.py', 'new-phase', '--repo', 'demo', '--title', 'Demo', '--branch', 'feat/demo', '--target', 'trunk');
     assert.equal(phase.phase, 'p-001-demo');

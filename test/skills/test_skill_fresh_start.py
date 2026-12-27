@@ -591,3 +591,10 @@ def test_a_configured_folder_with_tandems_database_is_kept(repo: Repo) -> None:
     repo.commit()
     database = repo.write("gen/.agent-workspace/foundry.db")
     assert repo.bad("clean")["kept"][0]["reason"] == "holds .agent-workspace" and database.exists()
+
+
+def test_a_workspace_that_keeps_its_specs_in_the_store_is_recognized(repo: Repo) -> None:
+    (repo.root / "specs").rmdir()
+    assert "from the agent workspace" in repo.bad("scan")["error"]
+    repo.write(".factory/workspace.json", '{"authority": "store"}')
+    assert repo.ok("scan")["remove"] == []
