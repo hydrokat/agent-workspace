@@ -33,7 +33,9 @@ pub enum SidebarRow {
         label: String,
     },
     AddAgent,
+    Separator,
     PullRequests,
+    Planning,
     Empty,
 }
 
@@ -45,6 +47,7 @@ impl SidebarRow {
                 | SidebarRow::AddAgent
                 | SidebarRow::NewIdea
                 | SidebarRow::PullRequests
+                | SidebarRow::Planning
                 | SidebarRow::Run { .. }
         )
     }

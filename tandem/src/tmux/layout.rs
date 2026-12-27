@@ -13,6 +13,7 @@ use crate::tmux::tabs::{
 
 pub const SESSION: &str = "tandem";
 pub const PRS_WINDOW: &str = "prs";
+pub const PLANNING_WINDOW: &str = "planning";
 pub const STATUS_ROWS: usize = 10;
 pub const SIDEBAR_COLS: usize = 26;
 pub const STACK_BELOW_COLS: usize = 100;
@@ -679,6 +680,22 @@ impl Layout {
     }
 
     pub fn open_prs_window(&self) -> Result<(), TmuxError> {
+        self.open_named_window(PRS_WINDOW, "prs")
+    }
+
+    pub fn close_prs_window(&self, pane_id: &str) -> Result<(), TmuxError> {
+        self.close_named_window(pane_id)
+    }
+
+    pub fn open_planning_window(&self) -> Result<(), TmuxError> {
+        self.open_named_window(PLANNING_WINDOW, "planning")
+    }
+
+    pub fn close_planning_window(&self, pane_id: &str) -> Result<(), TmuxError> {
+        self.close_named_window(pane_id)
+    }
+
+    fn open_named_window(&self, window: &str, subcommand: &str) -> Result<(), TmuxError> {
         let listing = self.client.run_checked(&[
             "list-windows",
             "-t",
@@ -689,9 +706,9 @@ impl Layout {
         let existing = listing
             .lines()
             .filter_map(|line| line.split_once('\t'))
-            .find(|(name, _)| *name == PRS_WINDOW);
+            .find(|(name, _)| *name == window);
         let command = format!(
-            "{} prs",
+            "{} {subcommand}",
             crate::tmux::keys::launcher_for(
                 self.self_cmd
                     .as_ref()
@@ -700,7 +717,7 @@ impl Layout {
                 self.workspace.as_deref(),
             )
         );
-        let target = format!("{SESSION}:{PRS_WINDOW}");
+        let target = format!("{SESSION}:{window}");
         if let Some((_, "0")) = existing {
             self.client.run_checked(&["select-window", "-t", &target])?;
             return Ok(());
@@ -716,7 +733,7 @@ impl Layout {
             "-t",
             SESSION,
             "-n",
-            PRS_WINDOW,
+            window,
             &command,
         ])?;
         let pane_id = pane_id.trim();
@@ -727,13 +744,13 @@ impl Layout {
                 "-t",
                 pane_id,
                 "@tandem_kind",
-                PRS_WINDOW,
+                window,
             ])?;
         }
         Ok(())
     }
 
-    pub fn close_prs_window(&self, pane_id: &str) -> Result<(), TmuxError> {
+    fn close_named_window(&self, pane_id: &str) -> Result<(), TmuxError> {
         let main = format!("{SESSION}:main");
         let _ = self.client.run_checked(&["select-window", "-t", &main]);
         self.client.run_checked(&["kill-pane", "-t", pane_id])?;

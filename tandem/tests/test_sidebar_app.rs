@@ -72,13 +72,13 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
 
     let mut app = SidebarApp::new(temp.path().to_path_buf(), store, Some(tmux));
 
-    // Rows should have: PLANNERS header (0), %1 planner (1), IMPLEMENTERS header (2), %2 impl (3), AddAgent (4), PullRequests (5)
-    assert_eq!(app.rows.len(), 6);
+    // Rows: PLANNERS header (0), %1 planner (1), IMPLEMENTERS header (2), %2 impl (3), AddAgent (4), Separator (5), PullRequests (6), Planning (7)
+    assert_eq!(app.rows.len(), 8);
     assert_eq!(app.selected, 1);
     assert!(app.dirty);
 
     // Render test
-    let backend = TestBackend::new(26, 10);
+    let backend = TestBackend::new(26, 12);
     let mut term = Terminal::new(backend).unwrap();
     term.draw(|f| app.render(f.area(), f.buffer_mut())).unwrap();
     let text = buffer_text(term.backend().buffer());
@@ -88,6 +88,8 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
     assert!(text.contains("claude·opus"));
     assert!(text.contains("IMPLEMENTERS"));
     assert!(text.contains("+ Add agent"));
+    assert!(text.contains("⇅ Pull Requests"));
+    assert!(text.contains("▤ Specs & Sprints"));
 
     // Key navigation
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -97,7 +99,10 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
     assert_eq!(app.selected, 4); // AddAgent
 
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.selected, 5); // PullRequests
+    assert_eq!(app.selected, 6); // PullRequests (skips Separator at 5)
+
+    app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.selected, 7); // Planning
 
     app.handle_key(&KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert!(app.brand_focused);
@@ -111,10 +116,13 @@ fn test_sidebar_app_key_and_mouse_lifecycle() {
 
     app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     assert!(!app.brand_focused);
-    assert_eq!(app.selected, 5);
+    assert_eq!(app.selected, 7);
 
     app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(app.selected, 4);
+    assert_eq!(app.selected, 6);
+
+    app.handle_key(&KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.selected, 4); // skipped Separator at 5
 
     // Enter activates
     app.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

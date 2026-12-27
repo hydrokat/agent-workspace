@@ -175,6 +175,9 @@ pub enum Command {
     #[command(about = "list pull requests for the workspace repositories")]
     Prs(PrsArgs),
 
+    #[command(about = "browse specs, tasks, and sprints and leave review comments")]
+    Planning,
+
     #[command(about = "open the Foundry dashboard for this workspace")]
     Foundry(crate::foundry::orchestrator::act::FoundryArgs),
 
@@ -525,6 +528,9 @@ pub fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 crate::prs_view::run_prs(&workspace)?;
             }
         },
+        Some(Command::Planning) => {
+            crate::planning_view::run_planning(&workspace)?;
+        }
         Some(Command::AnswerQuery(args)) => {
             crate::commands::answer_query_cmd(&workspace, &config, &args.id, &args.answer);
         }

@@ -128,7 +128,11 @@ impl SidebarApp {
             self.rows
                 .retain(|r| !matches!(r, SidebarRow::Empty | SidebarRow::AddAgent));
         }
+        if !self.rows.is_empty() {
+            self.rows.push(SidebarRow::Separator);
+        }
         self.rows.push(SidebarRow::PullRequests);
+        self.rows.push(SidebarRow::Planning);
         if !self.rows.is_empty()
             && !self.rows[self.selected.min(self.rows.len() - 1)].is_selectable()
         {
@@ -377,6 +381,7 @@ impl SidebarApp {
                 self.send_factory_intent(crate::factory::ui_intent::FactoryIntent::NewIdea);
             }
             SidebarRow::PullRequests => self.open_pull_requests(),
+            SidebarRow::Planning => self.open_planning(),
             SidebarRow::Run { idea_id, .. } => {
                 let intent = crate::factory::ui_intent::FactoryIntent::OpenIdea {
                     idea_id: idea_id.clone(),
@@ -395,6 +400,18 @@ impl SidebarApp {
         layout.workspace = Some(self.workspace.to_string_lossy().into_owned());
         if let Err(e) = layout.open_prs_window() {
             self.status_msg = Some(format!("Could not open Pull Requests: {e}"));
+            self.dirty = true;
+        }
+    }
+
+    fn open_planning(&mut self) {
+        let Some(ref tmux) = self.tmux else {
+            return;
+        };
+        let mut layout = crate::tmux::layout::Layout::new(tmux);
+        layout.workspace = Some(self.workspace.to_string_lossy().into_owned());
+        if let Err(e) = layout.open_planning_window() {
+            self.status_msg = Some(format!("Could not open Specs & Sprints: {e}"));
             self.dirty = true;
         }
     }
@@ -576,6 +593,15 @@ impl SidebarApp {
                         style,
                     );
                 }
+                SidebarRow::Separator => {
+                    let line = "─".repeat(area.width.saturating_sub(2) as usize);
+                    buf.set_string(
+                        area.x + 1,
+                        current_y,
+                        truncate_to_width(&line, area.width.saturating_sub(2) as usize),
+                        Style::default().fg(Color::DarkGray),
+                    );
+                }
                 SidebarRow::PullRequests => {
                     let prefix = if is_selected { "▶ " } else { "  " };
                     let line = format!("{prefix}⇅ Pull Requests");
@@ -583,6 +609,21 @@ impl SidebarApp {
                         Style::default().add_modifier(Modifier::REVERSED)
                     } else {
                         Style::default().fg(Color::Green)
+                    };
+                    buf.set_string(
+                        area.x,
+                        current_y,
+                        truncate_to_width(&line, area.width as usize),
+                        style,
+                    );
+                }
+                SidebarRow::Planning => {
+                    let prefix = if is_selected { "▶ " } else { "  " };
+                    let line = format!("{prefix}▤ Specs & Sprints");
+                    let style = if is_selected {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default().fg(Color::Yellow)
                     };
                     buf.set_string(
                         area.x,
