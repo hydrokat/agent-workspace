@@ -246,8 +246,7 @@ def folder_facts(path: Path, kind: str) -> tuple[int, str | None]:
     for current, dirs, files in os.walk(path, followlinks=False):
         if ".git" in dirs or ".git" in files:
             reason = "holds a git checkout"
-        if ".agent-workspace" in dirs:
-            reason = "holds .agent-workspace"
+        reason = next((f"holds {d}" for d in (".agent-workspace", ".factory") if d in dirs), reason)
         for name in files:
             may_hold_env = kind == "configured" or (kind == "build" and path.name in ("dist", "build", "out"))
             if may_hold_env and name.startswith(".env"):
@@ -380,7 +379,7 @@ def default_steps(tool: str, folder: Path, files: set[str]) -> dict[str, list[li
         if "Cargo.lock" not in files:
             return "Cargo.toml has no lockfile"
         return {"install": [["cargo", "fetch", "--locked"]], "build": [["cargo", "build", "--locked"]],
-                "test": [["cargo", "test", "--locked"]]}
+                "test": [["cargo", "test", "--locked", "--no-fail-fast"]]}
     if tool == "node":
         return node_steps(folder, files)
     if tool == "composer":
@@ -567,6 +566,8 @@ def verify(root: Path, config: dict[str, Any]) -> dict[str, Any]:
     log_path, log = open_log(root)
     cache = tempfile.mkdtemp(prefix="fresh-start-cache-")
     env = {**os.environ, **cache_env(cache)}
+    for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"):
+        env.pop(name, None)
     started = time.monotonic()
     report: list[dict[str, Any]] = []
     try:

@@ -19,7 +19,7 @@ IGNORE = "node_modules/\ntarget/\nvendor/\ndist/\n.venv/\n__pycache__/\n.env\n.a
 TOOL = """#!{python}
 import json, os, sys, time
 name = os.path.basename(sys.argv[0])
-keep = {{k: v for k, v in os.environ.items() if "CACHE" in k.upper() or "STORE" in k.upper() or k == "CI"}}
+keep = {{k: v for k, v in os.environ.items() if "CACHE" in k.upper() or "STORE" in k.upper() or "TARGET_DIR" in k or k == "CI"}}
 with open({log!r}, "a") as f:
     f.write(json.dumps({{"tool": name, "args": sys.argv[1:], "cwd": os.getcwd(), "env": keep}}) + "\\n")
 print("secret-token-in-output")
@@ -279,7 +279,7 @@ def test_verify_installs_builds_and_tests_from_the_lockfiles(repo: Repo) -> None
     repo.commit()
     data = repo.ok("verify")
     assert repo.commands() == [
-        "cargo fetch --locked", "cargo build --locked", "cargo test --locked",
+        "cargo fetch --locked", "cargo build --locked", "cargo test --locked --no-fail-fast",
         "bun install --frozen-lockfile", "bun run test",
         "composer install --no-interaction --prefer-dist", "composer run-script test",
         "npm ci", "npm run build", "npm run test",
@@ -317,7 +317,7 @@ def test_a_failing_step_skips_the_rest_of_that_project_only(repo: Repo) -> None:
     repo.write("b/Cargo.lock")
     repo.commit()
     data = repo.bad("verify", FAIL='["npm", "run", "build"]')
-    assert repo.commands() == ["npm ci", "npm run build", "cargo fetch --locked", "cargo build --locked", "cargo test --locked"]
+    assert repo.commands() == ["npm ci", "npm run build", "cargo fetch --locked", "cargo build --locked", "cargo test --locked --no-fail-fast"]
     assert [p["result"] for p in data["projects"]] == ["Failed", "Passed"] and data["result"] == "Failed"
 
 
@@ -585,12 +585,13 @@ def test_a_configured_folder_around_other_targets_is_deleted_once(repo: Repo) ->
     assert paths(repo.ok("clean")["removed"]) == ["gen/out"]
 
 
-def test_a_configured_folder_with_tandems_database_is_kept(repo: Repo) -> None:
+@pytest.mark.parametrize("folder", [".agent-workspace", ".factory"])
+def test_a_configured_folder_with_tandems_database_is_kept(repo: Repo, folder: str) -> None:
     repo.write(".gitignore", IGNORE + "gen/\n")
     repo.write(".fresh-start.json", '{"remove": ["gen"]}')
     repo.commit()
-    database = repo.write("gen/.agent-workspace/foundry.db")
-    assert repo.bad("clean")["kept"][0]["reason"] == "holds .agent-workspace" and database.exists()
+    database = repo.write(f"gen/{folder}/foundry.db")
+    assert repo.bad("clean")["kept"][0]["reason"] == f"holds {folder}" and database.exists()
 
 
 def test_a_workspace_that_keeps_its_specs_in_the_store_is_recognized(repo: Repo) -> None:
@@ -598,3 +599,12 @@ def test_a_workspace_that_keeps_its_specs_in_the_store_is_recognized(repo: Repo)
     assert "from the agent workspace" in repo.bad("scan")["error"]
     repo.write(".factory/workspace.json", '{"authority": "store"}')
     assert repo.ok("scan")["remove"] == []
+
+
+def test_cargo_builds_in_the_checkout_and_reports_every_failing_suite(repo: Repo) -> None:
+    repo.write("Cargo.toml", "[package]\n")
+    repo.write("Cargo.lock")
+    repo.commit()
+    repo.ok("verify", CARGO_TARGET_DIR="/old/target", CARGO_BUILD_TARGET_DIR="/old/target")
+    assert repo.commands()[-1] == "cargo test --locked --no-fail-fast"
+    assert not any("TARGET_DIR" in name for call in repo.calls() for name in call["env"])
