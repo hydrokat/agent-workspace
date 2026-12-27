@@ -1,0 +1,4 @@
+interface:
+  display_name: "Foundry Orchestrator"
+  short_description: "Orchestrate Foundry ideas, sprints, specs, tasks, agents, PRs, and TUI state via MCP."
+  default_prompt: "/foundry-orchestrator"

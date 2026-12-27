@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use crate::coordination::store::CoordStore;
 use crate::tmux::client::{TmuxClient, TmuxError};
 use crate::tmux::keys::{
-    bind_commands, default_keymap, launcher_for, mouse_commands_for, resize_commands, run_shell,
-    status_left,
+    bind_commands, default_keymap, foundry_keymap, launcher_for, mouse_commands_for,
+    resize_commands, run_shell, status_left,
 };
 use crate::tmux::tabs::{
     FORMAT, PaneInfo, agents_in, is_manageable_pane_kind, parse_panes, render_title,
@@ -21,6 +21,16 @@ pub const MIN_STATUS_ROWS: usize = 6;
 pub const FACTORY_STATUS_SHARE: f64 = 0.55;
 pub const FACTORY_MIN_STATUS_ROWS: usize = 14;
 pub const FACTORY_MIN_MAIN_ROWS: usize = 8;
+pub const FOUNDRY_LEFT_SHARE: usize = 28;
+pub const FOUNDRY_LEFT_MIN_COLS: usize = 34;
+pub const FOUNDRY_RIGHT_MIN_COLS: usize = 40;
+pub const FOUNDRY_ZOOM_BELOW_COLS: usize = 110;
+
+pub fn foundry_left_cols(width: usize) -> usize {
+    let target = (width * FOUNDRY_LEFT_SHARE) / 100;
+    let ceiling = width.saturating_sub(FOUNDRY_RIGHT_MIN_COLS);
+    target.max(FOUNDRY_LEFT_MIN_COLS).min(ceiling).max(1)
+}
 
 pub fn status_rows_for(factory: bool, height: usize) -> usize {
     if !factory {
@@ -344,6 +354,148 @@ impl Layout {
         self.refresh()?;
 
         Ok(map)
+    }
+
+    pub fn build_foundry(
+        &self,
+        width: usize,
+        height: usize,
+        orchestrator: &Launch,
+        dashboard: &Launch,
+    ) -> Result<HashMap<String, String>, TmuxError> {
+        let w_str = width.to_string();
+        let h_str = height.to_string();
+        let left_cols = foundry_left_cols(width).to_string();
+
+        let mut orch_args = vec![
+            "new-session".to_string(),
+            "-d".to_string(),
+            "-s".to_string(),
+            SESSION.to_string(),
+            "-n".to_string(),
+            "main".to_string(),
+            "-x".to_string(),
+            w_str,
+            "-y".to_string(),
+            h_str,
+        ];
+        orch_args.extend(spawn_args(orchestrator));
+        let orch_slices: Vec<&str> = orch_args.iter().map(|s| s.as_str()).collect();
+        let left_id = self.client.run_checked(&orch_slices)?.trim().to_string();
+
+        let mut dash_args = vec![
+            "split-window".to_string(),
+            "-h".to_string(),
+            "-t".to_string(),
+            left_id.clone(),
+        ];
+        dash_args.extend(spawn_args(dashboard));
+        let dash_slices: Vec<&str> = dash_args.iter().map(|s| s.as_str()).collect();
+        let right_id = self.client.run_checked(&dash_slices)?.trim().to_string();
+
+        let _ = self
+            .client
+            .run_checked(&["resize-pane", "-t", left_id.as_str(), "-x", &left_cols]);
+
+        self.tag(&left_id, orchestrator)?;
+        self.tag(&right_id, dashboard)?;
+        let _ = self.client.run_checked(&[
+            "set-option",
+            "-p",
+            "-t",
+            left_id.as_str(),
+            "@tandem_mode",
+            "foundry",
+        ]);
+        let _ = self.client.run_checked(&[
+            "set-option",
+            "-p",
+            "-t",
+            right_id.as_str(),
+            "@tandem_mode",
+            "foundry",
+        ]);
+        self.register(orchestrator, &left_id);
+
+        if width < FOUNDRY_ZOOM_BELOW_COLS {
+            let _ = self
+                .client
+                .run_checked(&["select-pane", "-t", left_id.as_str()]);
+            let _ = self
+                .client
+                .run_checked(&["resize-pane", "-Z", "-t", left_id.as_str()]);
+        } else {
+            let _ = self
+                .client
+                .run_checked(&["select-pane", "-t", left_id.as_str()]);
+        }
+
+        self.apply_foundry_chrome()?;
+
+        let mut map = HashMap::new();
+        map.insert("orchestrator".to_string(), left_id);
+        map.insert("dashboard".to_string(), right_id);
+        Ok(map)
+    }
+
+    pub fn apply_foundry_chrome(&self) -> Result<(), TmuxError> {
+        let platform = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let self_cmd_slices: Option<Vec<&str>> = self
+            .self_cmd
+            .as_ref()
+            .map(|v| v.iter().map(|s| s.as_str()).collect());
+        let self_cmd_ref = self_cmd_slices.as_deref();
+        let km = foundry_keymap();
+        let mut batch = vec![
+            vec![
+                "set-option".to_string(),
+                "-g".to_string(),
+                "status".to_string(),
+                "on".to_string(),
+            ],
+            vec![
+                "set-option".to_string(),
+                "-g".to_string(),
+                "status-left-length".to_string(),
+                "200".to_string(),
+            ],
+            vec![
+                "set-option".to_string(),
+                "-g".to_string(),
+                "status-left".to_string(),
+                " FOUNDRY  Ctrl+g switch CLI/TUI  Ctrl+Alt+z resize  Ctrl+Alt+x quit ".to_string(),
+            ],
+            vec![
+                "set-option".to_string(),
+                "-g".to_string(),
+                "status-right".to_string(),
+                "".to_string(),
+            ],
+            vec![
+                "set-option".to_string(),
+                "-g".to_string(),
+                "window-status-format".to_string(),
+                "".to_string(),
+            ],
+            vec![
+                "set-option".to_string(),
+                "-g".to_string(),
+                "window-status-current-format".to_string(),
+                "".to_string(),
+            ],
+        ];
+        for argv in bind_commands(self_cmd_ref, self.workspace.as_deref(), platform, &km) {
+            batch.push(argv);
+        }
+        for argv in resize_commands(self_cmd_ref, self.workspace.as_deref()) {
+            batch.push(argv);
+        }
+        self.client.run_batch_checked(&batch)?;
+        Ok(())
     }
 
     pub fn apply_chrome(&self) -> Result<(), TmuxError> {

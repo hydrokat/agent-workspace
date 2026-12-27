@@ -601,6 +601,87 @@ pub fn inspect_layout(workspace: &Path, config: &Config) -> Layout {
     layout
 }
 
+pub fn foundry_dashboard_launch(
+    self_cmd: Option<&[String]>,
+    workspace: Option<&Path>,
+    reduced_motion: bool,
+) -> Launch {
+    let mut cmd = self_cmd
+        .map(|s| s.to_vec())
+        .unwrap_or_else(selfexec::self_argv);
+    cmd.extend(["foundry".to_string(), "--dashboard".to_string()]);
+    if reduced_motion {
+        cmd.push("--reduced-motion".to_string());
+    }
+    let mut env = HashMap::new();
+    env.insert("TANDEM_FOUNDRY".to_string(), "1".to_string());
+    if let Some(ws) = workspace {
+        env.insert(
+            "TANDEM_WORKSPACE".to_string(),
+            ws.to_string_lossy().to_string(),
+        );
+    }
+    Launch {
+        argv: cmd,
+        role: "foundry_dashboard".to_string(),
+        index: 0,
+        label: crate::tmux::tabs::FOUNDRY_LABEL.to_string(),
+        kind: "foundry_dashboard".to_string(),
+        env,
+        cwd: workspace.map(|p| p.to_string_lossy().to_string()),
+        session_id: String::new(),
+        spec: String::new(),
+        cli_version: String::new(),
+        name: "Foundry Dashboard".to_string(),
+        idea: String::new(),
+    }
+}
+
+pub fn foundry_orchestrator_launch(
+    cli: &str,
+    model: Option<&str>,
+    workspace: &Path,
+    coord_dir: &Path,
+    claude_dir: Option<&Path>,
+) -> Result<Launch, anyhow::Error> {
+    let cli = cli.trim();
+    if !crate::foundry::config::ORCHESTRATOR_CLIS.contains(&cli) {
+        anyhow::bail!(
+            "unsupported Foundry orchestrator CLI {cli:?}: choose agy, claude or opencode"
+        );
+    }
+    let model = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("default");
+    if model.len() > 200 || model.chars().any(char::is_control) {
+        anyhow::bail!("invalid Foundry orchestrator model {model:?}");
+    }
+    let spec = AgentSpec {
+        cli: cli.to_string(),
+        role: "orchestrator".to_string(),
+        model: model.to_string(),
+        index: 1,
+        skip_permissions: false,
+        cwd: Some(workspace.to_string_lossy().to_string()),
+        conversation: None,
+        name: Some("Foundry Orchestrator".to_string()),
+        idea: None,
+    };
+    let mut launch = agent_launch(&spec, &coord_dir.to_string_lossy(), workspace, false, claude_dir);
+    launch
+        .env
+        .insert("TANDEM_FOUNDRY".to_string(), "1".to_string());
+    launch
+        .env
+        .insert("TANDEM_ROLE".to_string(), "orchestrator".to_string());
+    launch.env.insert(
+        "TANDEM_WORKSPACE".to_string(),
+        workspace.to_string_lossy().to_string(),
+    );
+    Ok(launch)
+}
+
 pub fn start(
     specs: &[AgentSpec],
     workspace: &Path,
@@ -614,6 +695,34 @@ pub fn start(
 
     let claude_dir = Some(config.claude_dir.as_path());
     let coord_str = coord_dir.to_string_lossy();
+
+    if config.mode == LaunchMode::Foundry {
+        let orch_launch = if let Some(spec) = specs.first() {
+            let model_opt = if spec.model.trim().is_empty() || spec.model == "default" {
+                None
+            } else {
+                Some(spec.model.as_str())
+            };
+            foundry_orchestrator_launch(&spec.cli, model_opt, workspace, &coord_dir, claude_dir)?
+        } else {
+            let mut ph = placeholder_launch("orchestrator", None, Some(workspace));
+            ph.env.insert("TANDEM_FOUNDRY".to_string(), "1".to_string());
+            ph.env
+                .insert("TANDEM_ROLE".to_string(), "orchestrator".to_string());
+            ph
+        };
+        let dash_launch = foundry_dashboard_launch(None, Some(workspace), false);
+        let (cols, rows) = crossterm::terminal::size().unwrap_or((160, 45));
+        layout.build_foundry(cols as usize, rows as usize, &orch_launch, &dash_launch)?;
+        let _ = crate::registry::register_or_heartbeat_with_mode(
+            &config.state_dir,
+            workspace,
+            Some(std::process::id()),
+            config.mode,
+        );
+        attach(workspace);
+        return Ok(());
+    }
 
     let sidebar_l = with_factory_env(sidebar_launch(None, Some(workspace)), config.mode);
 
@@ -1960,7 +2069,7 @@ pub fn placeholder(role: &str) {
 fn foundry_pane(workspace: &Path) {
     loop {
         match std::process::Command::new(selfexec::self_argv().remove(0))
-            .arg("foundry")
+            .args(["foundry", "--dashboard"])
             .current_dir(workspace)
             .status()
         {

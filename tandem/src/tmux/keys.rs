@@ -17,6 +17,7 @@ pub const FACTORY_MARK_READY_KEY: &str = "Ctrl+Alt+y";
 pub const FACTORY_UNDO_READY_KEY: &str = "Ctrl+Alt+u";
 pub const FACTORY_PAUSE_RUN_KEY: &str = "Ctrl+Alt+p";
 pub const FACTORY_CANCEL_RUN_KEY: &str = "Ctrl+Alt+c";
+pub const FOUNDRY_FOCUS_TOGGLE_KEY: &str = "Ctrl+g";
 pub const WIZARD_ADD: &str = "Alt+a";
 pub const WIZARD_DELETE: &str = "Alt+d";
 pub const WIZARD_FILTER: &str = "Alt+f";
@@ -430,6 +431,35 @@ pub fn default_keymap() -> Vec<Binding> {
             "open Settings (grid, sidebar, Reset UI)",
             "Settings",
             "run-shell -b \"{tandem} focus settings\"",
+        )
+        .unwrap(),
+    ]
+}
+
+pub fn foundry_keymap() -> Vec<Binding> {
+    vec![
+        Binding::new(
+            FOUNDRY_FOCUS_TOGGLE_KEY,
+            "Foundry",
+            "switch focus between Orchestrator CLI and Foundry dashboard",
+            "Switch Pane",
+            "if-shell -F \"#{window_zoomed_flag}\" \"resize-pane -Z ; select-pane -t :.+\" \"if-shell -F '#{<:#{window_width},110}' 'select-pane -t :.+ ; resize-pane -Z' 'select-pane -t :.+'\"",
+        )
+        .unwrap(),
+        Binding::new(
+            "Ctrl+Alt+x",
+            "Quit",
+            "exit menu: detach or quit Foundry",
+            "Quit",
+            "run-shell -b \"{tandem} quit\"",
+        )
+        .unwrap(),
+        Binding::new(
+            "Ctrl+Alt+z",
+            "Layout",
+            "resize mode: arrows resize the focused pane, = resets, Enter exits",
+            "Resize",
+            "switch-client -T tandem-resize",
         )
         .unwrap(),
     ]

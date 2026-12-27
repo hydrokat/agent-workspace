@@ -28,6 +28,11 @@ pub struct FoundryArgs {
         help = "no animation: dwarves move at once and torches hold still"
     )]
     pub reduced_motion: bool,
+    #[arg(
+        long,
+        help = "run the Foundry Ratatui dashboard directly (used in tmux split)"
+    )]
+    pub dashboard: bool,
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]

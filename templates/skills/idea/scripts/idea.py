@@ -18,7 +18,7 @@ from typing import Any, NoReturn
 
 VERDICTS = ("feasible", "feasible-with-caveats", "needs-spike", "not-feasible")
 EFFORTS = ("S", "M", "L", "XL")
-MODES = ("classic", "factory")
+MODES = ("classic", "factory", "foundry")
 STATUSES = (
     "planned",
     "assessed",
@@ -61,7 +61,13 @@ def resolve_tandem_binary() -> str | None:
     return shutil.which("tandem")
 
 
-def detect_mode(force_factory: bool) -> dict[str, str]:
+def detect_mode(force_factory: bool, force_foundry: bool = False) -> dict[str, str]:
+    if force_foundry:
+        return {"mode": "foundry", "reason": "flag"}
+
+    if os.environ.get("TANDEM_FOUNDRY", "").strip() == "1":
+        return {"mode": "foundry", "reason": "env"}
+
     if force_factory:
         return {"mode": "factory", "reason": "flag"}
 
@@ -153,7 +159,7 @@ def cmd_slug(args: argparse.Namespace) -> None:
 
 
 def cmd_mode(args: argparse.Namespace) -> None:
-    emit(detect_mode(args.factory))
+    emit(detect_mode(args.factory, args.foundry))
 
 
 def cmd_factory_map(args: argparse.Namespace) -> None:
@@ -244,6 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mode = sub.add_parser("mode")
     p_mode.add_argument("--factory", action="store_true")
+    p_mode.add_argument("--foundry", action="store_true")
     p_mode.set_defaults(func=cmd_mode)
 
     p_fmap = sub.add_parser("factory-map")

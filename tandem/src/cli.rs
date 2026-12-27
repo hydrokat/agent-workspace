@@ -791,7 +791,60 @@ pub fn launch(
     }
     note_legacy_session();
     if mode == LaunchMode::Foundry {
-        return crate::commands::start(&[], workspace, &effective_config, None);
+        let factory_dir = workspace.join(".factory");
+        let cfg = crate::foundry::config::FactoryConfig::load(
+            &factory_dir,
+            &crate::foundry::config::Seed::default(),
+        )
+        .unwrap_or_default();
+        let chosen = if let Some(cli) = cfg.orchestrator.cli {
+            vec![AgentSpec {
+                cli,
+                role: "orchestrator".to_string(),
+                model: cfg
+                    .orchestrator
+                    .model
+                    .unwrap_or_else(|| "default".to_string()),
+                index: 1,
+                skip_permissions: false,
+                cwd: Some(workspace.to_string_lossy().to_string()),
+                conversation: None,
+                name: Some("Foundry Orchestrator".to_string()),
+                idea: None,
+            }]
+        } else {
+            let installed = crate::wizard::runner::installed_clis();
+            let any_installed = crate::foundry::config::ORCHESTRATOR_CLIS
+                .iter()
+                .any(|c| installed.get(*c).copied().unwrap_or(false));
+            if any_installed {
+                match crate::wizard::runner::run_foundry_orchestrator_picker(Some(installed), None)?
+                {
+                    Some(spec) => {
+                        let _ = crate::foundry::config::FactoryConfig::set(
+                            &factory_dir,
+                            "orchestrator.cli",
+                            &spec.cli,
+                        );
+                        if !spec.model.trim().is_empty() && spec.model != "default" {
+                            let _ = crate::foundry::config::FactoryConfig::set(
+                                &factory_dir,
+                                "orchestrator.model",
+                                &spec.model,
+                            );
+                        }
+                        vec![spec]
+                    }
+                    None => {
+                        eprintln!("Cancelled.");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                Vec::new()
+            }
+        };
+        return crate::commands::start(&chosen, workspace, &effective_config, None);
     }
     let mut saved = if fresh {
         if let Err(e) = crate::state::discard(&crate::state::state_path_for(workspace, factory)) {

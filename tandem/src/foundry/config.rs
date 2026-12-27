@@ -47,18 +47,27 @@ pub const MODELS: [&str; 11] = [
 /// What a role is set to when it uses the Foundry's own default.
 pub const DEFAULT_MODEL_CHOICE: &str = "default";
 pub const MODEL_ROLES: [&str; 5] = ["planner", "coder", "reviewer", "integrator", "hotfixer"];
+pub const ORCHESTRATOR_CLIS: [&str; 3] = ["agy", "claude", "opencode"];
+pub const FOUNDRY_THEME_NAMES: [&str; 4] = ["foundry", "phosphor", "ice", "crimson"];
 const NUMBERS: [&str; 4] = [
     "max_workers",
     "token_budget",
     "review_cycle_cap",
     "ci_fix_cap",
 ];
+const TOGGLES: [&str; 4] = ["show_bubbles", "show_trails", "show_packets", "auto_assign"];
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 19] = [
     "sign_in",
     "agy_permissions",
     "auto_merge",
     "models",
+    "orchestrator",
+    "theme",
+    "show_bubbles",
+    "show_trails",
+    "show_packets",
+    "auto_assign",
     "max_workers",
     "token_budget",
     "review_cycle_cap",
@@ -69,6 +78,7 @@ const KEYS: [&str; 13] = [
     "ci_poll_secs",
     "staging",
 ];
+const ORCHESTRATOR_KEYS: [&str; 2] = ["cli", "model"];
 const STAGING_KEYS: [&str; 4] = [
     "deploy_workflow",
     "health_url",
@@ -115,6 +125,12 @@ impl RoleModels {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OrchestratorConfig {
+    pub cli: Option<String>,
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FactoryConfig {
     pub sign_in: SignIn,
@@ -125,6 +141,12 @@ pub struct FactoryConfig {
     /// the user's confirmation.
     pub auto_merge: bool,
     pub models: RoleModels,
+    pub orchestrator: OrchestratorConfig,
+    pub theme: String,
+    pub show_bubbles: bool,
+    pub show_trails: bool,
+    pub show_packets: bool,
+    pub auto_assign: bool,
     pub max_workers: u32,
     pub token_budget: u64,
     pub review_cycle_cap: u32,
@@ -144,6 +166,12 @@ impl Default for FactoryConfig {
             agy_permissions: AgyPermissions::Sandboxed,
             auto_merge: false,
             models: RoleModels::default(),
+            orchestrator: OrchestratorConfig::default(),
+            theme: "foundry".to_string(),
+            show_bubbles: true,
+            show_trails: true,
+            show_packets: true,
+            auto_assign: true,
             max_workers: 5,
             token_budget: 500_000,
             review_cycle_cap: 3,
@@ -392,6 +420,51 @@ fn models(table: &Table) -> Result<RoleModels, ConfigError> {
     })
 }
 
+fn orchestrator(table: &Table) -> Result<OrchestratorConfig, ConfigError> {
+    let inner = match table.get("orchestrator") {
+        None => return Ok(OrchestratorConfig::default()),
+        Some(Value::Table(inner)) => inner,
+        Some(_) => return Err(invalid("orchestrator", "must be a table")),
+    };
+    refuse_unknown(inner, &ORCHESTRATOR_KEYS, "orchestrator.")?;
+    let cli = text(inner, "orchestrator.cli")?;
+    if cli
+        .as_deref()
+        .is_some_and(|c| !ORCHESTRATOR_CLIS.contains(&c))
+    {
+        return Err(invalid(
+            "orchestrator.cli",
+            "must be \"agy\", \"claude\" or \"opencode\"",
+        ));
+    }
+    let model = text(inner, "orchestrator.model")?;
+    Ok(OrchestratorConfig { cli, model })
+}
+
+fn theme(table: &Table) -> Result<String, ConfigError> {
+    let wrong = || {
+        invalid(
+            "theme",
+            "must be \"foundry\", \"phosphor\", \"ice\" or \"crimson\"",
+        )
+    };
+    match table.get("theme") {
+        None => Ok("foundry".to_string()),
+        Some(Value::String(name)) if FOUNDRY_THEME_NAMES.contains(&name.as_str()) => {
+            Ok(name.clone())
+        }
+        Some(_) => Err(wrong()),
+    }
+}
+
+fn toggle(table: &Table, key: &'static str, default: bool) -> Result<bool, ConfigError> {
+    match table.get(local(key)) {
+        None => Ok(default),
+        Some(Value::Boolean(on)) => Ok(*on),
+        Some(_) => Err(invalid(key, "must be true or false")),
+    }
+}
+
 /// `source` with `name` in `table` (the top level when `None`) set to `value`,
 /// or removed, leaving every other line as it was.
 fn edited(source: &str, table: Option<&str>, name: &str, value: Option<&str>) -> String {
@@ -505,6 +578,12 @@ impl FactoryConfig {
                 Some(_) => return Err(invalid("auto_merge", "must be true or false")),
             },
             models: models(&table)?,
+            orchestrator: orchestrator(&table)?,
+            theme: theme(&table)?,
+            show_bubbles: toggle(&table, "show_bubbles", defaults.show_bubbles)?,
+            show_trails: toggle(&table, "show_trails", defaults.show_trails)?,
+            show_packets: toggle(&table, "show_packets", defaults.show_packets)?,
+            auto_assign: toggle(&table, "auto_assign", defaults.auto_assign)?,
             max_workers: small("max_workers", defaults.max_workers, MAX_WORKERS)?,
             token_budget: number(&table, "token_budget", TOKEN_BUDGET)?
                 .map_or(defaults.token_budget, |v| v as u64),
@@ -568,13 +647,34 @@ impl FactoryConfig {
             }
             let rendered = (value != DEFAULT_MODEL_CHOICE).then(quoted);
             (Some("models"), role, rendered)
-        } else if ["sign_in", "agy_permissions"].contains(&key) {
+        } else if let Some(field) = key.strip_prefix("orchestrator.") {
+            if !ORCHESTRATOR_KEYS.contains(&field) {
+                return Err(ConfigError::UnknownKey(key.to_string()));
+            }
+            let rendered = (value != DEFAULT_MODEL_CHOICE).then(quoted);
+            (Some("orchestrator"), field, rendered)
+        } else if ["sign_in", "agy_permissions", "theme"].contains(&key) {
             (None, key, Some(quoted()))
-        } else if key == "auto_merge" {
+        } else if key == "auto_merge" || TOGGLES.contains(&key) {
             let on = match value {
-                "on" => true,
-                "off" => false,
-                _ => return Err(invalid("auto_merge", "must be on or off")),
+                "on" | "true" => true,
+                "off" | "false" => false,
+                _ => {
+                    return Err(invalid(
+                        if key == "auto_merge" {
+                            "auto_merge"
+                        } else if key == "show_bubbles" {
+                            "show_bubbles"
+                        } else if key == "show_trails" {
+                            "show_trails"
+                        } else if key == "show_packets" {
+                            "show_packets"
+                        } else {
+                            "auto_assign"
+                        },
+                        "must be on or off",
+                    ));
+                }
             };
             (None, key, Some(on.to_string()))
         } else if let Some(number) = NUMBERS.iter().find(|n| **n == key) {

@@ -50,6 +50,13 @@ pub fn run_add_agent_for_session(
     Ok(result.and_then(|mut agents| agents.pop()))
 }
 
+pub fn run_foundry_orchestrator_picker(
+    installed: Option<HashMap<String, bool>>,
+    loader: Option<ModelLoader>,
+) -> Result<Option<AgentSpec>, std::io::Error> {
+    run_add_agent_for_session(installed, loader, true)
+}
+
 fn run_app_in_terminal(app: &mut WizardApp) -> Result<Option<Vec<AgentSpec>>, std::io::Error> {
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = std::io::stdout();
