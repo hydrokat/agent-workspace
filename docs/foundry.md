@@ -362,6 +362,7 @@ checks run only when `confirmed_by` is set:
 ```toml
 confirmed_by = "you"
 timeout_secs = 900
+network = false # default; set true only when tests need remote access
 test = [["cargo", "test"]]
 lint = [["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]]
 ```
@@ -369,6 +370,52 @@ lint = [["cargo", "clippy", "--all-targets", "--", "-D", "warnings"]]
 Without the file, CI is the only check. A file that is unconfirmed, a link,
 over 64 KiB, has an unknown key, or runs a shell stops the task with a
 question, since no coder can fix it.
+
+#### Host check sandbox and limits
+
+Foundry host checks run inside an operating system sandbox (`sandbox-exec` on
+macOS, `bwrap` on Linux):
+
+- **Allowed writes:** the task worktree, a per-run private temporary folder
+  (outside the worktree), and narrow build caches (`~/.cargo/registry`,
+  `~/.cargo/git`, `~/.npm`, `~/.cache/{pip,go-build,yarn,pnpm}`). `~/.cargo/bin`,
+  the worktree's `.factory` and `.git` file, and the repository's shared `.git`
+  folder stay read-only. `~/.cargo/config{,.toml}` and
+  `~/.cargo/credentials{,.toml}` are blocked.
+- **Blocked reads and IPC:** the rest of your home folder (including `~/.ssh`,
+  `~/.config/gh`, and `~/.local/share`), macOS keychain/LaunchServices/AppleEvents/
+  pasteboard Mach services, and Unix domain sockets (such as the SSH agent
+  socket). Toolchains (`~/.rustup`, `~/.cargo/bin`, `~/.nvm`, `~/.pyenv`,
+  `~/.local/bin`, `~/.asdf`, `~/.volta`, `~/.fnm`) are mounted read-only.
+- **Network:** off by default (`network = false`), allowing only loopback
+  (`127.0.0.1` / `::1`). Set `network = true` in `.factory/checks.toml` only
+  when checks must download dependencies, connect to a remote test server, or
+  test connectivity.
+- **No working sandbox:** if the runtime probe detects no working sandbox
+  (for example on Windows, or on Linux where `bwrap` is missing or blocked by
+  user-namespace policy), the Foundry does not block the task. It runs the
+  checks unsandboxed, records `sandbox=unsandboxed` in `sandbox.log` and the
+  `delivery.checks` audit event, and posts a `StatusNote` warning card.
+- **Timeouts:** kill the whole process group inside the sandbox.
+- **Audit and failure hints:** each run records `sandboxed`, `sandbox`, and
+  `network` in `sandbox.log` and the `delivery.checks` audit event. Failures
+  matching permission/sandbox errors include a `[sandbox]` hint so a coder is
+  not asked to rewrite honest code.
+
+**Known limits and history:**
+
+- Releases **`v1.35.0` through `v2.3.0`** ran Foundry host checks unsandboxed.
+- The **staging probe** (`verify.rs`, running your command on merged code) and
+  deprecated **Factory Mode** checks still run unsandboxed.
+- macOS `sandbox-exec` is deprecated by Apple (still enforced on macOS 27),
+  uses no PID namespace (so a `setsid()`-detached grandchild can outlive a
+  timeout kill), and relies on path/Mach denials rather than a full mount
+  namespace.
+- Linux `bwrap` may be missing or restricted by unprivileged user namespace
+  settings (e.g. AppArmor). Live Linux `bwrap` execution still needs verification
+  on a Linux host or CI runner.
+- Windows has no OS check sandbox yet.
+- The live Foundry canary has not run yet (see [Live canary](#live-canary)).
 
 ### Verifying staging
 

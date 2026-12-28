@@ -102,6 +102,7 @@
   ".agent-workspace/tandem/src/factory/workflow/schema.rs",
   ".agent-workspace/tandem/src/factory/workflow/validate.rs",
   ".agent-workspace/tandem/src/factory/workspace.rs",
+  ".agent-workspace/tandem/src/foundry/checks_sandbox.rs",
   ".agent-workspace/tandem/src/foundry/config.rs",
   ".agent-workspace/tandem/src/foundry/forge/gh.rs",
   ".agent-workspace/tandem/src/foundry/forge/glab.rs",

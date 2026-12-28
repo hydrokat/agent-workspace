@@ -520,13 +520,19 @@ By default CI is the only check. To also run your tests before every push, write
 ```toml
 confirmed_by = "you"
 timeout_secs = 900
+network = false # default (loopback only); set true only when needed
 test = [["npm", "test"]]
 lint = [["npm", "run", "lint"]]
 ```
 
-> **Know the risk.** These commands run code an agent has just written, as you, with no
-> sandbox: a bad test could use your logins or files. Leave the file out for code you
-> would not run yourself, and let CI do the checking.
+> **Sandbox limits.** On macOS (`sandbox-exec`) and Linux (`bwrap`), Foundry host
+> checks run in an OS sandbox with read-only access to toolchains, write access
+> only to the worktree, a private temp folder and named build caches, blocked
+> home/keychain/Unix-socket access, and outbound network off by default. If no
+> working sandbox exists (e.g. Windows or Linux without `bwrap`), checks run
+> unsandboxed with a visible warning and audit record. Releases `v1.35.0`–`v2.3.0`
+> ran checks unsandboxed; the staging probe and deprecated Factory Mode still do.
+> See [`docs/foundry.md`](docs/foundry.md#host-check-sandbox-and-limits).
 
 #### All commands
 

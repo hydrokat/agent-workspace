@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [2.3.1] — 2026-12-28
+
+Security fix: isolates Foundry host checks inside an OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux) with outbound network off by default. **Version impact: Patch.**
+
+### Fixed
+
+- **Foundry host check isolation (Security, Version impact: Patch)**: host checks defined in `.factory/checks.toml` now run inside `sandbox-exec` (macOS) or `bwrap` (Linux) via the new `checks_sandbox` module. Checks can write only to the worktree, a private temp folder, and named build caches (`~/.cargo`, `~/.npm`, `~/.cache/{pip,go-build,yarn,pnpm}`); `.factory`, `.git`, and the shared git dir stay read-only; the rest of `HOME` (including `~/.ssh`, `~/.config/gh`, and `~/.cargo/credentials{,.toml}`), macOS keychain Mach services, and Unix domain sockets are blocked. Outbound network is off by default (loopback allowed); opt in with `network = true` in `.factory/checks.toml` only when needed. Each run records `sandboxed`, `sandbox`, and `network` in `sandbox.log` and the `delivery.checks` audit event; sandbox-denial failures include a `[sandbox]` hint; timeouts kill the entire process group. When no working sandbox exists on a host, checks run unsandboxed with a `StatusNote` warning card and audit flag rather than blocking. Note: `v1.35.0`–`v2.3.0` ran host checks unsandboxed; the staging probe and deprecated Factory Mode still do.
+
 ## [2.3.0] — 2026-12-27
 
 Adds Foundry CLI Orchestrator mode (`./run.sh --foundry`), the 62-tool Foundry MCP control plane, KB/spec/sprint CRUD skills (`/kb-add`, `/kb-ask`, `/kb-forget`, `/tandem-mode`, `/foundry-orchestrator`, `/build`), the redesigned 6-room Foundry Ratatui dashboard with 3-way MCP/mouse/keyboard sync, and the Tandem-mode **Specs & Sprints** browser window with review comments and a sidebar separator. **Version impact: Minor.**
