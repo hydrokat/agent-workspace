@@ -69,6 +69,31 @@ pub struct CommandWrap {
     pub env_overrides: Vec<(String, String)>,
 }
 
+/// Runs a sandbox self-probe command in a cleared environment carrying only `PATH`
+/// and the wrapper's overrides. Lives in the broker so Foundry modules stay spawn-free.
+pub fn run_probe_command(
+    wrapped: &CommandWrap,
+    cwd: &Path,
+    capture_stdout: bool,
+) -> std::io::Result<std::process::Output> {
+    let mut cmd = Command::new(&wrapped.program);
+    cmd.args(&wrapped.args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(wrapped.env_overrides.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::null());
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
+    }
+    cmd.output()
+}
+
 pub type CheckWrapper<'a> = dyn Fn(&[String]) -> Result<CommandWrap, String> + 'a;
 
 pub fn run_checks(

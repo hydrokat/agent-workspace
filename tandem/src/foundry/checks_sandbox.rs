@@ -7,11 +7,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use crate::factory::broker::checks::{CommandWrap, run_probe_command};
 use crate::foundry::runner::tree_guard::RunGuard;
 
 const SEATBELT_BIN: &str = "/usr/bin/sandbox-exec";
@@ -282,11 +282,7 @@ fn verify_sandbox_enforcement(kind: SandboxKind) -> SandboxStatus {
             &[cat.to_string(), sentinel.to_string_lossy().into_owned()],
         )
         .map_err(|e| format!("failed to build {} deny probe: {e}", kind.label()))?;
-        let deny_out = probe_command(&deny_wrapped, &worktree)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("{} probe spawn failed: {e}", kind.label()))?;
+        let deny_out = run_probe_output(&deny_wrapped, &worktree, true)?;
         if deny_out.status.success() || !deny_out.stdout.is_empty() {
             return Err(format!(
                 "{} did not block reading a denied path inside a writable cache",
@@ -325,25 +321,22 @@ fn verify_sandbox_enforcement(kind: SandboxKind) -> SandboxStatus {
     }
 }
 
-fn probe_command(wrapped: &WrappedCommand, cwd: &Path) -> Command {
-    let mut cmd = Command::new(&wrapped.program);
-    cmd.args(&wrapped.args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(wrapped.env_overrides.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null());
-    if let Some(path) = std::env::var_os("PATH") {
-        cmd.env("PATH", path);
-    }
-    cmd
+fn run_probe_output(
+    wrapped: &WrappedCommand,
+    cwd: &Path,
+    capture_stdout: bool,
+) -> Result<std::process::Output, String> {
+    let cmd = CommandWrap {
+        program: wrapped.program.clone(),
+        args: wrapped.args.clone(),
+        env_overrides: wrapped.env_overrides.clone(),
+    };
+    run_probe_command(&cmd, cwd, capture_stdout)
+        .map_err(|e| format!("{} probe spawn failed: {e}", wrapped.program.display()))
 }
 
 fn run_probe_cmd(wrapped: &WrappedCommand, cwd: &Path) -> Result<std::process::ExitStatus, String> {
-    probe_command(wrapped, cwd)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("{} probe spawn failed: {e}", wrapped.program.display()))
+    run_probe_output(wrapped, cwd, false).map(|out| out.status)
 }
 
 pub fn wrap(
