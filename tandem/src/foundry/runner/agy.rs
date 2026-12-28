@@ -290,8 +290,10 @@ fn error_code(why: &str) -> &'static str {
     let has = |parts: &[&str]| parts.iter().any(|part| why.contains(part));
     if has(&["authentication"]) {
         "agy_signed_out"
-    } else if has(&["quota", "resource_exhausted", "rate limit", "usage limit"]) {
+    } else if has(&["quota", "resource_exhausted", "usage limit"]) {
         "agy_quota"
+    } else if has(&["rate limit", "too many requests"]) {
+        "agy_rate_limit"
     } else if has(&["invalid model selection"]) {
         "agy_model"
     } else {

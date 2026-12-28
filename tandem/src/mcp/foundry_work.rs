@@ -390,7 +390,16 @@ pub async fn call_tool<D: FoundryDb>(
                 retry_count: 0,
                 review_rounds: 0,
                 repo_id: args.repo_id,
-                room_id: args.room_id.map(|r| r.to_ascii_uppercase()),
+                room_id: match args.room_id {
+                    Some(r) => {
+                        let up = r.to_ascii_uppercase();
+                        if !crate::foundry::store::models::FOUNDRY_ROOMS.contains(&up.as_str()) {
+                            return Err((ERR_INVALID_PARAMS, format!("invalid room {r:?}")));
+                        }
+                        Some(up)
+                    }
+                    None => None,
+                },
                 assignee: args.assignee,
             };
             repo.put(task.clone()).await.map_err(internal)?;
@@ -503,7 +512,16 @@ pub async fn call_tool<D: FoundryDb>(
                 progress_pct: 0,
                 resolved_at: None,
                 repo_id: args.repo_id,
-                room_id: args.room_id.map(|r| r.to_ascii_uppercase()),
+                room_id: match args.room_id {
+                    Some(r) => {
+                        let up = r.to_ascii_uppercase();
+                        if !crate::foundry::store::models::FOUNDRY_ROOMS.contains(&up.as_str()) {
+                            return Err((ERR_INVALID_PARAMS, format!("invalid room {r:?}")));
+                        }
+                        Some(up)
+                    }
+                    None => None,
+                },
                 priority: args.priority.or_else(|| Some("P1".to_string())),
             };
             repo.put(q.clone()).await.map_err(internal)?;
@@ -647,6 +665,12 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_activity_update" => {
             let args: ActivityUpdateArgs = parse_args(raw_args)?;
+            if !args.id.starts_with("act-") {
+                return Ok(err_json(
+                    json!({ "error": "protected_record", "id": args.id }),
+                    redaction,
+                ));
+            }
             let Some(mut row) = repo.get::<AuditRecord>(&args.id).await.map_err(internal)? else {
                 return Ok(err_json(
                     json!({ "error": "not_found", "id": args.id }),
@@ -663,6 +687,12 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_activity_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
+            if !args.id.starts_with("act-") {
+                return Ok(err_json(
+                    json!({ "error": "protected_record", "id": args.id }),
+                    redaction,
+                ));
+            }
             repo.delete::<AuditRecord>(&args.id)
                 .await
                 .map_err(internal)?;
@@ -688,14 +718,15 @@ pub async fn call_tool<D: FoundryDb>(
             if let Some(ws) = workspace {
                 for disc in discover(ws) {
                     if !stored.iter().any(|r| r.id == disc.name) {
+                        let branch = crate::foundry::tui::detect_git_branch(&disc.path);
                         stored.push(RepoRecord {
                             id: disc.name.clone(),
                             name: disc.name,
                             path: disc.path.to_string_lossy().into_owned(),
                             stack: "Unknown".to_string(),
-                            branch: "main".to_string(),
+                            branch,
                             color: "#33e6ff".to_string(),
-                            ci_status: "PASS".to_string(),
+                            ci_status: "UNKNOWN".to_string(),
                             is_symlink: disc.path != ws,
                         });
                     }
@@ -719,7 +750,7 @@ pub async fn call_tool<D: FoundryDb>(
                 stack: args.stack.unwrap_or_else(|| "Unknown".to_string()),
                 branch: args.branch.unwrap_or_else(|| "main".to_string()),
                 color: args.color.unwrap_or_else(|| "#33e6ff".to_string()),
-                ci_status: "PASS".to_string(),
+                ci_status: "UNKNOWN".to_string(),
                 is_symlink: true,
             };
             repo.put(rec.clone()).await.map_err(internal)?;

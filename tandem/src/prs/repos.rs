@@ -77,9 +77,9 @@ pub fn link_codebase_repo(
     };
     let target_canon = std::fs::canonicalize(&target)
         .map_err(|_| format!("target path does not exist: {}", raw_target.display()))?;
-    if !target_canon.is_dir() {
+    if !target_canon.is_dir() || !target_canon.join(".git").exists() {
         return Err(format!(
-            "target is not a directory: {}",
+            "target must be a git repository directory: {}",
             target_canon.display()
         ));
     }
@@ -110,6 +110,11 @@ pub fn link_codebase_repo(
         ));
     }
     let link_root = ws_canon.join("codebase-symlinks");
+    if let Ok(meta) = std::fs::symlink_metadata(&link_root)
+        && meta.file_type().is_symlink()
+    {
+        return Err("refusing to write inside symlinked codebase-symlinks directory".to_string());
+    }
     std::fs::create_dir_all(&link_root)
         .map_err(|e| format!("cannot create codebase-symlinks directory: {e}"))?;
     let dest = link_root.join(&name);

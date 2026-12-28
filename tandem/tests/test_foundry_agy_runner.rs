@@ -456,6 +456,10 @@ async fn a_change_the_agent_may_not_make_fails_the_run() {
             "printf '[core]\\n\\tfsmonitor = x\\n' >> \"$TOP/work/.git/config\"",
         ),
         (
+            "branch pushRemote",
+            "printf '[branch \"t2\"]\\n\\tpushRemote = evil\\n' >> \"$TOP/work/.git/config\"",
+        ),
+        (
             "another worktree",
             "echo x > \"$TOP/work/.factory/worktrees/t2/b.rs\"",
         ),
@@ -625,16 +629,24 @@ async fn a_rejected_key_moves_the_run_to_agy() {
 #[tokio::test]
 async fn nothing_else_moves_the_run_to_agy() {
     let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "run_command", "input": {}}]}});
-    for lines in [
-        vec![error("quota")],
-        vec![error("sdk_error")],
-        vec![call, error("key_rejected")],
-    ] {
+    for lines in [vec![error("sdk_error")], vec![call, error("key_rejected")]] {
         let desk = Desk::with_sdk(&lines);
         let (_, end) = desk.coder(&done()).await;
         assert_eq!(end.status, RunStatus::Failed);
         assert!(desk.read("args.txt").is_empty(), "{lines:?}");
     }
+}
+
+#[tokio::test]
+async fn quota_moves_coder_to_agy_with_reason() {
+    let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "run_command", "input": {}}]}});
+    let desk = Desk::with_sdk(&[call, error("quota")]);
+    let (_, end) = desk.coder(&done()).await;
+    assert_eq!(end.status, RunStatus::Success);
+    let (route, reason) = desk.route().await;
+    assert_eq!(route, "agy");
+    assert!(reason.contains("quota is used up"), "{reason}");
+    assert!(!desk.read("env.txt").contains("gemini-secret"));
 }
 
 #[tokio::test]

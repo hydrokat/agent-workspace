@@ -85,6 +85,17 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     .await;
     assert!(bad_link["error"].is_object());
 
+    let non_git = call_tool(
+        &repo,
+        orch(),
+        Some(&ws),
+        "foundry_repo_add",
+        json!({ "path": sibling, "name": "api-service" }),
+    )
+    .await;
+    assert!(non_git["error"].is_object());
+    std::fs::create_dir_all(sibling.join(".git")).unwrap();
+
     let added = call_tool(
         &repo,
         orch(),
@@ -95,6 +106,26 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     .await;
     assert_eq!(added["result"]["isError"], false, "{added}");
     assert!(ws.join("codebase-symlinks/api-service").is_symlink());
+    assert!(
+        !format!(
+            "{:?}",
+            tandem::foundry::tui::dashboard::DashboardEffect::SaveGeminiKey(
+                "secret-key-123".into()
+            )
+        )
+        .contains("secret-key-123")
+    );
+    let sym_logs = ws.join("sym-logs");
+    let target_dir = tmp.join("victim-dir");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let victim = target_dir.join("keep.txt");
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&target_dir, &sym_logs).unwrap();
+    assert_eq!(
+        tandem::foundry::tui::clear_factory_logs(&sym_logs).unwrap(),
+        0
+    );
+    assert!(victim.exists());
 
     let worker_spawn = call_tool(
         &repo,
@@ -265,8 +296,14 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     )
     .await;
     assert_eq!(bad_set["result"]["isError"], true);
+    assert!(
+        bad_set["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("user_confirmation_required")
+    );
 
-    call_tool(
+    let spoof_ci = call_tool(
         &repo,
         orch(),
         Some(&ws),
@@ -274,7 +311,12 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
         json!({ "id": "PR-2", "ci_status": "PASS" }),
     )
     .await;
-    call_tool(
+    assert!(
+        spoof_ci["error"].is_object(),
+        "ci_status must be rejected: {spoof_ci}"
+    );
+
+    let agent_approve = call_tool(
         &repo,
         orch(),
         Some(&ws),
@@ -282,15 +324,13 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
         json!({ "id": "PR-2" }),
     )
     .await;
-    let good_set = call_tool(
-        &repo,
-        orch(),
-        Some(&ws),
-        "foundry_pr_merge_set",
-        json!({ "merge_set": "SET-AUTH" }),
-    )
-    .await;
-    assert_eq!(good_set["result"]["isError"], false, "{good_set}");
+    assert_eq!(agent_approve["result"]["isError"], true);
+    assert!(
+        agent_approve["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("user_confirmation_required")
+    );
 
     let tui = call_tool(
         &repo,

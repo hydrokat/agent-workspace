@@ -105,6 +105,8 @@ fn started(id: &str, task: &str) -> WorkerRunRecord {
         cost_usd: 0.0,
         log_path: None,
         failure_kind: None,
+        route: None,
+        cost_source: None,
     }
 }
 

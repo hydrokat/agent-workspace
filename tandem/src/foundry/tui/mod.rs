@@ -294,6 +294,9 @@ impl Runtime {
 
     /// Follows pull requests and CI runs with `gh` and `glab` until shutdown.
     pub fn start_polling(&mut self) {
+        if self.poller.is_some() {
+            return;
+        }
         let runners = Runners {
             gh: crate::prs::default_runner(),
             glab: glab::default_runner(),
@@ -769,6 +772,9 @@ impl RemoteRuntime {
     }
 
     pub fn start_polling(&mut self) {
+        if self.poller.is_some() {
+            return;
+        }
         let runners = Runners {
             gh: crate::prs::default_runner(),
             glab: glab::default_runner(),
@@ -816,6 +822,9 @@ impl RemoteRuntime {
         workers: Arc<WorkerRunner<RemoteDb, R>>,
         code: PathBuf,
     ) -> Option<String> {
+        if self.supervisor.is_some() {
+            return None;
+        }
         let git = Arc::new(GitManager::new(
             code.clone(),
             factory_root(&self.workspace),
@@ -1205,6 +1214,80 @@ pub fn run_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), Found
     runtime.block_on(serve_dashboard(workspace, reduced_motion))
 }
 
+/// Reads the current git branch of `repo_path`, returning `"unknown"` if it
+/// cannot be determined rather than guessing `"main"`.
+pub fn detect_git_branch(repo_path: &Path) -> String {
+    let git = GitManager::new(repo_path.to_path_buf(), repo_path.to_path_buf(), SystemGit);
+    git.current_branch()
+        .ok()
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Discovers repositories in `workspace` and `codebase-symlinks/` without
+/// requiring manual registration, deriving CI status from stored pull requests.
+pub fn discover_repos_for_snapshot(
+    workspace: &Path,
+    existing: &std::collections::BTreeMap<String, RepoRecord>,
+    prs: &std::collections::BTreeMap<String, PullRequestRecord>,
+) -> std::collections::BTreeMap<String, RepoRecord> {
+    let mut repos = existing.clone();
+    for disc in crate::prs::repos::discover(workspace) {
+        if repos.contains_key(&disc.name) {
+            continue;
+        }
+        let ci_status = prs
+            .values()
+            .filter(|pr| pr.repo_id.as_deref() == Some(disc.name.as_str()))
+            .map(|pr| pr.ci_status.as_str())
+            .find(|s| !s.is_empty())
+            .unwrap_or("UNKNOWN")
+            .to_string();
+        let branch = detect_git_branch(&disc.path);
+        repos.insert(
+            disc.name.clone(),
+            RepoRecord {
+                id: disc.name.clone(),
+                name: disc.name,
+                path: disc.path.to_string_lossy().into_owned(),
+                stack: "Unknown".to_string(),
+                branch,
+                color: "#33e6ff".to_string(),
+                ci_status,
+                is_symlink: disc.path != workspace,
+            },
+        );
+    }
+    repos
+}
+
+/// Removes plain (non-symlink) files directly under `logs_dir`.
+pub fn clear_factory_logs(logs_dir: &Path) -> Result<usize, std::io::Error> {
+    let Ok(dir_meta) = std::fs::symlink_metadata(logs_dir) else {
+        return Ok(0);
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Ok(0);
+    }
+    let Ok(entries) = std::fs::read_dir(logs_dir) else {
+        return Ok(0);
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        std::fs::remove_file(&path)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 #[cfg(unix)]
 async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
     use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
@@ -1221,13 +1304,28 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
         crate::store_cmd::spawn_service,
     )
     .await?;
-    let runtime = RemoteRuntime::start(workspace, client).await?;
+    let mut runtime = RemoteRuntime::start(workspace, client).await?;
     let mut events = runtime.subscribe();
     let repo = runtime.repo().clone();
     let factory_dir = factory_root(workspace);
     let mut dash = FoundryDashboard::new(runtime.config.clone(), reduced_motion);
     dash.budget = runtime.budget();
-    dash.load(load_snapshot(&repo).await?);
+    let mut snap = load_snapshot(&repo).await?;
+    snap.repos = discover_repos_for_snapshot(workspace, &snap.repos, &snap.prs);
+    dash.load(snap);
+    for notice in runtime.take_notices() {
+        dash.notice = Some(notice);
+    }
+    runtime.start_polling();
+    let executor = Arc::new(runtime.executor());
+    match executor.code_repository() {
+        Ok(code) => {
+            if let Some(warning) = runtime.start_supervisor(executor.workers(), code) {
+                dash.notice = Some(warning);
+            }
+        }
+        Err(reason) => dash.notice = Some(format!("No task will be started: {reason}")),
+    }
 
     let sampler = TelemetrySampler::new();
     sampler.spawn_background();
@@ -1279,11 +1377,54 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         }
                     }
                     DashboardEffect::ConfirmSetting { target } => {
+                        use crate::foundry::runner::agy::AgyPermissions;
+                        use crate::foundry::runner::settings::Confirmation;
+                        let user = Actor {
+                            kind: ActorKind::User,
+                            id: "dashboard".to_string(),
+                        };
                         if target == "auto_merge" {
                             let next = if dash.config.auto_merge { "off" } else { "on" };
                             if let Ok(updated) = FactoryConfig::set(&factory_dir, "auto_merge", next) {
+                                let conf_id = Confirmation::AutoMerge.id();
+                                if next == "on" {
+                                    let _ = repo
+                                        .put(AuditRecord {
+                                            id: conf_id,
+                                            at: repo.now(),
+                                            actor: user,
+                                            action: "settings.confirm".to_string(),
+                                            subject: "auto_merge".to_string(),
+                                            details: serde_json::json!({ "value": "on" }),
+                                        })
+                                        .await;
+                                } else {
+                                    let _ = repo.delete::<AuditRecord>(&conf_id).await;
+                                }
                                 dash.config = updated;
                                 dash.notice = Some(format!("auto_merge = {next}"));
+                            }
+                        } else if target == "agy_permissions_auto" || target == "agy_permissions_skip" {
+                            let (mode, perm) = if target == "agy_permissions_auto" {
+                                ("auto", AgyPermissions::Auto)
+                            } else {
+                                ("skip", AgyPermissions::Skip)
+                            };
+                            if let Ok(updated) =
+                                FactoryConfig::set(&factory_dir, "agy_permissions", mode)
+                            {
+                                let _ = repo
+                                    .put(AuditRecord {
+                                        id: Confirmation::AgyPermissions(perm).id(),
+                                        at: repo.now(),
+                                        actor: user,
+                                        action: "settings.confirm".to_string(),
+                                        subject: "agy_permissions".to_string(),
+                                        details: serde_json::json!({ "value": mode }),
+                                    })
+                                    .await;
+                                dash.config = updated;
+                                dash.notice = Some(format!("agy_permissions = {mode}"));
                             }
                         }
                     }
@@ -1330,10 +1471,9 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         }
                     }
                     DashboardEffect::ApprovePr { pr_id } => {
-                        if let Ok(Some(mut pr)) = repo.get::<PullRequestRecord>(&pr_id).await {
-                            pr.review_status = "APPROVED".into();
-                            let _ = repo.put(pr).await;
-                        }
+                        dash.notice = Some(format!(
+                            "Approval for {pr_id} must go through the live review/merge gate as a user action."
+                        ));
                     }
                     DashboardEffect::MergePr { pr_id } => {
                         dash.notice = Some(format!(
@@ -1347,15 +1487,16 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     }
                     DashboardEffect::LinkRepo { path } => {
                         match crate::prs::repos::link_codebase_repo(workspace, Path::new(&path), None) {
-                            Ok((name, _linked)) => {
+                            Ok((name, linked)) => {
+                                let branch = detect_git_branch(&linked);
                                 let rec = RepoRecord {
                                     id: name.clone(),
                                     name,
                                     path,
                                     stack: String::new(),
-                                    branch: "main".into(),
+                                    branch,
                                     color: "#33e6ff".into(),
-                                    ci_status: "PASS".into(),
+                                    ci_status: "UNKNOWN".into(),
                                     is_symlink: true,
                                 };
                                 let _ = repo.put(rec).await;
@@ -1366,8 +1507,83 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             }
                         }
                     }
+                    DashboardEffect::SaveGeminiKey(key_val) => {
+                        use crate::foundry::runner::gemini_key::{GeminiKey, system_store};
+                        let key_store = system_store();
+                        let saved = GeminiKey::parse(&key_val).and_then(|k| key_store.save(&k));
+                        match saved {
+                            Ok(()) => {
+                                let _ = FactoryConfig::set(&factory_dir, "gemini_sdk_enabled", "on")
+                                    .map(|u| dash.config = u);
+                                dash.gemini_key_status = "key saved".into();
+                                dash.notice = Some("Gemini API key saved (never written to files or logs).".into());
+                                let _ = repo
+                                    .audit(
+                                        Actor {
+                                            kind: ActorKind::User,
+                                            id: "user".into(),
+                                        },
+                                        crate::foundry::runner::provider::KEY_CHANGED,
+                                        "gemini_api_key",
+                                        json!({ "set": true }),
+                                    )
+                                    .await;
+                            }
+                            Err(err) => {
+                                dash.notice = Some(format!(
+                                    "Could not save key ({err}). Set GEMINI_API_KEY in your environment."
+                                ));
+                            }
+                        }
+                    }
+                    DashboardEffect::ClearGeminiKey => {
+                        use crate::foundry::runner::gemini_key::system_store;
+                        let key_store = system_store();
+                        match key_store.remove() {
+                            Ok(()) => {
+                                let _ = FactoryConfig::set(&factory_dir, "gemini_sdk_enabled", "off")
+                                    .map(|u| dash.config = u);
+                                dash.gemini_key_status = "no key".into();
+                                dash.notice = Some("Gemini API key removed.".into());
+                                let _ = repo
+                                    .audit(
+                                        Actor {
+                                            kind: ActorKind::User,
+                                            id: "user".into(),
+                                        },
+                                        crate::foundry::runner::provider::KEY_CHANGED,
+                                        "gemini_api_key",
+                                        json!({ "set": false }),
+                                    )
+                                    .await;
+                            }
+                            Err(err) => {
+                                dash.notice = Some(format!("Could not remove key: {err}"));
+                            }
+                        }
+                    }
+                    DashboardEffect::ToggleAgyProvider(enabled) => {
+                        let val = if enabled { "on" } else { "off" };
+                        if let Ok(updated) = FactoryConfig::set(&factory_dir, "agy_enabled", val) {
+                            dash.config = updated;
+                            dash.notice = Some(if enabled {
+                                "agy enabled. Run `agy login` in a terminal if not signed in.".into()
+                            } else {
+                                "agy disabled.".into()
+                            });
+                        }
+                    }
                     DashboardEffect::ResetFactory => {
-                        dash.notice = Some("Reset confirmed; logs cleared.".into());
+                        match clear_factory_logs(&factory_dir.join("logs")) {
+                            Ok(count) => {
+                                dash.notice = Some(format!(
+                                    "Reset confirmed; cleared {count} log file(s)."
+                                ));
+                            }
+                            Err(err) => {
+                                dash.notice = Some(format!("Reset failed clearing logs: {err}"));
+                            }
+                        }
                     }
                     DashboardEffect::None => {}
                 }
@@ -1391,7 +1607,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
         DisableMouseCapture
     );
     let _ = terminal.show_cursor();
-    drop(events);
+    drop((executor, events));
     runtime.shutdown().await;
     result
 }

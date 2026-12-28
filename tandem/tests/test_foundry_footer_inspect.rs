@@ -62,6 +62,8 @@ fn run(id: &str, task: &str, sprint: &str, tokens: u64, cost: f64) -> WorkerRunR
         cost_usd: cost,
         log_path: None,
         failure_kind: None,
+        route: None,
+        cost_source: None,
     }
 }
 

@@ -375,6 +375,9 @@ fn ledger(
         cache_write_tokens: 1,
         cost_usd: cost,
         at,
+        route: None,
+        cost_source: None,
+        price_checked_on: None,
     }
 }
 

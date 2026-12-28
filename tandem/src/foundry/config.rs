@@ -13,6 +13,7 @@ use toml::{Table, Value};
 use super::orchestrator::staging::{MAX_TIMEOUT_SECS, StagingConfig, valid_url};
 use super::runner::agy::AgyPermissions;
 use super::runner::env::SignIn;
+use super::runner::prices::PriceEntry;
 use super::store::models::{FactoryState, SlotRole};
 use super::store::{guard_symlink, private_dir, private_file};
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
@@ -55,12 +56,21 @@ const NUMBERS: [&str; 4] = [
     "review_cycle_cap",
     "ci_fix_cap",
 ];
-const TOGGLES: [&str; 4] = ["show_bubbles", "show_trails", "show_packets", "auto_assign"];
+const TOGGLES: [&str; 6] = [
+    "show_bubbles",
+    "show_trails",
+    "show_packets",
+    "auto_assign",
+    "gemini_sdk_enabled",
+    "agy_enabled",
+];
 
-const KEYS: [&str; 19] = [
+const KEYS: [&str; 22] = [
     "sign_in",
     "agy_permissions",
     "auto_merge",
+    "gemini_sdk_enabled",
+    "agy_enabled",
     "models",
     "orchestrator",
     "theme",
@@ -77,6 +87,7 @@ const KEYS: [&str; 19] = [
     "checks_file",
     "ci_poll_secs",
     "staging",
+    "gemini_prices",
 ];
 const ORCHESTRATOR_KEYS: [&str; 2] = ["cli", "model"];
 const STAGING_KEYS: [&str; 4] = [
@@ -131,7 +142,7 @@ pub struct OrchestratorConfig {
     pub model: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FactoryConfig {
     pub sign_in: SignIn,
     /// What `agy` may do without asking. More than `sandboxed` also needs the user's
@@ -140,6 +151,8 @@ pub struct FactoryConfig {
     /// Whether requests that passed everything are merged without asking. It also needs
     /// the user's confirmation.
     pub auto_merge: bool,
+    pub gemini_sdk_enabled: bool,
+    pub agy_enabled: bool,
     pub models: RoleModels,
     pub orchestrator: OrchestratorConfig,
     pub theme: String,
@@ -157,6 +170,7 @@ pub struct FactoryConfig {
     /// How often the dashboard asks the forge about open requests.
     pub ci_poll_secs: u64,
     pub staging: Option<StagingSettings>,
+    pub gemini_prices: Vec<PriceEntry>,
 }
 
 impl Default for FactoryConfig {
@@ -165,6 +179,8 @@ impl Default for FactoryConfig {
             sign_in: SignIn::ApiKey,
             agy_permissions: AgyPermissions::Sandboxed,
             auto_merge: false,
+            gemini_sdk_enabled: false,
+            agy_enabled: false,
             models: RoleModels::default(),
             orchestrator: OrchestratorConfig::default(),
             theme: "foundry".to_string(),
@@ -181,6 +197,7 @@ impl Default for FactoryConfig {
             checks_file: None,
             ci_poll_secs: 30,
             staging: None,
+            gemini_prices: Vec::new(),
         }
     }
 }
@@ -334,6 +351,27 @@ fn probe_argv(table: &Table) -> Result<Option<Vec<String>>, ConfigError> {
         ));
     }
     Ok(Some(argv))
+}
+
+fn gemini_prices(table: &Table) -> Result<Vec<PriceEntry>, ConfigError> {
+    let Some(value) = table.get("gemini_prices") else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return Err(invalid("gemini_prices", "must be a list of tables"));
+    };
+    let mut entries = Vec::with_capacity(items.len());
+    for item in items {
+        let entry: PriceEntry = item
+            .clone()
+            .try_into()
+            .map_err(|e: toml::de::Error| invalid("gemini_prices", e.message()))?;
+        entry
+            .validate()
+            .map_err(|reason| invalid("gemini_prices", &reason))?;
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 fn staging(table: &Table) -> Result<StagingSettings, ConfigError> {
@@ -566,6 +604,7 @@ impl FactoryConfig {
             Some(Value::Table(inner)) => Some(staging(inner)?),
             Some(_) => return Err(invalid("staging", "must be a table")),
         };
+        let gemini_prices = gemini_prices(&table)?;
         let small = |key, default: u32, range| -> Result<u32, ConfigError> {
             Ok(number(&table, key, range)?.map_or(default, |v| v as u32))
         };
@@ -577,6 +616,8 @@ impl FactoryConfig {
                 Some(Value::Boolean(on)) => *on,
                 Some(_) => return Err(invalid("auto_merge", "must be true or false")),
             },
+            gemini_sdk_enabled: toggle(&table, "gemini_sdk_enabled", defaults.gemini_sdk_enabled)?,
+            agy_enabled: toggle(&table, "agy_enabled", defaults.agy_enabled)?,
             models: models(&table)?,
             orchestrator: orchestrator(&table)?,
             theme: theme(&table)?,
@@ -595,6 +636,7 @@ impl FactoryConfig {
             ci_poll_secs: number(&table, "ci_poll_secs", CI_POLL_SECS)?
                 .map_or(defaults.ci_poll_secs, |v| v as u64),
             staging,
+            gemini_prices,
         })
     }
 
@@ -669,6 +711,10 @@ impl FactoryConfig {
                             "show_trails"
                         } else if key == "show_packets" {
                             "show_packets"
+                        } else if key == "gemini_sdk_enabled" {
+                            "gemini_sdk_enabled"
+                        } else if key == "agy_enabled" {
+                            "agy_enabled"
                         } else {
                             "auto_assign"
                         },

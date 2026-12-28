@@ -146,7 +146,8 @@ impl RolePolicy {
             |c| matches!(c, Component::Normal(name) if PROTECTED_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d))),
         ) || rel
             .file_name()
-            .is_some_and(|name| PROTECTED_FILES.iter().any(|f| name.eq_ignore_ascii_case(f)));
+            .is_some_and(|name| PROTECTED_FILES.iter().any(|f| name.eq_ignore_ascii_case(f)))
+            || is_agents_hooks_json(rel);
         if protected {
             return deny(&format!("{path} is protected: agents may not change it"));
         }
@@ -523,13 +524,38 @@ fn check_git(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn is_agents_hooks_json(rel: &Path) -> bool {
+    let parts: Vec<_> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(name) => Some(name.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    parts
+        .windows(2)
+        .any(|w| w[0] == ".agents" && w[1] == "hooks.json")
+}
+
 fn forge_config_key(kv: &str) -> bool {
     let key = kv.split('=').next().unwrap_or(kv).to_ascii_lowercase();
     key.starts_with("credential")
         || key.starts_with("remote.")
         || key.starts_with("url.")
-        || key == "core.sshcommand"
-        || key == "core.hookspath"
+        || key.starts_with("protocol.")
+        || key.starts_with("includeif.")
+        || key.starts_with("filter.")
+        || matches!(
+            key.as_str(),
+            "core.sshcommand"
+                | "core.hookspath"
+                | "core.fsmonitor"
+                | "core.pager"
+                | "core.editor"
+                | "diff.external"
+                | "include.path"
+                | "gpg.program"
+        )
 }
 
 fn check_rm(args: &[String]) -> Result<(), String> {

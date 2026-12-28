@@ -1,6 +1,5 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use serde_json::json;
 use tandem::foundry::config::FactoryConfig;
 use tandem::foundry::store::Table;
 use tandem::foundry::store::models::*;
@@ -196,7 +195,6 @@ fn sample_snapshot() -> Snapshot {
             diff_preview: None,
         },
     );
-    let _ = json!({});
     snap.tui_state.focus_sprint = Some("SPRINT-12".into());
     snap.tui_state.focus_spec = Some("SPEC-001".into());
     snap.tui_state.focus_task = Some("task-1".into());

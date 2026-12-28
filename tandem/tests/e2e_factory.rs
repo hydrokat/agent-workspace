@@ -739,6 +739,8 @@ async fn e2e_crash_recovery_and_cleanup() {
             cost_usd: 0.0,
             log_path: None,
             failure_kind: None,
+            route: None,
+            cost_source: None,
         })
         .await
         .unwrap();

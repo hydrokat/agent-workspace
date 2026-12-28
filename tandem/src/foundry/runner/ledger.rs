@@ -6,7 +6,109 @@ use crate::foundry::store::FoundryDbError;
 use crate::foundry::store::models::{RunnerType, TokenLedgerRecord, WorkerRunRecord};
 use crate::foundry::store::repo::Repo;
 
+use super::prices::{
+    CostEstimate, PriceEntry, TokenBreakdown, builtin_gemini_prices, estimate_gemini_cost,
+};
 use super::{AgentRunRequest, RunEnd, RunnerEvent, STARTED};
+
+/// Returns the display cost for a model row, distinguishing exact Claude totals,
+/// estimated Gemini API costs, Google-plan `agy` runs, and unknown prices.
+pub fn classify_cost(model: &str, route: &str, date: &str, row: &ModelTokens) -> CostEstimate {
+    classify_cost_with_overrides(model, route, date, row, &[])
+}
+
+pub fn classify_cost_with_overrides(
+    model: &str,
+    route: &str,
+    date: &str,
+    row: &ModelTokens,
+    overrides: &[PriceEntry],
+) -> CostEstimate {
+    if route == "agy" {
+        return CostEstimate::PlanCovered;
+    }
+    if model.starts_with("gemini-") {
+        if row.cost_usd.is_finite() && row.cost_usd > 0.0 {
+            return CostEstimate::Estimated {
+                cost_usd: row.cost_usd,
+                checked_on: row
+                    .price_checked_on
+                    .clone()
+                    .unwrap_or_else(|| date.to_string()),
+            };
+        }
+        let builtin = builtin_gemini_prices();
+        return estimate_gemini_cost(
+            model,
+            date,
+            TokenBreakdown {
+                input_tokens: row.input,
+                cached_input_tokens: row.cache_read,
+                cache_write_tokens: row.cache_write,
+                output_tokens: row.output,
+                thinking_tokens: 0,
+            },
+            &builtin,
+            overrides,
+        );
+    }
+    CostEstimate::Reported {
+        cost_usd: if row.cost_usd.is_finite() {
+            row.cost_usd.max(0.0)
+        } else {
+            0.0
+        },
+    }
+}
+
+/// Fills `route`, `cost_source`, `price_checked_on`, and estimated `cost_usd` for each row.
+pub fn price_rows(rows: &mut [ModelTokens], route: &str, date: &str, overrides: &[PriceEntry]) {
+    let builtin = builtin_gemini_prices();
+    for row in rows {
+        row.route = Some(route.to_string());
+        match route {
+            "agy" => {
+                row.cost_usd = 0.0;
+                row.cost_source = Some("plan".to_string());
+                row.price_checked_on = None;
+            }
+            "sdk" => {
+                let est = estimate_gemini_cost(
+                    &row.model,
+                    date,
+                    TokenBreakdown {
+                        input_tokens: row.input,
+                        cached_input_tokens: row.cache_read,
+                        cache_write_tokens: row.cache_write,
+                        output_tokens: row.output,
+                        thinking_tokens: 0,
+                    },
+                    &builtin,
+                    overrides,
+                );
+                match est {
+                    CostEstimate::Estimated {
+                        cost_usd,
+                        checked_on,
+                    } => {
+                        row.cost_usd = cost_usd;
+                        row.cost_source = Some("estimated".to_string());
+                        row.price_checked_on = Some(checked_on);
+                    }
+                    _ => {
+                        row.cost_usd = 0.0;
+                        row.cost_source = Some("unknown".to_string());
+                        row.price_checked_on = None;
+                    }
+                }
+            }
+            _ => {
+                row.cost_source = Some("reported".to_string());
+                row.price_checked_on = None;
+            }
+        }
+    }
+}
 
 /// What one model used during a run.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -17,6 +119,9 @@ pub struct ModelTokens {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cost_usd: f64,
+    pub route: Option<String>,
+    pub cost_source: Option<String>,
+    pub price_checked_on: Option<String>,
 }
 
 impl ModelTokens {
@@ -63,6 +168,9 @@ pub async fn write_ledger<D: FoundryDb>(
                 0.0
             },
             at,
+            route: row.route.clone(),
+            cost_source: row.cost_source.clone(),
+            price_checked_on: row.price_checked_on.clone(),
         })
         .await?;
     }
@@ -82,6 +190,15 @@ pub async fn write_run<D: FoundryDb>(
         .map(|r| r.cost_usd)
         .filter(|c| c.is_finite())
         .sum();
+    let route = rows.iter().find_map(|r| r.route.clone());
+    let cost_source = if rows
+        .iter()
+        .any(|r| r.cost_source.as_deref() == Some("unknown"))
+    {
+        Some("unknown".to_string())
+    } else {
+        rows.iter().find_map(|r| r.cost_source.clone())
+    };
     repo.put(WorkerRunRecord {
         id: req.run_id.clone(),
         task: req.task.clone().unwrap_or_default(),
@@ -96,6 +213,8 @@ pub async fn write_run<D: FoundryDb>(
         cost_usd: cost.max(0.0),
         log_path,
         failure_kind: end.and_then(|e| e.failure.clone()),
+        route,
+        cost_source,
     })
     .await
 }

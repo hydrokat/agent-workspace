@@ -130,7 +130,24 @@ pub async fn release_slot<D: FoundryDb>(
     index: u32,
     task: &str,
 ) -> Result<(), OrchestratorError> {
-    repo.update::<AgentSlot>(&format!("slot-{index}"), |slot| {
+    let slot_id = match repo
+        .get::<AgentSlot>(&format!("slot-{index}"))
+        .await
+        .map_err(storage)?
+    {
+        Some(s) => s.id,
+        None => match repo
+            .list::<AgentSlot>()
+            .await
+            .map_err(storage)?
+            .into_iter()
+            .find(|s| s.slot_index == index)
+        {
+            Some(s) => s.id,
+            None => return Ok(()),
+        },
+    };
+    repo.update::<AgentSlot>(&slot_id, |slot| {
         if slot.current_task.as_deref() == Some(task) {
             slot.current_task = None;
             if slot.status == SlotStatus::Working {
@@ -199,22 +216,78 @@ pub(super) async fn ask_the_user<D: FoundryDb>(
     Ok(id)
 }
 
-/// Asks the user about a coder whose run failed, so its task does not stay in
-/// `CODING` with no agent.
-async fn report_failure<D: FoundryDb>(
+/// Asks the user about a coder whose run failed and writes the question, task
+/// transition, slot releases, and audit entry in one atomic batch.
+pub async fn report_failure<D: FoundryDb>(
     repo: &Repo<D>,
     task: &str,
     why: &str,
 ) -> Result<(), OrchestratorError> {
-    let Some(task) = repo.get::<TaskRecord>(task).await.map_err(storage)? else {
+    let Some(mut task) = repo.get::<TaskRecord>(task).await.map_err(storage)? else {
         return Ok(());
     };
+    let question_id = format!("question-{}", uuid::Uuid::new_v4().simple());
+    let detail = tail(why, MAX_DETAIL_CHARS);
+    let safe_detail = crate::factory::redact::redact(
+        detail.trim(),
+        &crate::factory::redact::RedactContext::default(),
+    )
+    .into_string();
+    let safe_why =
+        crate::factory::redact::redact(why, &crate::factory::redact::RedactContext::default())
+            .into_string();
     let reason = "The coder did not finish";
-    let question = ask_the_user(repo, &task, system(), reason, why).await?;
-    let details = json!({ "failure": why, "question": question });
-    repo.audit(system(), "supervisor.run_failed", &task.id, details)
-        .await
-        .map_err(storage)
+    let mut prompt = format!("{} {}: {reason}.", task.code, task.title);
+    if !safe_detail.is_empty() {
+        prompt.push('\n');
+        prompt.push_str(&safe_detail);
+    }
+    let question = QuestionRecord {
+        id: question_id.clone(),
+        sprint: task.sprint.clone(),
+        task: Some(task.id.clone()),
+        kind: QuestionKind::Decision,
+        prompt,
+        options: vec!["Let the Foundry try again".into(), "Leave it to me".into()],
+        answer: None,
+        kb_checked_paths: Vec::new(),
+        kb_vagueness_reason: None,
+        status: QuestionStatus::Pending,
+        actor: system(),
+        severity: Some(QuestionSeverity::Escalated),
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
+    };
+    let task_id = task.id.clone();
+    task.status = TaskStatus::BlockedUser;
+    let mut writes = vec![
+        repo.upsert_write(question).map_err(storage)?,
+        repo.upsert_write(task).map_err(storage)?,
+    ];
+    let held: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
+    for mut slot in held
+        .into_iter()
+        .filter(|s| s.current_task.as_deref() == Some(task_id.as_str()))
+    {
+        slot.status = SlotStatus::IdlePub;
+        slot.current_task = None;
+        slot.last_task = Some(task_id.clone());
+        writes.push(repo.upsert_write(slot).map_err(storage)?);
+    }
+    let at = repo.now();
+    let audit = AuditRecord {
+        id: format!("{at:020.3}-{}", uuid::Uuid::new_v4()),
+        at,
+        actor: system(),
+        action: "supervisor.run_failed".to_string(),
+        subject: task_id,
+        details: json!({ "failure": safe_why, "question": question_id }),
+    };
+    writes.push(repo.upsert_write(audit).map_err(storage)?);
+    repo.db().apply(writes).await.map_err(storage)
 }
 
 pub struct Supervisor<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> {
@@ -331,12 +404,25 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         running: &mut Option<String>,
     ) -> Result<(), OrchestratorError> {
         let state = self.repo.factory_state().await.map_err(storage)?;
+        let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
+        let despawned: Vec<u32> = slots
+            .iter()
+            .filter(|s| s.status == SlotStatus::TerminatedQuarters && s.last_task.is_some())
+            .map(|s| s.slot_index)
+            .collect();
+        if !despawned.is_empty() {
+            self.workers.checkpoint_slots(&despawned).await;
+        }
         let preempted =
             state.status == FactoryStatus::HotfixPreempt && *running != state.current_sprint;
         if (state.paused || preempted) && !runs.is_empty() {
             return self.pause(runs).await;
         }
-        if state.paused || runs.len() >= self.config.coders {
+        if state.paused {
+            return Ok(());
+        }
+        self.dispatch_spawned_slots(&slots, runs, running).await?;
+        if runs.len() >= self.config.coders {
             return Ok(());
         }
         let (FactoryStatus::ExecutingSprint | FactoryStatus::HotfixPreempt, Some(sprint)) =
@@ -374,6 +460,60 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                     self.start(runs, task_id, slot, worktree, brief);
                 }
                 Err(error) => self.refuse(&task_id, slot, error).await?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_spawned_slots(
+        &self,
+        slots: &[AgentSlot],
+        runs: &mut Runs,
+        running: &mut Option<String>,
+    ) -> Result<(), OrchestratorError> {
+        let cap = (self.config.max_workers as usize).max(1);
+        for slot in slots {
+            if runs.len() >= cap {
+                break;
+            }
+            if slot.status != SlotStatus::WakingUp {
+                continue;
+            }
+            let Some(task_id) = slot.current_task.clone() else {
+                continue;
+            };
+            let Some(task) = self
+                .repo
+                .get::<TaskRecord>(&task_id)
+                .await
+                .map_err(storage)?
+            else {
+                continue;
+            };
+            if task.status != TaskStatus::Queued {
+                continue;
+            }
+            let sprint = task.sprint.clone().unwrap_or_else(|| "adhoc".to_string());
+            let mut claimed = false;
+            self.repo
+                .update::<AgentSlot>(&slot.id, |s| {
+                    if s.status == SlotStatus::WakingUp {
+                        s.status = SlotStatus::Working;
+                        claimed = true;
+                    }
+                })
+                .await
+                .map_err(storage)?;
+            if !claimed {
+                continue;
+            }
+            let cut = self.cut(&sprint, &task).await;
+            match cut {
+                Ok(worktree) => {
+                    *running = Some(sprint);
+                    self.start(runs, task_id, slot.slot_index, worktree, None);
+                }
+                Err(error) => self.refuse(&task_id, slot.slot_index, error).await?,
             }
         }
         Ok(())
@@ -524,10 +664,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 && matches!(&outcome, Ok(run) if run.status == RunStatus::Success);
             // A worker that saved its work for a hotfix is not finished: its task
             // is not delivered.
-            let paused = repo
-                .get::<AgentSlot>(&format!("slot-{slot}"))
-                .await
-                .is_ok_and(|s| s.is_some_and(|s| s.status == SlotStatus::PausedHotfix));
+            let paused = repo.list::<AgentSlot>().await.is_ok_and(|slots| {
+                slots
+                    .iter()
+                    .any(|s| s.slot_index == slot && s.status == SlotStatus::PausedHotfix)
+            });
             let failure = match &outcome {
                 Err(why) => Some(why.as_str()),
                 Ok(run) if run.status == RunStatus::Failed && question.is_none() => {
@@ -537,8 +678,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             };
             if let Some(why) = failure
                 && !paused
+                && let Err(err) = report_failure(&repo, &task, why).await
             {
-                let _ = report_failure(&repo, &task, why).await;
+                let _ = repo
+                    .audit(
+                        system(),
+                        "supervisor.report_failure_error",
+                        &task,
+                        json!({ "error": err.to_string(), "failure": why }),
+                    )
+                    .await;
             }
             let delivery = match delivery {
                 Some(delivery) if succeeded && !paused => {

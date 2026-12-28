@@ -303,6 +303,8 @@ impl<D: FoundryDb> StagingVerifier<D> {
                 cost_usd: 0.0,
                 log_path: Some(log.display().to_string()),
                 failure_kind: None,
+                route: None,
+                cost_source: None,
             })
             .await
             .map_err(storage)?;

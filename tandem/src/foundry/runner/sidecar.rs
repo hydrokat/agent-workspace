@@ -32,8 +32,9 @@ use super::agy::{self, AgyLaunch, Said};
 use super::antigravity::{KEY_SOURCE, SdkLaunch};
 use super::env::{RUN_PREFIX, SignIn, antigravity_env, sidecar_env};
 use super::events::{CompletionOutput, ReviewOutput, completion_schema, review_schema};
-use super::ledger::{ModelTokens, usage_event, write_ledger, write_run};
+use super::ledger::{ModelTokens, price_rows, usage_event, write_ledger, write_run};
 use super::policy::{Decision, READ_ONLY_TOOLS, RolePolicy};
+use super::prices::today_iso_date;
 use super::tree_guard::{RunGuard, Snapshot, changed_outside};
 use super::{
     AgentHandle, AgentRunRequest, AgentRunner, HostCommand, OutputKind, RunControl, RunEnd,
@@ -228,12 +229,15 @@ impl<D: FoundryDb> SidecarRunner<D> {
     }
 
     pub(super) fn launching(repo: Repo<D>, config: SidecarConfig, launch: Launch) -> Self {
-        let redaction = RedactContext::from_pairs(
-            config
-                .host_env
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str())),
-        );
+        let mut pairs: Vec<(&str, &str)> = config
+            .host_env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        if let Launch::Antigravity(sdk) = &launch {
+            pairs.push((KEY_SOURCE, sdk.key_for_redaction()));
+        }
+        let redaction = RedactContext::from_pairs(pairs);
         Self {
             repo,
             launch: Arc::new(launch),
@@ -357,8 +361,45 @@ impl<D: FoundryDb> AgentRunner for SidecarRunner<D> {
         let mut args = self.config.command.args.clone();
         let mut watched = None;
         match &*self.launch {
-            Launch::Claude => {}
-            Launch::Antigravity(sdk) => sdk.prepare(&req)?,
+            Launch::Claude => {
+                if req.cwd.join(".git").exists()
+                    && let Ok(before) = look(&RunGuard {
+                        factory_dir: self.config.factory_dir.clone(),
+                        cwd: req.cwd.clone(),
+                        trees: Vec::new(),
+                    })
+                    .await
+                {
+                    watched = Some(Watched {
+                        guard: RunGuard {
+                            factory_dir: self.config.factory_dir.clone(),
+                            cwd: req.cwd.clone(),
+                            trees: Vec::new(),
+                        },
+                        before,
+                    });
+                }
+            }
+            Launch::Antigravity(sdk) => {
+                sdk.prepare(&req)?;
+                if req.cwd.join(".git").exists()
+                    && let Ok(before) = look(&RunGuard {
+                        factory_dir: self.config.factory_dir.clone(),
+                        cwd: req.cwd.clone(),
+                        trees: Vec::new(),
+                    })
+                    .await
+                {
+                    watched = Some(Watched {
+                        guard: RunGuard {
+                            factory_dir: self.config.factory_dir.clone(),
+                            cwd: req.cwd.clone(),
+                            trees: Vec::new(),
+                        },
+                        before,
+                    });
+                }
+            }
             Launch::Agy(launch) => {
                 AgyLaunch::check(&req)?;
                 args.extend(launch.args(&req));
@@ -770,11 +811,31 @@ impl<D: FoundryDb> Driver<D> {
         }
     }
 
+    fn route_name(&self) -> &'static str {
+        match &*self.launch {
+            Launch::Claude => "claude",
+            Launch::Antigravity(_) => "sdk",
+            Launch::Agy(_) => "agy",
+        }
+    }
+
+    fn apply_pricing(&mut self) {
+        let overrides = crate::foundry::config::FactoryConfig::load(
+            &self.config.factory_dir,
+            &crate::foundry::config::Seed::default(),
+        )
+        .map(|c| c.gemini_prices)
+        .unwrap_or_default();
+        let route = self.route_name();
+        price_rows(&mut self.rows, route, &today_iso_date(), &overrides);
+    }
+
     async fn finish(mut self, control: RunControl) {
         self.check_watched().await;
         if self.rows.is_empty() && self.running.total() > 0 {
             self.running.model = self.req.model.clone();
             self.rows = vec![self.running.clone()];
+            self.apply_pricing();
             let _ = write_ledger(&self.repo, &self.req, &self.rows).await;
             self.emit(usage_event(&self.rows)).await;
         }
@@ -1077,6 +1138,7 @@ impl<D: FoundryDb> Driver<D> {
         if self.rows.is_empty() {
             self.rows = result_usage(value, &self.req.model);
             if !self.rows.is_empty() {
+                self.apply_pricing();
                 if let Err(error) = write_ledger(&self.repo, &self.req, &self.rows).await {
                     self.log_host(&format!("could not write the token ledger: {error}"));
                 }
@@ -1252,6 +1314,9 @@ fn result_usage(value: &Value, model: &str) -> Vec<ModelTokens> {
                 cache_read: number(u, "cacheReadInputTokens"),
                 cache_write: number(u, "cacheCreationInputTokens"),
                 cost_usd: cost(u, "costUSD"),
+                route: None,
+                cost_source: None,
+                price_checked_on: None,
             })
             .collect();
     }
@@ -1265,6 +1330,9 @@ fn result_usage(value: &Value, model: &str) -> Vec<ModelTokens> {
         cache_read: number(usage, "cache_read_input_tokens"),
         cache_write: number(usage, "cache_creation_input_tokens"),
         cost_usd: cost(value, "total_cost_usd"),
+        route: None,
+        cost_source: None,
+        price_checked_on: None,
     };
     if row.total() == 0 && row.cost_usd == 0.0 {
         Vec::new()

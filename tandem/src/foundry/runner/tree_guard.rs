@@ -103,14 +103,37 @@ impl RunGuard {
     pub fn take(&self) -> Result<Snapshot, String> {
         let git = Self::git_dir(&self.cwd)?;
         let mut seen = Snapshot::new();
-        let config = self.factory_dir.join(CONFIG_FILE);
-        seen.insert("the Foundry's settings".into(), content_hash(&config));
+        for name in [CONFIG_FILE, "checks.toml", "personas.toml", "budget.toml"] {
+            let key = if name == CONFIG_FILE {
+                "the Foundry's settings".to_string()
+            } else {
+                format!(".factory/{name}")
+            };
+            seen.insert(key, content_hash(&self.factory_dir.join(name)));
+        }
+        let idle = self.factory_dir.join("idle-activities");
+        for entry in std::fs::read_dir(&idle).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            seen.insert(
+                format!(".factory/idle-activities/{name}"),
+                content_hash(&entry.path()),
+            );
+        }
         seen.insert(
             "the worktree's .git file".into(),
             content_hash(&self.cwd.join(".git")),
         );
-        for name in ["info/attributes", "config.worktree"] {
+        for name in ["info/attributes", "info/exclude", "config.worktree"] {
             seen.insert(format!(".git/{name}"), content_hash(&git.join(name)));
+        }
+        if let Ok(wt_git) = run_git(
+            AllowedGitSubcommand::RevParse,
+            &["--git-dir"],
+            &self.cwd,
+            GIT_TIMEOUT,
+        ) {
+            let wt_cfg = self.cwd.join(wt_git.trim()).join("config.worktree");
+            seen.insert("worktree/config.worktree".into(), content_hash(&wt_cfg));
         }
         seen.insert(".git/config".into(), config_hash(&git.join("config")));
         for entry in std::fs::read_dir(git.join("hooks"))
@@ -131,21 +154,41 @@ impl RunGuard {
     }
 }
 
-/// A hash of git's settings without its `[branch]` tables, which the Foundry's own pushes
-/// change while other agents run.
+const MAX_GIT_CONFIG_BYTES: u64 = 256 * 1024;
+
+/// A hash of git's settings, skipping only the benign `[branch]` tracking keys
+/// (`merge`, `vscode-merge-base`) that the Foundry's own pushes update.
 fn config_hash(path: &Path) -> Option<String> {
     if std::fs::symlink_metadata(path).ok()?.is_symlink() {
         return content_hash(path);
     }
-    let text = std::fs::read_to_string(path).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(file, MAX_GIT_CONFIG_BYTES), &mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let mut in_branch = false;
+    let mut pending_branch_header: Option<&str> = None;
     let mut hasher = Sha256::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
             in_branch = line.starts_with("[branch \"") && line.ends_with("\"]");
+            if in_branch {
+                pending_branch_header = Some(line);
+                continue;
+            }
+            pending_branch_header = None;
         }
-        if !in_branch {
+        let skip_tracking = in_branch
+            && (line.is_empty()
+                || line.starts_with("merge =")
+                || line.starts_with("vscode-merge-base =")
+                || line == "remote = origin");
+        if !skip_tracking {
+            if let Some(hdr) = pending_branch_header.take() {
+                hasher.update(hdr.as_bytes());
+                hasher.update(b"\n");
+            }
             hasher.update(line.as_bytes());
             hasher.update(b"\n");
         }

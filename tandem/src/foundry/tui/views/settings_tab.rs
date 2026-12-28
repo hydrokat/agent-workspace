@@ -11,7 +11,7 @@ use crate::foundry::tui::theme::{Palette, ThemeName};
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 
-pub const SETTINGS_ROWS: usize = 9;
+pub const SETTINGS_ROWS: usize = 13;
 
 pub struct SettingsTabState<'a> {
     pub config: &'a FactoryConfig,
@@ -25,6 +25,10 @@ pub struct SettingsTabState<'a> {
     pub confirm_input: &'a str,
     pub repo_input: &'a str,
     pub adding_repo: bool,
+    pub typing_gemini_key: bool,
+    pub gemini_key_len: usize,
+    pub gemini_key_status: &'a str,
+    pub agy_status: &'a str,
     pub notice: Option<&'a str>,
     pub palette: &'a Palette,
 }
@@ -66,6 +70,30 @@ pub fn render_settings_tab(
             } else {
                 "[+ ADD REPOSITORY]".to_string()
             },
+        ),
+        ("PROVIDERS", "Claude (SDK)", "[ON]   signed in".to_string()),
+        (
+            "PROVIDERS",
+            "Gemini: SDK API key (1st)",
+            format!(
+                "{} {} (paid)",
+                on_off(state.config.gemini_sdk_enabled),
+                clean(state.gemini_key_status)
+            ),
+        ),
+        (
+            "PROVIDERS",
+            "Gemini: agy (2nd)",
+            format!(
+                "{} {}",
+                on_off(state.config.agy_enabled),
+                clean(state.agy_status)
+            ),
+        ),
+        (
+            "PROVIDERS",
+            "agy permissions (CONFIRM)",
+            state.config.agy_permissions.name().to_string(),
         ),
     ];
 
@@ -127,7 +155,20 @@ pub fn render_settings_tab(
         );
     }
 
-    if let Some(target) = state.confirm_pending {
+    if state.typing_gemini_key {
+        let masked = "•".repeat(state.gemini_key_len);
+        let prompt = format!("Enter Gemini API key (hidden, Enter save, Esc cancel): {masked}_");
+        buf.set_stringn(
+            area.x + 1,
+            area.bottom() - 1,
+            &prompt,
+            usize::from(area.width.saturating_sub(2)),
+            Style::default()
+                .bg(p.bg_header)
+                .fg(p.cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+    } else if let Some(target) = state.confirm_pending {
         let warn = format!(
             "⚠ Type CONFIRM to enable/run {target}: {}_",
             clean(state.confirm_input)

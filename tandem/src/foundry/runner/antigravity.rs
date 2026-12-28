@@ -57,6 +57,10 @@ impl SdkLaunch {
         Ok(())
     }
 
+    pub(super) fn key_for_redaction(&self) -> &str {
+        &self.key
+    }
+
     pub fn request_line(&self, req: &AgentRunRequest) -> Value {
         json!({
             "protocol": PROTOCOL_VERSION,

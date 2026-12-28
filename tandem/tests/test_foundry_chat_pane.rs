@@ -967,6 +967,8 @@ async fn activity_reads_running_and_just_ended_runs_and_only_host_writes() {
         cost_usd: 0.0,
         log_path: Some(logs.join(file).to_string_lossy().into_owned()),
         failure_kind: None,
+        route: None,
+        cost_source: None,
     };
     let line = |command: &str| {
         let message = serde_json::json!({"type": "assistant", "message": {"content": [

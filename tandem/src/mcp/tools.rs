@@ -1030,6 +1030,12 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "spec_set_status" => {
             let args: SpecSetStatusArgs = parse_args(raw_args)?;
+            if args.task.is_empty() || args.task.contains(['/', '\\']) || args.task.contains("..") {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    format!("invalid task id: {}", args.task),
+                ));
+            }
             let dir = resolve_phase_dir(&docs, &args.phase)
                 .await
                 .map_err(|e| (ERR_INVALID_PARAMS, e.to_string()))?;
@@ -1459,6 +1465,11 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "spec_delete" => {
             let args: SpecDeleteArgs = parse_args(raw_args)?;
+            if let Some(ref t) = args.task
+                && (t.is_empty() || t.contains(['/', '\\']) || t.contains(".."))
+            {
+                return Err((ERR_INVALID_PARAMS, format!("invalid task id: {t}")));
+            }
             if args.task.is_none() && is_foundry_worker(&actor) {
                 return Err((
                     ERR_INVALID_PARAMS,

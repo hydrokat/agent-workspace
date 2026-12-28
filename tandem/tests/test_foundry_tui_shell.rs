@@ -88,6 +88,8 @@ fn run_record(id: &str, tokens: u64) -> WorkerRunRecord {
         cost_usd: 0.0,
         log_path: None,
         failure_kind: None,
+        route: None,
+        cost_source: None,
     }
 }
 

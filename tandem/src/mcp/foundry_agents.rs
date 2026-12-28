@@ -10,7 +10,7 @@ use crate::foundry::store::FoundryDb;
 use crate::foundry::store::models::{Actor, AgentSlot, FOUNDRY_ROOMS, SlotRole, SlotStatus};
 use crate::foundry::store::repo::Repo;
 
-pub const ALLOWED_CLIS: [&str; 3] = ["agy", "claude", "opencode"];
+pub const ALLOWED_CLIS: [&str; 4] = ["claude", "gemini", "antigravity-sdk", "agy"];
 const MAX_MODEL_LEN: usize = 80;
 const MAX_CONVO_LOG: usize = 200;
 const MAX_LOG_LINES: usize = 500;
@@ -65,12 +65,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "foundry_agent_spawn",
-            "description": "Spawn a Foundry worker agent choosing CLI (agy|claude|opencode), model, role, tools, repo, and room. Enforces max_workers.",
+            "description": "Spawn a Foundry worker agent choosing CLI (claude|gemini|antigravity-sdk|agy), model, role, tools, repo, and room. Enforces max_workers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
-                    "cli": { "type": "string", "enum": ["agy", "claude", "opencode"] },
+                    "cli": { "type": "string", "enum": ["claude", "gemini", "antigravity-sdk", "agy"] },
                     "model": { "type": "string" },
                     "role": { "type": "string" },
                     "dwarf_name": { "type": "string" },
@@ -245,13 +245,15 @@ pub async fn call_tool<D: FoundryDb>(
         "foundry_agent_spawn" => {
             let args: SpawnArgs = parse_args(raw_args)?;
             if !valid_cli(&args.cli) {
-                return Err((
-                    ERR_INVALID_PARAMS,
+                let detail = if args.cli == "opencode" {
+                    "opencode has no Foundry worker yet; choose claude, gemini, antigravity-sdk, or agy".to_string()
+                } else {
                     format!(
-                        "invalid cli {:?}: choose agy, claude, or opencode",
+                        "invalid cli {:?}: choose claude, gemini, antigravity-sdk, or agy",
                         args.cli
-                    ),
-                ));
+                    )
+                };
+                return Err((ERR_INVALID_PARAMS, detail));
             }
             if let Some(ref model) = args.model
                 && !valid_model_name(model)
@@ -296,7 +298,7 @@ pub async fn call_tool<D: FoundryDb>(
             let id = args
                 .id
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| format!("agent-{:02}", slot_index + 1));
+                .unwrap_or_else(|| format!("slot-{slot_index}"));
             if slots.iter().any(|s| s.id == id) {
                 return Ok(err_json(
                     json!({ "error": "already_exists", "id": id }),

@@ -1464,7 +1464,17 @@ pub fn check_no_agy_credentials(src_dir: &Path) -> Vec<String> {
                 "google_accounts",
                 "find-generic-password",
             ] {
-                if line.contains(token) {
+                let matched = if token == ".gemini" {
+                    line.match_indices(token).any(|(idx, _)| {
+                        !line[idx + token.len()..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                } else {
+                    line.contains(token)
+                };
+                if matched {
                     violations.push(format!(
                         "{}:{}: refers to agy's login ({token})",
                         rel.display(),

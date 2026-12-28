@@ -393,6 +393,8 @@ fn the_token_bar_turns_yellow_at_80_and_red_at_95_percent() {
                 cost_usd: 0.0,
                 log_path: None,
                 failure_kind: None,
+                route: None,
+                cost_source: None,
             },
         );
         let lines = footer_lines(&snapshot, &budget, 0, 120);

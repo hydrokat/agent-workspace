@@ -316,11 +316,28 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
     }
 
     async fn slot(&self, index: u32) -> Result<AgentSlot, WorkerError> {
-        self.repo
+        if let Some(slot) = self
+            .repo
             .get::<AgentSlot>(&format!("slot-{index}"))
             .await
             .map_err(storage)?
+        {
+            return Ok(slot);
+        }
+        self.repo
+            .list::<AgentSlot>()
+            .await
+            .map_err(storage)?
+            .into_iter()
+            .find(|s| s.slot_index == index)
             .ok_or(WorkerError::NoSuchSlot(index))
+    }
+
+    async fn slot_id(&self, index: u32) -> String {
+        self.slot(index)
+            .await
+            .map(|s| s.id)
+            .unwrap_or_else(|_| format!("slot-{index}"))
     }
 
     fn request(
@@ -415,8 +432,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
     ) -> Result<RunOutcome, WorkerError> {
         let task_id = spec.task.clone();
         let mut started = false;
+        let slot_id = self.slot_id(spec.slot).await;
         self.repo
-            .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+            .update::<AgentSlot>(&slot_id, |slot| {
                 if slot.status != SlotStatus::TerminatedQuarters {
                     slot.status = SlotStatus::Working;
                     slot.current_task = Some(task_id.clone());
@@ -475,7 +493,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         control.attach(handle.clone());
         if let Some(pid) = handle.pid() {
             self.repo
-                .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+                .update::<AgentSlot>(&slot.id, |slot| {
                     if slot.current_task.as_deref() == Some(spec.task.as_str()) {
                         slot.pid = Some(pid);
                     }
@@ -520,8 +538,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             RunnerEvent::Heartbeat { activity, .. } => {
                 let activity = activity_label(&activity);
                 let now = self.repo.now();
+                let sid = self.slot_id(spec.slot).await;
                 self.repo
-                    .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+                    .update::<AgentSlot>(&sid, |slot| {
                         slot.activity = activity;
                         slot.heartbeat_at = Some(now);
                     })
@@ -600,8 +619,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
 
     async fn finish(&self, spec: &WorkerSpec, stopped: bool) -> Result<(), WorkerError> {
         let task_id = spec.task.clone();
+        let slot_id = self.slot_id(spec.slot).await;
         self.repo
-            .update::<AgentSlot>(&format!("slot-{}", spec.slot), |slot| {
+            .update::<AgentSlot>(&slot_id, |slot| {
                 slot.current_task = None;
                 slot.pid = None;
                 slot.last_task = Some(task_id);
@@ -659,8 +679,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         if let Some(control) = &control {
             control.stop();
         }
+        let sid = self.slot_id(index).await;
         self.repo
-            .update::<AgentSlot>(&format!("slot-{index}"), |slot| {
+            .update::<AgentSlot>(&sid, |slot| {
                 slot.status = SlotStatus::TerminatedQuarters;
                 slot.pid = None;
                 if control.is_none() {
@@ -682,8 +703,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
     /// Lets a dismissed slot take work again. Any other slot is left as it is.
     pub async fn wake_slot(&self, index: u32) -> Result<(), WorkerError> {
         self.slot(index).await?;
+        let sid = self.slot_id(index).await;
         self.repo
-            .update::<AgentSlot>(&format!("slot-{index}"), |slot| {
+            .update::<AgentSlot>(&sid, |slot| {
                 if slot.status == SlotStatus::TerminatedQuarters {
                     slot.status = SlotStatus::WakingUp;
                 }
