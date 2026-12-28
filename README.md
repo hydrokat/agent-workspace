@@ -577,6 +577,9 @@ never holds a key or password.
 | `[models]` | each role's own | the model of the `planner`, `coder`, `reviewer`, `integrator` and `hotfixer` |
 | `agy_permissions` | `"sandboxed"` | what Gemini agents on your `agy` login may do. `"auto"` and `"skip"` are risky and need your `CONFIRM` |
 | `auto_merge` | `false` | merge what passed everything (Step 7); confirmed in `/settings` only |
+| `gemini_sdk_enabled` | `false` | allow Gemini roles to run on the Antigravity SDK with an API key (paid) |
+| `agy_enabled` | `false` | allow Gemini non-planner roles to run on your signed-in `agy` login |
+| `gemini_prices` | built-in dated rates | optional `[[gemini_prices]]` overrides for Gemini API cost estimates |
 | `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the left Orchestrator pane |
 | `theme` | `"foundry"` | `"foundry"`, `"phosphor"`, `"ice"`, or `"crimson"` |
 | `show_bubbles` | `true` | show speech bubbles on the Foundry floor |
