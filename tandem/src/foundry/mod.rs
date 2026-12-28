@@ -3,6 +3,7 @@
 //! Nothing here depends on Factory Mode code except the shared `factory::sdk`
 //! transport and the helpers listed in `codebase-map.md`.
 
+pub mod checks_sandbox;
 pub mod config;
 pub mod forge;
 pub mod git;

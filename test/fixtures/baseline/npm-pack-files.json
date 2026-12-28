@@ -379,6 +379,7 @@
   "tandem/src/factory/workflow/schema.rs",
   "tandem/src/factory/workflow/validate.rs",
   "tandem/src/factory/workspace.rs",
+  "tandem/src/foundry/checks_sandbox.rs",
   "tandem/src/foundry/config.rs",
   "tandem/src/foundry/forge/gh.rs",
   "tandem/src/foundry/forge/glab.rs",

@@ -1264,3 +1264,99 @@ async fn a_coder_that_fails_at_first_asks_the_user_and_can_try_again() {
     .unwrap();
     rig.settles(TaskStatus::MergeReady).await;
 }
+
+#[tokio::test]
+async fn delivery_without_sandbox_warns_user_and_continues() {
+    use tandem::foundry::checks_sandbox::SandboxStatus;
+    use tandem::foundry::orchestrator::delivery::ConfirmedChecksFile;
+
+    let factory_dir = std::env::temp_dir().join(format!(
+        "foundry-e2e-nosb-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&factory_dir).unwrap();
+    fs::write(
+        factory_dir.join("checks.toml"),
+        "confirmed_by = \"user\"\ntest = [[\"true\"]]\n",
+    )
+    .unwrap();
+    let checks =
+        ConfirmedChecksFile::new(&factory_dir).with_sandbox_probe(|| SandboxStatus::Unavailable {
+            reason: "bwrap is missing".to_string(),
+        });
+    let mut rig = Rig::new(ScriptedChecks::default())
+        .await
+        .with_checks(Arc::new(checks));
+    rig.coder_writes("pub fn hello() {}\n");
+    rig.agents.push(approve());
+    rig.executing().await;
+    rig.start();
+
+    rig.settles(TaskStatus::MergeReady).await;
+    let audits = rig.repo.list::<AuditRecord>().await.unwrap();
+    let check_audit = audits
+        .iter()
+        .find(|a| a.action == "delivery.checks")
+        .expect("delivery.checks audit record");
+    assert_eq!(check_audit.details["sandboxed"], serde_json::json!(false));
+    assert_eq!(
+        check_audit.details["sandbox"],
+        serde_json::json!("unsandboxed")
+    );
+    assert_eq!(check_audit.details["network"], serde_json::json!(false));
+    let messages = rig.repo.list::<AgentMessageRecord>().await.unwrap();
+    assert!(
+        messages.iter().any(|m| {
+            m.kind == MessageKind::StatusNote
+                && m.payload["reason"] == serde_json::json!("checks_unsandboxed")
+        }),
+        "expected unsandboxed warning card: {messages:?}"
+    );
+    let _ = fs::remove_dir_all(&factory_dir);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn delivery_sandboxed_check_blocks_hostile_write_and_audits() {
+    use tandem::foundry::orchestrator::delivery::ConfirmedChecksFile;
+
+    let factory_dir =
+        std::env::temp_dir().join(format!("foundry-e2e-sb-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&factory_dir).unwrap();
+    let outside = factory_dir.join("should-stay-missing.txt");
+    let script = format!(
+        "import sys; open({:?}, 'w').write('SECRET-LEAK')",
+        outside.to_string_lossy()
+    );
+    fs::write(
+        factory_dir.join("checks.toml"),
+        format!(
+            "confirmed_by = \"user\"\ntest = [[\"python3\", \"-c\", {}]]\n",
+            toml::Value::String(script)
+        ),
+    )
+    .unwrap();
+    let mut rig = Rig::new(ScriptedChecks::default())
+        .await
+        .with_checks(Arc::new(ConfirmedChecksFile::new(&factory_dir)));
+    rig.coder_writes("pub fn hello() {}\n");
+    rig.executing().await;
+    rig.start();
+
+    rig.settles(TaskStatus::BlockedUser).await;
+    assert!(!outside.exists(), "sandbox must block hostile write");
+    let audits = rig.repo.list::<AuditRecord>().await.unwrap();
+    let check_audit = audits
+        .iter()
+        .find(|a| a.action == "delivery.checks")
+        .expect("delivery.checks audit record");
+    assert_eq!(check_audit.details["sandboxed"], serde_json::json!(true));
+    assert_eq!(
+        check_audit.details["sandbox"],
+        serde_json::json!("sandbox-exec")
+    );
+    assert_eq!(check_audit.details["passed"], serde_json::json!(false));
+    let audit_text = serde_json::to_string(&audits).unwrap();
+    assert!(!audit_text.contains("SECRET-LEAK"), "{audit_text}");
+    let _ = fs::remove_dir_all(&factory_dir);
+}

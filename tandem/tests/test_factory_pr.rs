@@ -293,6 +293,7 @@ fn record_complete_evidence_and_approve(
                 log_path: log_file.clone(),
                 summary: Some("2 passed".into()),
                 error: None,
+                wrap_failed: false,
             },
             CheckOutcome {
                 kind: CheckKind::Lint,
@@ -304,6 +305,7 @@ fn record_complete_evidence_and_approve(
                 log_path: log_file,
                 summary: None,
                 error: None,
+                wrap_failed: false,
             },
         ],
         all_passed: true,
