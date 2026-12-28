@@ -11,8 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::factory::redact::RedactContext;
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::MAX_DOCUMENT_BYTES;
-use crate::foundry::store::documents::{scan_secrets, validate_doc_id};
-use crate::foundry::store::models::{DocumentRecord, DocumentRevisionRecord};
+use crate::foundry::store::documents::{
+    DocWriteOp, DocumentStore, ExpectedRevision, scan_secrets, validate_doc_id,
+};
+use crate::foundry::store::models::{
+    Actor, DocumentKind, DocumentMediaType, DocumentRecord, DocumentRevisionRecord,
+};
 use crate::foundry::store::repo::{Repo, sha256_hex};
 
 pub const MAX_BRANCHES: usize = 100;
@@ -289,5 +293,156 @@ pub async fn check_all_branches<D: FoundryDb>(
         }
     }
 
+    Ok(report)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchImportReport {
+    pub imported: usize,
+    pub skipped_existing: usize,
+    pub skipped_deleted: usize,
+    pub skipped_invalid: usize,
+    pub conflicts: usize,
+    pub verified: bool,
+    pub imported_docs: Vec<BranchFinding>,
+}
+
+fn infer_doc_kind(path: &str) -> DocumentKind {
+    if path.starts_with("specs/") {
+        if path.ends_with("/impl.md") {
+            DocumentKind::SpecImpl
+        } else if path.ends_with(".md")
+            && path
+                .rsplit('/')
+                .next()
+                .is_some_and(|f| f.starts_with("t-") && f.len() == 8)
+        {
+            DocumentKind::SpecTask
+        } else {
+            DocumentKind::Other
+        }
+    } else if path.starts_with("sprints/") {
+        if path.ends_with("/sprint.md") {
+            DocumentKind::Sprint
+        } else {
+            DocumentKind::SprintDoc
+        }
+    } else if path.starts_with("knowledgebase/") {
+        if path.ends_with("/README.md") || path == "knowledgebase/README.md" {
+            DocumentKind::KbIndex
+        } else {
+            DocumentKind::KbNote
+        }
+    } else {
+        DocumentKind::Other
+    }
+}
+
+fn infer_media_type(path: &str) -> DocumentMediaType {
+    if path.ends_with(".json") {
+        DocumentMediaType::Json
+    } else if path.ends_with(".html") || path.ends_with(".htm") {
+        DocumentMediaType::Html
+    } else {
+        DocumentMediaType::Markdown
+    }
+}
+
+/// Imports documents present on git branches that the store never held, without overwriting newer text or reviving tombstones.
+pub async fn import_all_branches<D: FoundryDb>(
+    workspace: &Path,
+    store: &DocumentStore<D>,
+    actor: Actor,
+    dry_run: bool,
+) -> Result<BranchImportReport, crate::foundry::store::FoundryDbError> {
+    let check = check_all_branches(workspace, store.repo()).await?;
+    let all_docs = store.repo().list::<DocumentRecord>().await?;
+    let mut live_ids = BTreeSet::new();
+    let mut deleted_ids = BTreeSet::new();
+    for doc in all_docs {
+        if doc.deleted {
+            deleted_ids.insert(doc.id);
+        } else {
+            live_ids.insert(doc.id);
+        }
+    }
+
+    let mut report = BranchImportReport {
+        conflicts: check.conflicts.len(),
+        ..BranchImportReport::default()
+    };
+    let mut seen_paths = BTreeSet::new();
+    for finding in check.missing {
+        if !seen_paths.insert(finding.path.clone()) {
+            continue;
+        }
+        if deleted_ids.contains(&finding.path) {
+            report.skipped_deleted += 1;
+            continue;
+        }
+        if live_ids.contains(&finding.path) {
+            report.skipped_existing += 1;
+            continue;
+        }
+        if validate_doc_id(&finding.path).is_err() {
+            report.skipped_invalid += 1;
+            continue;
+        }
+        let Some(blob) = finding.blob.as_deref() else {
+            report.skipped_invalid += 1;
+            continue;
+        };
+        let Some(bytes) = git_bytes(workspace, &["cat-file", "blob", blob]) else {
+            report.skipped_invalid += 1;
+            continue;
+        };
+        if bytes.len() > MAX_DOCUMENT_BYTES {
+            report.skipped_invalid += 1;
+            continue;
+        }
+        let Ok(body) = String::from_utf8(bytes) else {
+            report.skipped_invalid += 1;
+            continue;
+        };
+        if !dry_run {
+            let meta = serde_json::json!({
+                "imported_from_branch": finding.branch,
+                "imported_from_commit": finding.commit,
+            });
+            let op = DocWriteOp {
+                id: finding.path.clone(),
+                kind: infer_doc_kind(&finding.path),
+                media_type: infer_media_type(&finding.path),
+                body,
+                meta,
+                expected: ExpectedRevision::New,
+            };
+            if store.put(op, actor.clone()).await.is_err() {
+                report.skipped_existing += 1;
+                continue;
+            }
+        }
+        report.imported += 1;
+        report.imported_docs.push(finding);
+    }
+
+    if !dry_run && report.imported > 0 {
+        let _ = store
+            .repo()
+            .audit(
+                actor,
+                "store.import_branches",
+                "store",
+                serde_json::json!({
+                    "imported": report.imported,
+                    "skipped_deleted": report.skipped_deleted,
+                    "skipped_existing": report.skipped_existing,
+                }),
+            )
+            .await;
+    }
+
+    let verify = crate::foundry::store::backup::verify_store(store.repo()).await;
+    report.verified = verify.is_ok_and(|v| v.problems.is_empty());
     Ok(report)
 }

@@ -405,6 +405,41 @@ pub async fn restore_factory_db(
     })
 }
 
+/// Restores a backup into a throwaway database and verifies every document without touching the live store.
+pub async fn test_restore_backup(backup_path: &Path) -> Result<RestoreReport, BackupError> {
+    let bundle = load_and_verify_bundle(backup_path)?;
+    let temp_factory = std::env::temp_dir().join(format!(
+        "tandem-test-restore-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    private_dir(&temp_factory)?;
+    let temp_db = SurrealKvDb::open(&temp_factory).await?;
+    let temp_repo = Repo::new(std::sync::Arc::new(temp_db));
+    let count = match restore_into_store(&bundle, &temp_repo).await {
+        Ok(c) => c,
+        Err(err) => {
+            drop(temp_repo);
+            let _ = fs::remove_dir_all(&temp_factory);
+            return Err(err);
+        }
+    };
+    let verify = verify_store(&temp_repo).await;
+    drop(temp_repo);
+    let _ = fs::remove_dir_all(&temp_factory);
+    let report = verify?;
+    if !report.problems.is_empty() {
+        return Err(BackupError::Integrity(format!(
+            "test restore verification failed ({} problem(s))",
+            report.problems.len()
+        )));
+    }
+    Ok(RestoreReport {
+        documents: bundle.document_hashes.len(),
+        records: count,
+        backup_path: backup_path.to_path_buf(),
+    })
+}
+
 pub async fn verify_store<D: FoundryDb>(repo: &Repo<D>) -> Result<VerifyReport, BackupError> {
     let docs = repo.list::<DocumentRecord>().await?;
     let revs = repo.list::<DocumentRevisionRecord>().await?;

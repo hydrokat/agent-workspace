@@ -38,6 +38,11 @@ pub enum StoreAction {
         path: std::path::PathBuf,
         #[arg(long, help = "confirm replacing the local store database")]
         confirm: bool,
+        #[arg(
+            long,
+            help = "restore into a temporary store and verify without replacing live data"
+        )]
+        verify_only: bool,
     },
     #[command(about = "export stored documents byte for byte into a directory")]
     Export {
@@ -56,6 +61,16 @@ pub enum StoreAction {
             help = "report what would be imported, skipped, and refused without writing"
         )]
         dry_run: bool,
+        #[arg(
+            long,
+            help = "back up, then import missing documents from local and remote-tracking branches"
+        )]
+        all_branches: bool,
+    },
+    #[command(about = "set workspace_meta.authority in the database (store or files)")]
+    Authority {
+        #[arg(help = "authority value: store or files")]
+        value: String,
     },
     #[command(about = "rebuild search passages and link graph from stored documents")]
     Reindex,
@@ -178,10 +193,21 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
             })?;
             println!("{}", serde_json::to_string(&info)?);
         }
-        StoreAction::Restore { ref path, confirm } => {
-            use crate::foundry::store::backup::{require_human_caller, restore_factory_db};
+        StoreAction::Restore {
+            ref path,
+            confirm,
+            verify_only,
+        } => {
+            use crate::foundry::store::backup::{
+                require_human_caller, restore_factory_db, test_restore_backup,
+            };
             use crate::foundry::store::bootstrap::factory_root;
 
+            if verify_only {
+                let report = runtime.block_on(test_restore_backup(path))?;
+                println!("{}", serde_json::to_string(&report)?);
+                return Ok(());
+            }
             require_human_caller("restore")?;
             if !confirm {
                 anyhow::bail!("restore replaces the local store database; re-run with --confirm");
@@ -236,14 +262,52 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
                 std::process::exit(1);
             }
         }
-        StoreAction::Import { dry_run } => {
+        StoreAction::Import {
+            dry_run,
+            all_branches,
+        } => {
+            use crate::foundry::store::backup::{create_backup, default_backup_dir};
             use crate::foundry::store::client::RemoteDb;
             use crate::foundry::store::documents::DocumentStore;
+            use crate::foundry::store::models::{WORKSPACE_META_ID, WorkspaceMetaRecord};
             use crate::foundry::store::repo::Repo;
             use crate::foundry::store::service::ensure_service_running_with;
+            use crate::planning::branches::import_all_branches;
             use crate::planning::import::import_workspace;
             use crate::spec_cmd::current_actor;
             use std::sync::Arc;
+
+            if all_branches {
+                let report = runtime.block_on(async {
+                    let client = ensure_service_running_with(
+                        &workspace,
+                        env!("CARGO_PKG_VERSION"),
+                        spawn_service,
+                    )
+                    .await?;
+                    let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                    if !dry_run {
+                        let ws_id = repo
+                            .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
+                            .await?
+                            .map(|m| m.workspace_id)
+                            .unwrap_or_else(|| "unknown".to_string());
+                        let backup_dir = default_backup_dir(&ws_id).map_err(|e| {
+                            crate::foundry::store::FoundryDbError::Backend(e.to_string())
+                        })?;
+                        create_backup(&repo, &backup_dir).await.map_err(|e| {
+                            crate::foundry::store::FoundryDbError::Backend(e.to_string())
+                        })?;
+                    }
+                    let store = DocumentStore::new(repo);
+                    import_all_branches(&workspace, &store, current_actor(), dry_run).await
+                })?;
+                println!("{}", serde_json::to_string(&report)?);
+                if !report.verified {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
 
             let report = runtime.block_on(async {
                 let client = ensure_service_running_with(
@@ -261,6 +325,52 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
             if !report.verified {
                 std::process::exit(1);
             }
+        }
+        StoreAction::Authority { ref value } => {
+            use crate::foundry::store::client::RemoteDb;
+            use crate::foundry::store::models::{
+                WORKSPACE_META_ID, WorkspaceAuthority, WorkspaceMetaRecord,
+            };
+            use crate::foundry::store::repo::Repo;
+            use crate::foundry::store::service::ensure_service_running_with;
+            use crate::spec_cmd::current_actor;
+            use std::sync::Arc;
+
+            let authority = match value.as_str() {
+                "store" => WorkspaceAuthority::Store,
+                "files" => WorkspaceAuthority::Files,
+                other => anyhow::bail!("invalid authority {other:?}; expected 'store' or 'files'"),
+            };
+            runtime.block_on(async {
+                let client = ensure_service_running_with(
+                    &workspace,
+                    env!("CARGO_PKG_VERSION"),
+                    spawn_service,
+                )
+                .await?;
+                let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
+                let mut meta = repo
+                    .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
+                    .await?
+                    .unwrap_or(WorkspaceMetaRecord {
+                        id: WORKSPACE_META_ID.to_string(),
+                        authority,
+                        workspace_id: uuid::Uuid::new_v4().to_string(),
+                        migrated_at: None,
+                        migration: None,
+                    });
+                meta.authority = authority;
+                repo.put(meta).await?;
+                repo.audit(
+                    current_actor(),
+                    "store.authority_changed",
+                    WORKSPACE_META_ID,
+                    serde_json::json!({ "authority": value }),
+                )
+                .await?;
+                Ok::<(), anyhow::Error>(())
+            })?;
+            println!("{}", serde_json::json!({ "authority": value }));
         }
         StoreAction::Reindex => {
             use crate::foundry::store::client::RemoteDb;
