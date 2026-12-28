@@ -27,7 +27,15 @@ describe('package notes in a migrated workspace', () => {
     return stdout + stderr;
   };
   const migrate = () => {
-    const result = migrateWorkspaceToStore(dir, { env: {}, runTandem: () => ({ ok: true, out: '', err: '', status: 0 }) });
+    const result = migrateWorkspaceToStore(dir, {
+      env: {},
+      runTandem: (_cwd, args) => ({
+        ok: true,
+        out: args[1] === 'backup' ? JSON.stringify({ path: join(dir, 'backup.json') }) : '',
+        err: '',
+        status: 0,
+      }),
+    });
     assert.equal(result.ok, true, result.error);
   };
   /** What `kb_sync` leaves behind once every note is stored. */

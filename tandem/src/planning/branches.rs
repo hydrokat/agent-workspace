@@ -133,9 +133,11 @@ pub async fn check_all_branches<D: FoundryDb>(
 ) -> Result<BranchCheckReport, crate::foundry::store::FoundryDbError> {
     let docs = repo.list::<DocumentRecord>().await?;
     let mut current_hashes: BTreeMap<String, String> = BTreeMap::new();
+    let mut deleted_ids: BTreeSet<String> = BTreeSet::new();
     let mut history_hashes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for doc in docs {
         if doc.deleted {
+            deleted_ids.insert(doc.id);
             continue;
         }
         current_hashes.insert(doc.id.clone(), sha256_hex(doc.body.as_bytes()));
@@ -266,6 +268,9 @@ pub async fn check_all_branches<D: FoundryDb>(
                         blob: Some(blob.to_string()),
                     });
                 }
+            } else if deleted_ids.contains(path) {
+                matched_any = true;
+                report.older_copies += 1;
             } else {
                 candidates.push(BranchFinding {
                     branch: branch.clone(),
@@ -302,7 +307,10 @@ pub struct BranchImportReport {
     pub skipped_existing: usize,
     pub skipped_deleted: usize,
     pub skipped_invalid: usize,
+    pub skipped_secrets: usize,
     pub conflicts: usize,
+    pub refused: usize,
+    pub truncated: bool,
     pub verified: bool,
     pub imported_docs: Vec<BranchFinding>,
 }
@@ -311,12 +319,11 @@ fn infer_doc_kind(path: &str) -> DocumentKind {
     if path.starts_with("specs/") {
         if path.ends_with("/impl.md") {
             DocumentKind::SpecImpl
-        } else if path.ends_with(".md")
-            && path
-                .rsplit('/')
-                .next()
-                .is_some_and(|f| f.starts_with("t-") && f.len() == 8)
-        {
+        } else if path.rsplit('/').next().is_some_and(|f| {
+            f.strip_prefix("t-")
+                .and_then(|s| s.strip_suffix(".md"))
+                .is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
+        }) {
             DocumentKind::SpecTask
         } else {
             DocumentKind::Other
@@ -348,14 +355,21 @@ fn infer_media_type(path: &str) -> DocumentMediaType {
     }
 }
 
-/// Imports documents present on git branches that the store never held, without overwriting newer text or reviving tombstones.
+/// Imports documents present on git branches that the store never held, without overwriting newer text, reviving tombstones, importing secrets, or silently resolving cross-branch collisions.
 pub async fn import_all_branches<D: FoundryDb>(
     workspace: &Path,
     store: &DocumentStore<D>,
     actor: Actor,
     dry_run: bool,
 ) -> Result<BranchImportReport, crate::foundry::store::FoundryDbError> {
+    use crate::foundry::store::documents::DocumentError;
+
     let check = check_all_branches(workspace, store.repo()).await?;
+    let secret_paths: BTreeSet<(String, String)> = check
+        .secret_hints
+        .iter()
+        .map(|h| (h.branch.clone(), h.path.clone()))
+        .collect();
     let all_docs = store.repo().list::<DocumentRecord>().await?;
     let mut live_ids = BTreeSet::new();
     let mut deleted_ids = BTreeSet::new();
@@ -367,21 +381,39 @@ pub async fn import_all_branches<D: FoundryDb>(
         }
     }
 
+    let mut by_path: BTreeMap<String, Vec<BranchFinding>> = BTreeMap::new();
+    for finding in check.missing {
+        by_path
+            .entry(finding.path.clone())
+            .or_default()
+            .push(finding);
+    }
+
     let mut report = BranchImportReport {
         conflicts: check.conflicts.len(),
+        refused: check.refused.len(),
+        truncated: check.truncated,
         ..BranchImportReport::default()
     };
-    let mut seen_paths = BTreeSet::new();
-    for finding in check.missing {
-        if !seen_paths.insert(finding.path.clone()) {
-            continue;
-        }
-        if deleted_ids.contains(&finding.path) {
+
+    for (path, findings) in by_path {
+        if deleted_ids.contains(&path) {
             report.skipped_deleted += 1;
             continue;
         }
-        if live_ids.contains(&finding.path) {
+        if live_ids.contains(&path) {
             report.skipped_existing += 1;
+            continue;
+        }
+        let distinct_blobs: BTreeSet<&str> =
+            findings.iter().filter_map(|f| f.blob.as_deref()).collect();
+        if distinct_blobs.len() > 1 {
+            report.conflicts += 1;
+            continue;
+        }
+        let finding = findings.into_iter().next().unwrap();
+        if secret_paths.contains(&(finding.branch.clone(), finding.path.clone())) {
+            report.skipped_secrets += 1;
             continue;
         }
         if validate_doc_id(&finding.path).is_err() {
@@ -415,11 +447,26 @@ pub async fn import_all_branches<D: FoundryDb>(
                 media_type: infer_media_type(&finding.path),
                 body,
                 meta,
-                expected: ExpectedRevision::New,
+                expected: ExpectedRevision::CreateOnly,
             };
-            if store.put(op, actor.clone()).await.is_err() {
-                report.skipped_existing += 1;
-                continue;
+            match store.put(op, actor.clone()).await {
+                Ok(_) => {}
+                Err(DocumentError::Conflict {
+                    current: Some(_), ..
+                }) => {
+                    if store.get(&finding.path).await.ok().flatten().is_some() {
+                        report.skipped_existing += 1;
+                    } else {
+                        report.skipped_deleted += 1;
+                    }
+                    continue;
+                }
+                Err(DocumentError::Db(err)) => return Err(err),
+                Err(err) => {
+                    return Err(crate::foundry::store::FoundryDbError::Backend(
+                        err.to_string(),
+                    ));
+                }
             }
         }
         report.imported += 1;
@@ -437,12 +484,15 @@ pub async fn import_all_branches<D: FoundryDb>(
                     "imported": report.imported,
                     "skipped_deleted": report.skipped_deleted,
                     "skipped_existing": report.skipped_existing,
+                    "skipped_secrets": report.skipped_secrets,
+                    "conflicts": report.conflicts,
                 }),
             )
             .await;
     }
 
     let verify = crate::foundry::store::backup::verify_store(store.repo()).await;
-    report.verified = verify.is_ok_and(|v| v.problems.is_empty());
+    report.verified =
+        !report.truncated && report.refused == 0 && verify.is_ok_and(|v| v.problems.is_empty());
     Ok(report)
 }

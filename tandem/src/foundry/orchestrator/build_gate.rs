@@ -219,7 +219,12 @@ impl<D: FoundryDb> BuildGate<D> {
                 ))
             })
             .collect();
-        let now = if self.sync.is_store_authority().await {
+        let now = if self
+            .sync
+            .is_store_authority()
+            .await
+            .map_err(|e| BuildError::NotReady(e.to_string()))?
+        {
             self.sync
                 .stored_plan_hashes(spec)
                 .await

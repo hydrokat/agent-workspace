@@ -5,8 +5,8 @@ import { readTemplate } from './assets.js';
 import { STORE_FOLDERS, isStoreAuthorized } from './store-migration.js';
 
 /** In a migrated workspace the database holds these folders, so they are not created again. */
-function keptAsFiles(target) {
-  const inStore = isStoreAuthorized(target);
+function keptAsFiles(target, inStoreOverride) {
+  const inStore = inStoreOverride ?? isStoreAuthorized(target);
   return (rel) => !inStore || !STORE_FOLDERS.includes(rel.split('/')[0]);
 }
 
@@ -16,7 +16,7 @@ export function ensureDir(target, rel) {
   return full;
 }
 
-export function ensureDirs(target) {
+export function ensureDirs(target, { inStore } = {}) {
   const dirs = [
     '.agents/agents',
     '.agents/skills',
@@ -34,7 +34,7 @@ export function ensureDirs(target) {
     '.agent-workspace',
     '.tmp',
   ];
-  for (const dir of dirs.filter(keptAsFiles(target))) ensureDir(target, dir);
+  for (const dir of dirs.filter(keptAsFiles(target, inStore))) ensureDir(target, dir);
 }
 
 export function createIfMissing(target, rel, content, dryRun = false) {
@@ -72,15 +72,16 @@ const STARTER_FILES = () => [
 
 export const SEED_DIR_REL = '.agent-workspace/seed';
 
-export function initStarterFiles(target, dryRun = false) {
-  const isKept = keptAsFiles(target);
+export function initStarterFiles(target, dryRun = false, { inStore } = {}) {
+  const isKept = keptAsFiles(target, inStore);
   for (const [rel, content] of STARTER_FILES()) {
     if (isKept(rel)) createIfMissing(target, rel, content, dryRun);
   }
 }
 
-export function seedStarterFiles(target, dryRun = false) {
-  if (!isStoreAuthorized(target)) return;
+export function seedStarterFiles(target, dryRun = false, { inStore } = {}) {
+  const active = inStore ?? isStoreAuthorized(target);
+  if (!active) return;
   for (const [rel, content] of STARTER_FILES()) {
     if (STORE_FOLDERS.includes(rel.split('/')[0])) {
       createIfMissing(target, `${SEED_DIR_REL}/${rel}`, content, dryRun);

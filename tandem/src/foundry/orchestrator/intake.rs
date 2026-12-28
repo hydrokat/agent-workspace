@@ -424,30 +424,48 @@ impl<D: FoundryDb, R: AgentRunner> IdeaIntake<D, R> {
             .iter()
             .filter_map(|i| i.spec.as_deref())
             .filter_map(phase_number);
-        let specs = self.workspace.join("specs");
-        let folders: Vec<u32> = std::fs::read_dir(&specs)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .filter_map(|e| phase_number(&e.file_name().to_string_lossy()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let stored: Vec<u32> =
+        use crate::foundry::store::models::{
+            WORKSPACE_META_ID, WorkspaceAuthority, WorkspaceMetaRecord,
+        };
+        let is_store = matches!(
+            self.repo
+                .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
+                .await?
+                .map(|m| m.authority),
+            Some(WorkspaceAuthority::Store)
+        );
+        let folders: Vec<u32> = if is_store {
+            Vec::new()
+        } else {
+            let specs = self.workspace.join("specs");
+            if std::fs::symlink_metadata(&specs).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(IntakeError::Invalid("specs/ is a symlink".into()));
+            }
+            std::fs::read_dir(&specs)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .filter_map(|e| phase_number(&e.file_name().to_string_lossy()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let stored: Vec<u32> = if is_store {
             crate::foundry::store::documents::DocumentStore::new(self.repo.clone())
                 .list_prefix("specs/", false)
                 .await
-                .map(|docs| {
-                    docs.into_iter()
-                        .filter_map(|d| {
-                            d.id.strip_prefix("specs/")
-                                .and_then(|rest| rest.split_once('/').map(|(dir, _)| dir))
-                                .and_then(phase_number)
-                        })
-                        .collect()
+                .map_err(|e| IntakeError::Invalid(e.to_string()))?
+                .into_iter()
+                .filter_map(|d| {
+                    d.id.strip_prefix("specs/")
+                        .and_then(|rest| rest.split_once('/').map(|(dir, _)| dir))
+                        .and_then(phase_number)
                 })
-                .unwrap_or_default();
+                .collect()
+        } else {
+            Vec::new()
+        };
         let next = folders
             .into_iter()
             .chain(stored)

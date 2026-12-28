@@ -169,7 +169,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             .await
             .unwrap_or_else(|_| spec.clone());
         let before = self.tasks(&folder).await?;
-        let plan_hash = self.plan_hash_auto(&folder).await;
+        let plan_hash = self.plan_hash_auto(&folder).await?;
         self.orchestrator
             .apply(TransitionRequest {
                 command: TransitionCommand::RevisePlan,
@@ -205,7 +205,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                 actor.clone(),
                 "plan.rejected",
                 &spec,
-                json!({ "plan_hash": self.plan_hash_auto(&spec).await }),
+                json!({ "plan_hash": self.plan_hash_auto(&spec).await? }),
             )
             .await?;
         self.orchestrator
@@ -341,10 +341,36 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             }
         };
         let mut problems = Vec::new();
-        if let Err(lint) = (self.lint)(&self.workspace, &spec) {
+        let is_store = self
+            .sync
+            .is_store_authority()
+            .await
+            .map_err(|e| ReviewError::NotReady(e.to_string()))?;
+        if is_store {
+            let temp_dir =
+                std::env::temp_dir().join(format!("tandem-lint-{}", uuid::Uuid::new_v4().simple()));
+            let spec_dir = temp_dir.join("specs").join(&spec);
+            if std::fs::create_dir_all(&spec_dir).is_ok() {
+                let prefix = format!("specs/{spec}/");
+                let store = crate::foundry::store::documents::DocumentStore::new(self.repo.clone());
+                if let Ok(docs) = store.list_prefix(&prefix, false).await {
+                    for doc in docs {
+                        if let Some(name) = doc.id.strip_prefix(&prefix)
+                            && !name.contains('/')
+                        {
+                            let _ = std::fs::write(spec_dir.join(name), doc.body.as_bytes());
+                        }
+                    }
+                }
+                if let Err(lint) = (self.lint)(&temp_dir, &spec) {
+                    problems.extend(lint.into_iter().map(|p| format!("lint: {p}")));
+                }
+                let _ = std::fs::remove_dir_all(&temp_dir);
+            }
+        } else if let Err(lint) = (self.lint)(&self.workspace, &spec) {
             problems.extend(lint.into_iter().map(|p| format!("lint: {p}")));
         }
-        let manifest_result = if self.sync.is_store_authority().await {
+        let manifest_result = if is_store {
             match self
                 .sync
                 .read_doc_text(&format!("specs/{spec}/{MANIFEST_FILE}"))
@@ -416,7 +442,11 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
     async fn spec_dir_auto(&self, reserved: &str) -> Result<String, String> {
         let number = spec_number(reserved);
         let prefix = format!("{number}-");
-        let found = self.sync.spec_dirs_with_prefix(&prefix).await;
+        let found = self
+            .sync
+            .spec_dirs_with_prefix(&prefix)
+            .await
+            .map_err(|e| e.to_string())?;
         match found.as_slice() {
             [one] => Ok(one.clone()),
             [] => Err(format!("the planner wrote no specs/{number}-… folder")),
@@ -430,7 +460,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
     /// The bullets under `## Open Questions` in the plan, without placeholders.
     async fn open_questions_auto(&self, spec: &str) -> Vec<String> {
         let doc_id = format!("specs/{spec}/impl.md");
-        let text = if self.sync.is_store_authority().await {
+        let text = if self.sync.is_store_authority().await.unwrap_or(false) {
             self.sync
                 .read_doc_text(&doc_id)
                 .await
@@ -503,12 +533,21 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
     }
 
     /// A SHA-256 over the plan's files (store or disk), for the audit log.
-    async fn plan_hash_auto(&self, spec: &str) -> String {
-        if self.sync.is_store_authority().await {
-            let files = self.sync.stored_plan_hashes(spec).await.unwrap_or_default();
-            return files_hash(&files);
+    async fn plan_hash_auto(&self, spec: &str) -> Result<String, ReviewError> {
+        if self
+            .sync
+            .is_store_authority()
+            .await
+            .map_err(|e| ReviewError::NotReady(e.to_string()))?
+        {
+            let files = self
+                .sync
+                .stored_plan_hashes(spec)
+                .await
+                .map_err(|e| ReviewError::NotReady(e.to_string()))?;
+            return Ok(files_hash(&files));
         }
-        files_hash(&plan_files(&self.workspace, spec))
+        Ok(files_hash(&plan_files(&self.workspace, spec)))
     }
 
     /// Records the plan's files as the version the user reviews, numbered so the
@@ -520,7 +559,11 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             .filter(|a| a.action == "plan.ready" && a.subject == spec)
             .count()
             + 1;
-        let is_store = self.sync.is_store_authority().await;
+        let is_store = self
+            .sync
+            .is_store_authority()
+            .await
+            .map_err(|e| ReviewError::NotReady(e.to_string()))?;
         let files = if is_store {
             self.sync
                 .stored_plan_hashes(spec)

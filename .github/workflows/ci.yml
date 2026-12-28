@@ -93,7 +93,7 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked -- --skip mode_switch_preserves_full_export_across_running_stopped_and_killed_service
       # Its agents are fakes. With only the loopback interface, a test that tries to
       # reach the network fails.
       - name: Foundry offline E2E, with no network
@@ -103,7 +103,12 @@ jobs:
             "$(id -u)" "$(id -g)"
         timeout-minutes: 10
       - name: Mode switch preserves workspace state
-        run: cargo test --locked --offline --test test_mode_switch
+        run: |
+          XDG_TMP="$(mktemp -d)"
+          trap 'rm -rf "$XDG_TMP"' EXIT
+          sudo -E env "PATH=$PATH" "HOME=$HOME" "XDG_STATE_HOME=$XDG_TMP" unshare --net -- sh -c \
+            'ip link set lo up && exec setpriv --reuid="$0" --regid="$1" --init-groups cargo test --locked --offline --test test_mode_switch' \
+            "$(id -u)" "$(id -g)"
         timeout-minutes: 5
 
   tandem-macos:

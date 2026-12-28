@@ -430,16 +430,15 @@ impl<D: FoundryDb> MarkdownSync<D> {
     }
 
     /// Returns `true` when `workspace_meta:main` declares the shared store as authority.
-    pub async fn is_store_authority(&self) -> bool {
-        matches!(
+    /// Propagates DB/IPC errors rather than falling back to disk mode.
+    pub async fn is_store_authority(&self) -> Result<bool, SyncError> {
+        Ok(matches!(
             self.repo
                 .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
-                .await
-                .ok()
-                .flatten()
+                .await?
                 .map(|m| m.authority),
             Some(WorkspaceAuthority::Store)
-        )
+        ))
     }
 
     /// SHA-256 hashes of every stored plan document under `specs/<spec>/` keyed by file name.
@@ -490,8 +489,12 @@ impl<D: FoundryDb> MarkdownSync<D> {
 
     /// Reads a document body from `DocumentStore` in store mode, or from disk in folder mode.
     pub async fn read_doc_text(&self, id: &str) -> Result<Option<String>, SyncError> {
-        if self.is_store_authority().await {
-            use super::documents::DocumentStore;
+        use super::documents::{DocumentStore, validate_doc_id};
+        validate_doc_id(id).map_err(|e| SyncError::UnsafePath {
+            task: id.to_string(),
+            path: e.to_string(),
+        })?;
+        if self.is_store_authority().await? {
             let store = DocumentStore::new(self.repo.clone());
             return Ok(store
                 .get(id)
@@ -499,32 +502,44 @@ impl<D: FoundryDb> MarkdownSync<D> {
                 .map_err(|e| SyncError::Stale(e.to_string()))?
                 .map(|doc| doc.body));
         }
-        let path = self.workspace.join(id);
-        let plain = fs::symlink_metadata(&path)
+        let mut cursor = self.workspace.clone();
+        for part in id.split('/') {
+            cursor.push(part);
+            if fs::symlink_metadata(&cursor).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(SyncError::Symlink(self.relative(&cursor)));
+            }
+        }
+        let plain = fs::symlink_metadata(&cursor)
             .is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_MARKDOWN_BYTES);
-        Ok(plain.then(|| fs::read_to_string(&path).ok()).flatten())
+        Ok(plain.then(|| fs::read_to_string(&cursor).ok()).flatten())
     }
 
     /// Lists spec directory names matching `prefix` from the store or disk.
-    pub async fn spec_dirs_with_prefix(&self, prefix: &str) -> Vec<String> {
-        if self.is_store_authority().await {
+    pub async fn spec_dirs_with_prefix(&self, prefix: &str) -> Result<Vec<String>, SyncError> {
+        if self.is_store_authority().await? {
             use super::documents::DocumentStore;
             let store = DocumentStore::new(self.repo.clone());
-            let Ok(docs) = store.list_prefix("specs/", false).await else {
-                return Vec::new();
-            };
+            let docs = store
+                .list_prefix("specs/", false)
+                .await
+                .map_err(|e| SyncError::Stale(e.to_string()))?;
             let mut found = BTreeSet::new();
             for doc in docs {
                 if let Some(rest) = doc.id.strip_prefix("specs/")
                     && let Some((name, _)) = rest.split_once('/')
+                    && is_numbered_dir(name, "p-")
                     && name.starts_with(prefix)
                 {
                     found.insert(name.to_string());
                 }
             }
-            return found.into_iter().collect();
+            return Ok(found.into_iter().collect());
         }
-        fs::read_dir(self.workspace.join("specs"))
+        let specs_dir = self.workspace.join("specs");
+        if fs::symlink_metadata(&specs_dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(SyncError::Symlink(self.relative(&specs_dir)));
+        }
+        Ok(fs::read_dir(&specs_dir)
             .map(|entries| {
                 entries
                     .flatten()
@@ -533,12 +548,12 @@ impl<D: FoundryDb> MarkdownSync<D> {
                     .filter(|name| name.starts_with(prefix))
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// Reads tasks for `specs/<id>/` from the store in store mode, or from disk in folder mode.
     pub async fn spec_tasks_auto(&self, id: &str) -> Result<Vec<PlannedTask>, SyncError> {
-        if !self.is_store_authority().await {
+        if !self.is_store_authority().await? {
             return self.spec_tasks(id);
         }
         if !is_numbered_dir(id, "p-") || id.contains(['/', '\\']) {
@@ -553,7 +568,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .map_err(|e| SyncError::Stale(e.to_string()))?;
         let mut tasks = Vec::new();
         for doc in docs {
-            if doc.kind == DocumentKind::SpecTask
+            if matches!(doc.kind, DocumentKind::SpecTask | DocumentKind::Other)
                 && let Some(file) = doc.id.strip_prefix(&prefix)
                 && let Some(code) = file.strip_suffix(".md").filter(|c| is_task_code(c))
             {
@@ -1048,38 +1063,30 @@ impl<D: FoundryDb> MarkdownSync<D> {
         let mut task_docs: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
         let mut sprints = Vec::new();
         for doc in docs {
-            match doc.kind {
-                DocumentKind::SpecImpl => {
-                    if let Some(rest) = doc.id.strip_prefix("specs/")
-                        && let Some(id) = rest.strip_suffix("/impl.md")
-                        && is_numbered_dir(id, "p-")
-                    {
-                        impls.insert(id.to_string(), (doc.id, doc.body));
-                    }
+            if let Some(rest) = doc.id.strip_prefix("specs/") {
+                if let Some(id) = rest.strip_suffix("/impl.md")
+                    && is_numbered_dir(id, "p-")
+                    && matches!(doc.kind, DocumentKind::SpecImpl | DocumentKind::Other)
+                {
+                    impls.insert(id.to_string(), (doc.id, doc.body));
+                } else if let Some((spec_id, file)) = rest.split_once('/')
+                    && is_numbered_dir(spec_id, "p-")
+                    && let Some(code) = file.strip_suffix(".md").filter(|c| is_task_code(c))
+                    && matches!(doc.kind, DocumentKind::SpecTask | DocumentKind::Other)
+                {
+                    task_docs.entry(spec_id.to_string()).or_default().push((
+                        code.to_string(),
+                        doc.id,
+                        doc.body,
+                    ));
                 }
-                DocumentKind::SpecTask => {
-                    if let Some(rest) = doc.id.strip_prefix("specs/")
-                        && let Some((spec_id, file)) = rest.split_once('/')
-                        && is_numbered_dir(spec_id, "p-")
-                        && let Some(code) = file.strip_suffix(".md").filter(|c| is_task_code(c))
-                    {
-                        task_docs.entry(spec_id.to_string()).or_default().push((
-                            code.to_string(),
-                            doc.id,
-                            doc.body,
-                        ));
-                    }
-                }
-                DocumentKind::Sprint => {
-                    if let Some(rest) = doc.id.strip_prefix("sprints/")
-                        && let Some(id) = rest.strip_suffix("/sprint.md")
-                        && is_numbered_dir(id, "s-")
-                    {
-                        let sprint_id = id.to_string();
-                        sprints.push(self.parse_sprint_text(&sprint_id, doc.id, &doc.body));
-                    }
-                }
-                _ => {}
+            } else if let Some(rest) = doc.id.strip_prefix("sprints/")
+                && let Some(id) = rest.strip_suffix("/sprint.md")
+                && is_numbered_dir(id, "s-")
+                && matches!(doc.kind, DocumentKind::Sprint | DocumentKind::Other)
+            {
+                let sprint_id = id.to_string();
+                sprints.push(self.parse_sprint_text(&sprint_id, doc.id, &doc.body));
             }
         }
         let mut specs = Vec::new();
@@ -1143,7 +1150,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
 
     /// Reads every spec and sprint, and updates the records of those that are valid.
     pub async fn sync_all(&self) -> Result<SyncReport, SyncError> {
-        if self.is_store_authority().await {
+        if self.is_store_authority().await? {
             return self.sync_all_from_store().await;
         }
         let _serial = self.serial.lock().await;
@@ -1183,7 +1190,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
         &self,
         change: WriteBack,
     ) -> Result<(), SyncError> {
-        if self.is_store_authority().await {
+        if self.is_store_authority().await? {
             let actor = Actor {
                 kind: ActorKind::System,
                 id: "foundry".to_string(),
@@ -1303,10 +1310,15 @@ impl<D: FoundryDb> MarkdownSync<D> {
     ) -> Result<u64, SyncError> {
         use super::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
 
+        let _serial = self.serial.lock().await;
         let id = format!("{}/{}", change.spec, change.task);
-        if change.spec.contains('/') || change.task.contains('/') {
+        if !is_numbered_dir(&change.spec, "p-")
+            || change.spec.contains(['/', '\\'])
+            || !is_task_code(&change.task)
+        {
             return Err(SyncError::NoSuchItem(id));
         }
+        let writes = self.repo.write_guard().await;
         let store = DocumentStore::new(self.repo.clone());
         let task_doc_id = format!("specs/{}/{}.md", change.spec, change.task);
         let task_doc = store
@@ -1354,20 +1366,44 @@ impl<D: FoundryDb> MarkdownSync<D> {
             }
         }
 
+        let mut existing_record = self.repo.get::<TaskRecord>(&id).await?;
+        let (done, total) = checklist_counts(
+            scan(&text)
+                .iter()
+                .filter(|l| l.section.starts_with("objectives")),
+        );
+        if let Some(sprint_id) = existing_record.as_ref().and_then(|r| r.sprint.as_deref()) {
+            let sprint_doc_id = format!("sprints/{sprint_id}/sprint.md");
+            if let Some(sprint_doc) = store
+                .get(&sprint_doc_id)
+                .await
+                .map_err(|e| SyncError::Stale(e.to_string()))?
+            {
+                let progress = percent(done, total);
+                let updated_sprint = set_sprint_progress(&sprint_doc.body, progress);
+                if updated_sprint != sprint_doc.body {
+                    ops.push(DocWriteOp {
+                        id: sprint_doc_id,
+                        kind: DocumentKind::Sprint,
+                        media_type: DocumentMediaType::Markdown,
+                        body: updated_sprint,
+                        meta: sprint_doc.meta,
+                        expected: ExpectedRevision::Exact(sprint_doc.revision),
+                    });
+                }
+            }
+        }
+
+        drop(writes);
         let outcomes = store
             .batch(ops, actor)
             .await
             .map_err(|e| SyncError::Stale(e.to_string()))?;
 
-        if let Some(mut record) = self.repo.get::<TaskRecord>(&id).await? {
+        if let Some(mut record) = existing_record.take() {
             if let Some(status) = change.status {
                 record.status = status;
             }
-            let (done, total) = checklist_counts(
-                scan(&text)
-                    .iter()
-                    .filter(|l| l.section.starts_with("objectives")),
-            );
             record.content_hash = Some(sha256_hex(text.as_bytes()));
             record.objectives_done = done;
             record.objectives_total = total;

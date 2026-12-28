@@ -194,7 +194,7 @@ async fn import_all_branches_imports_missing_without_overwriting_or_reviving_del
         .await
         .unwrap();
     assert_eq!(report.imported, 1);
-    assert_eq!(report.skipped_deleted, 1);
+    assert_eq!(report.skipped_deleted, 0);
     assert!(report.verified);
 
     let keep = store
@@ -222,6 +222,40 @@ async fn import_all_branches_imports_missing_without_overwriting_or_reviving_del
         serde_json::json!("trunk")
     );
     assert!(imported.meta["imported_from_commit"].as_str().is_some());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn import_all_branches_reports_cross_branch_collision_without_picking_alphabetical_winner() {
+    use tandem::planning::branches::import_all_branches;
+
+    let dir = temp_repo("collide");
+    let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+    let store = DocumentStore::new(repo.clone());
+
+    fs::create_dir_all(dir.join("knowledgebase/guidelines")).unwrap();
+    fs::write(dir.join("knowledgebase/guidelines/shared.md"), "# Trunk\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "trunk"]);
+
+    git(&dir, &["checkout", "-q", "-b", "alpha"]);
+    fs::write(dir.join("knowledgebase/guidelines/shared.md"), "# Alpha\n").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "alpha"]);
+
+    let report = import_all_branches(&dir, &store, user(), false)
+        .await
+        .unwrap();
+    assert_eq!(report.imported, 0);
+    assert_eq!(report.conflicts, 1);
+    assert!(
+        store
+            .get("knowledgebase/guidelines/shared.md")
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

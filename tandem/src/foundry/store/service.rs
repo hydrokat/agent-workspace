@@ -651,6 +651,112 @@ pub struct StoreService {
     reaper: JoinHandle<()>,
 }
 
+fn workspace_declares_store(workspace: &Path) -> bool {
+    let ws_cfg = workspace.join(".factory").join("workspace.json");
+    if let Ok(meta) = fs::symlink_metadata(&ws_cfg)
+        && meta.file_type().is_file()
+        && let Ok(raw) = fs::read_to_string(&ws_cfg)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Some(auth) = val.get("authority").and_then(Value::as_str)
+    {
+        return auth == "store";
+    }
+    let manifest = workspace.join(".agent-workspace").join("manifest.json");
+    fs::symlink_metadata(&manifest).is_ok_and(|m| m.file_type().is_file())
+        && fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|val| {
+                val.get("authority")
+                    .and_then(Value::as_str)
+                    .map(|a| a == "store")
+            })
+            .unwrap_or(false)
+}
+
+async fn bootstrap_seed_if_declared(
+    workspace: &Path,
+    repo: &Repo<SurrealKvDb>,
+) -> Result<(), FoundryDbError> {
+    use super::documents::{DocWriteOp, DocumentError, DocumentStore, ExpectedRevision};
+    use super::models::{Actor, ActorKind, DocumentKind, DocumentMediaType, WorkspaceAuthority};
+
+    if !workspace_declares_store(workspace) {
+        return Ok(());
+    }
+    let seed_root = workspace.join(".agent-workspace").join("seed");
+    if fs::symlink_metadata(&seed_root).is_ok_and(|m| m.file_type().is_dir()) {
+        let store = DocumentStore::new(repo.clone());
+        let actor = Actor {
+            kind: ActorKind::System,
+            id: "seed-import".to_string(),
+        };
+        let mut stack = vec![seed_root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.file_type().is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !meta.file_type().is_file() || meta.len() as usize > super::MAX_DOCUMENT_BYTES {
+                    continue;
+                }
+                let Ok(rel) = path.strip_prefix(&seed_root) else {
+                    continue;
+                };
+                let id = rel.to_string_lossy().replace('\\', "/");
+                let Ok(body) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let kind = if id.starts_with("knowledgebase/") {
+                    if id.ends_with("/README.md") || id == "knowledgebase/README.md" {
+                        DocumentKind::KbIndex
+                    } else {
+                        DocumentKind::KbNote
+                    }
+                } else if id.starts_with("sprints/") {
+                    DocumentKind::SprintDoc
+                } else if id.starts_with("specs/") && id.ends_with("/impl.md") {
+                    DocumentKind::SpecImpl
+                } else {
+                    DocumentKind::Other
+                };
+                let op = DocWriteOp {
+                    id,
+                    kind,
+                    media_type: DocumentMediaType::Markdown,
+                    body,
+                    meta: json!({ "source": "seed" }),
+                    expected: ExpectedRevision::CreateOnly,
+                };
+                match store.put(op, actor.clone()).await {
+                    Ok(_) | Err(DocumentError::Conflict { .. }) => {}
+                    Err(DocumentError::Db(err)) => return Err(err),
+                    Err(_) => {}
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&seed_root);
+    }
+    if let Some(mut meta) = repo.get::<WorkspaceMetaRecord>(WORKSPACE_META_ID).await?
+        && meta.authority != WorkspaceAuthority::Store
+    {
+        meta.authority = WorkspaceAuthority::Store;
+        repo.put(meta).await?;
+    }
+    Ok(())
+}
+
 impl StoreService {
     pub async fn start(workspace: &Path, idle_timeout: Duration) -> Result<Self, FoundryDbError> {
         let factory_dir = ensure_factory_layout(workspace)?;
@@ -690,6 +796,7 @@ impl StoreService {
             last_activity: last_activity.clone(),
             shutdown_tx: shutdown_tx.clone(),
         });
+        bootstrap_seed_if_declared(workspace, &inner.repo).await?;
 
         let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let mut accept_shutdown = shutdown_rx.clone();

@@ -78,7 +78,7 @@ async fn foundry_sync_write_back_and_drift_use_document_store_without_disk_folde
         .unwrap();
 
     let sync = MarkdownSync::new(repo.clone(), &tmp);
-    assert!(sync.is_store_authority().await);
+    assert!(sync.is_store_authority().await.unwrap());
     let report = sync.sync_all().await.unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
     let task = repo
@@ -207,7 +207,7 @@ async fn plan_review_drift_manifest_and_next_phase_use_document_store_without_di
     let manifest = parse_manifest(&manifest_text).unwrap();
     assert!(check_manifest(&manifest, &tasks, |p| sync.safe_owned_path(p)).is_empty());
     assert_eq!(
-        sync.spec_dirs_with_prefix("p-007-").await,
+        sync.spec_dirs_with_prefix("p-007-").await.unwrap(),
         vec!["p-007-demo".to_string()]
     );
 

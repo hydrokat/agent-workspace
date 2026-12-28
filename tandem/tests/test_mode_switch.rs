@@ -344,7 +344,7 @@ mod real_service {
         let foundry_client = StoreClient::connect(&ws).unwrap();
         let foundry_repo = Repo::new(Arc::new(RemoteDb::from_client(foundry_client)));
         let sync = MarkdownSync::new(foundry_repo.clone(), &ws);
-        assert!(sync.is_store_authority().await);
+        assert!(sync.is_store_authority().await.unwrap());
         sync.sync_all().await.unwrap();
         sync.write_back_checklist_and_status(WriteBack {
             spec: phase_dir.clone(),

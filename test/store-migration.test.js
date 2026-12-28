@@ -206,11 +206,45 @@ test('stops when active sessions, open claims, or main branch worktree exist', (
 
 test('undoStoreMigration exports docs and restores authority to files', () => {
   withTemp((dir) => {
+    mkdirSync(join(dir, '.agent-workspace'), { recursive: true });
+    writeFileSync(join(dir, '.agent-workspace/manifest.json'), JSON.stringify({ authority: 'store' }));
     const stub = stubTandem();
-    const res = undoStoreMigration(dir, { runTandem: stub.fn, exportDir: '.' });
+    const blocked = undoStoreMigration(dir, { env: { TANDEM_ROLE: 'coder' }, runTandem: stub.fn });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /TANDEM_ROLE/);
+
+    const res = undoStoreMigration(dir, { env: {}, runTandem: stub.fn });
     assert.equal(res.ok, true);
     assert.equal(res.authority, 'files');
+    assert.equal(res.exportDir, '.tandem-export');
     assert.deepEqual(stub.calls, ['store export', 'store authority']);
     assert.equal(JSON.parse(readFileSync(join(dir, '.factory/workspace.json'), 'utf8')).authority, 'files');
+    assert.equal(JSON.parse(readFileSync(join(dir, '.agent-workspace/manifest.json'), 'utf8')).authority, 'files');
+  });
+});
+
+test('stops migration on corrupt session file or branch-check JSON conflict', () => {
+  withTemp((dir) => {
+    const sessionsDir = join(dir, '.agent-workspace/coordination/sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(join(sessionsDir, 'bad.json'), '{not-json');
+    const bad = checkMigrationPreconditions(dir, { env: {} });
+    assert.equal(bad.ok, false);
+    assert.match(bad.blockers.join(' '), /Corrupt session record/);
+  });
+
+  withTemp((dir) => {
+    mkdirSync(join(dir, 'specs'), { recursive: true });
+    writeFileSync(join(dir, 'specs/README.md'), '# Keep me\n');
+    const fn = (_cwd, args) => {
+      if (args[1] === 'check') {
+        return { ok: true, out: JSON.stringify({ truncated: false, missing: [], conflicts: [{ path: 'specs/README.md' }], refused: [] }), err: '', status: 0 };
+      }
+      return { ok: true, out: JSON.stringify({ path: join(dir, 'bak.json') }), err: '', status: 0 };
+    };
+    const res = migrateWorkspaceToStore(dir, { env: {}, runTandem: fn });
+    assert.equal(res.ok, false);
+    assert.equal(res.stage, 'branch-check');
+    assert.ok(existsSync(join(dir, 'specs/README.md')));
   });
 });

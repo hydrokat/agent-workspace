@@ -291,7 +291,12 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
                             .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
                             .await?
                             .map(|m| m.workspace_id)
-                            .unwrap_or_else(|| "unknown".to_string());
+                            .ok_or_else(|| {
+                                crate::foundry::store::FoundryDbError::Backend(
+                                    "workspace_meta:main missing; initialize or migrate the store first"
+                                        .to_string(),
+                                )
+                            })?;
                         let backup_dir = default_backup_dir(&ws_id).map_err(|e| {
                             crate::foundry::store::FoundryDbError::Backend(e.to_string())
                         })?;
@@ -327,6 +332,7 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
             }
         }
         StoreAction::Authority { ref value } => {
+            use crate::foundry::store::backup::require_human_caller;
             use crate::foundry::store::client::RemoteDb;
             use crate::foundry::store::models::{
                 WORKSPACE_META_ID, WorkspaceAuthority, WorkspaceMetaRecord,
@@ -336,6 +342,7 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
             use crate::spec_cmd::current_actor;
             use std::sync::Arc;
 
+            require_human_caller("authority")?;
             let authority = match value.as_str() {
                 "store" => WorkspaceAuthority::Store,
                 "files" => WorkspaceAuthority::Files,
@@ -352,13 +359,11 @@ pub fn run_store_cmd(args: &StoreArgs) -> Result<(), anyhow::Error> {
                 let mut meta = repo
                     .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
                     .await?
-                    .unwrap_or(WorkspaceMetaRecord {
-                        id: WORKSPACE_META_ID.to_string(),
-                        authority,
-                        workspace_id: uuid::Uuid::new_v4().to_string(),
-                        migrated_at: None,
-                        migration: None,
-                    });
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "workspace_meta:main missing; initialize or migrate the store first"
+                        )
+                    })?;
                 meta.authority = authority;
                 repo.put(meta).await?;
                 repo.audit(

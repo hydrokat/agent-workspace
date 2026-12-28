@@ -50,9 +50,10 @@ export async function run({ flags, cwd }) {
   let explicitFilesMode = false;
   if (existsSync(wsCfgPath)) {
     try {
-      explicitFilesMode = JSON.parse(readFileSync(wsCfgPath, 'utf8')).authority === 'files';
-    } catch {
-      explicitFilesMode = false;
+      const parsed = JSON.parse(readFileSync(wsCfgPath, 'utf8'));
+      explicitFilesMode = parsed?.authority === 'files';
+    } catch (err) {
+      throw new Error(`Invalid JSON in .factory/workspace.json: ${err.message}`);
     }
   }
   const alreadyStore = isStoreAuthorized(cwd);
@@ -68,16 +69,16 @@ export async function run({ flags, cwd }) {
     ensureRootGitignore(cwd);
     if (startOnStore) {
       manifest.authority = 'store';
-      if (!existsSync(join(cwd, '.factory', 'workspace.json'))) {
+      if (!existsSync(wsCfgPath)) {
         writeWorkspaceAuthority(cwd, 'store');
       }
     }
-    ensureDirs(cwd);
+    ensureDirs(cwd, { inStore: startOnStore });
   }
 
   log.step('Creating starter files');
-  initStarterFiles(cwd, flags.dryRun);
-  if (startOnStore) seedStarterFiles(cwd, flags.dryRun);
+  initStarterFiles(cwd, flags.dryRun, { inStore: startOnStore });
+  if (startOnStore) seedStarterFiles(cwd, flags.dryRun, { inStore: startOnStore });
 
   installCanonicalAssets(cwd, manifest, flags.dryRun, { skipKnowledgebase: startOnStore });
 

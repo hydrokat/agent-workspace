@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
   mkdirSync,
@@ -74,8 +75,12 @@ export function isStoreAuthorized(cwd) {
 }
 
 export function writeWorkspaceAuthority(cwd, authority) {
-  mkdirSync(join(cwd, '.factory'), { recursive: true });
-  writeFileSync(join(cwd, '.factory', 'workspace.json'), JSON.stringify({ authority }, null, 2) + '\n', 'utf8');
+  const dir = join(cwd, '.factory');
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, 'workspace.json');
+  const tmp = join(dir, `.workspace.json.tmp-${process.pid}-${Date.now()}`);
+  writeFileSync(tmp, JSON.stringify({ authority }, null, 2) + '\n', 'utf8');
+  renameSync(tmp, target);
 }
 
 export function hasTrackedFactoryFiles(cwd) {
@@ -105,8 +110,9 @@ export function detectMainBranch(cwd) {
 
 function findActiveSessions(cwd, nowSecs = Date.now() / 1000) {
   const dir = join(cwd, '.agent-workspace', 'coordination', 'sessions');
-  if (!existsSync(dir)) return [];
+  if (!existsSync(dir)) return { active: [], corrupt: [] };
   const active = [];
+  const corrupt = [];
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.json')) continue;
     try {
@@ -116,10 +122,10 @@ function findActiveSessions(cwd, nowSecs = Date.now() / 1000) {
         active.push(rec.id ?? name.replace(/\.json$/, ''));
       }
     } catch {
-      // Ignore corrupt session file here; doctor surfaces it separately.
+      corrupt.push(name);
     }
   }
-  return active;
+  return { active, corrupt };
 }
 
 function findOpenClaims(cwd) {
@@ -131,27 +137,28 @@ function findOpenClaims(cwd) {
 }
 
 function mainBranchWorktreeConflict(cwd, mainBranch) {
-  const wt = runGit(cwd, ['worktree', 'list', '--porcelain']);
-  if (!wt.ok || !wt.out) return null;
+  const wt = runGit(cwd, ['worktree', 'list', '--porcelain', '-z']);
+  if (!wt.ok) return { error: `could not inspect git worktrees: ${wt.err || 'git worktree list failed'}` };
+  const top = runGit(cwd, ['rev-parse', '--show-toplevel']);
   let selfReal;
-  try { selfReal = realpathSync(cwd); } catch { selfReal = cwd; }
+  try { selfReal = realpathSync(top.ok && top.out ? top.out : cwd); } catch { selfReal = cwd; }
   const targetRef = `refs/heads/${mainBranch}`;
   let currentPath = null;
-  for (const line of wt.out.split('\n')) {
-    if (line.startsWith('worktree ')) {
-      currentPath = line.slice('worktree '.length).trim();
-    } else if (line.startsWith('branch ') && currentPath) {
-      const branchRef = line.slice('branch '.length).trim();
+  for (const entry of wt.out.split('\0')) {
+    if (entry.startsWith('worktree ')) {
+      currentPath = entry.slice('worktree '.length);
+    } else if (entry.startsWith('branch ') && currentPath) {
+      const branchRef = entry.slice('branch '.length);
       if (branchRef === targetRef) {
         let otherReal;
         try { otherReal = realpathSync(currentPath); } catch { otherReal = currentPath; }
-        if (otherReal !== selfReal) return currentPath;
+        if (otherReal !== selfReal) return { conflict: currentPath };
       }
-    } else if (line.trim() === '') {
+    } else if (entry === '') {
       currentPath = null;
     }
   }
-  return null;
+  return { conflict: null };
 }
 
 export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent = false } = {}) {
@@ -161,9 +168,12 @@ export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent
     return { ok: false, blockers, unrelated: [] };
   }
 
-  const activeSessions = findActiveSessions(cwd);
+  const { active: activeSessions, corrupt: corruptSessions } = findActiveSessions(cwd);
   if (activeSessions.length > 0) {
     blockers.push(`Active agent session(s) running: ${activeSessions.join(', ')}. Stop them before migrating.`);
+  }
+  if (corruptSessions.length > 0) {
+    blockers.push(`Corrupt session record(s): ${corruptSessions.join(', ')}. Inspect or remove them before migrating.`);
   }
   const openClaims = findOpenClaims(cwd);
   if (openClaims.length > 0) {
@@ -180,9 +190,11 @@ export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent
       blockers.push('HEAD is detached; switch to a branch before migrating.');
     }
     const mainBranch = detectMainBranch(cwd);
-    const conflictWt = mainBranchWorktreeConflict(cwd, mainBranch);
-    if (conflictWt) {
-      blockers.push(`Main branch '${mainBranch}' is checked out in another worktree: ${conflictWt}.`);
+    const wtCheck = mainBranchWorktreeConflict(cwd, mainBranch);
+    if (wtCheck.error) {
+      blockers.push(wtCheck.error);
+    } else if (wtCheck.conflict) {
+      blockers.push(`Main branch '${mainBranch}' is checked out in another worktree: ${wtCheck.conflict}.`);
     }
     const status = runGit(cwd, ['status', '--porcelain', '-z', '-uall']);
     const unrelated = [];
@@ -256,6 +268,8 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
     onStep('pre-commit');
   }
 
+  ensureRootGitignore(cwd);
+
   const backup = runTandem(cwd, ['store', 'backup']);
   if (!backup.ok) return { ok: false, stage: 'backup', error: backup.err || backup.out };
   let backupPath = '';
@@ -275,13 +289,35 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
   if (!branchCheck.ok) {
     return { ok: false, stage: 'branch-check', error: branchCheck.err || branchCheck.out };
   }
+  if (branchCheck.out && branchCheck.out.trim().startsWith('{')) {
+    let parsedCheck;
+    try {
+      parsedCheck = JSON.parse(branchCheck.out);
+    } catch {
+      return { ok: false, stage: 'branch-check', error: 'Invalid JSON returned by store check --all-branches.' };
+    }
+    const problems = [];
+    if (parsedCheck.truncated) problems.push('truncated');
+    if (Array.isArray(parsedCheck.missing) && parsedCheck.missing.length > 0) problems.push(`${parsedCheck.missing.length} missing`);
+    if (Array.isArray(parsedCheck.conflicts) && parsedCheck.conflicts.length > 0) problems.push(`${parsedCheck.conflicts.length} conflict(s)`);
+    if (Array.isArray(parsedCheck.refused) && parsedCheck.refused.length > 0) problems.push(`${parsedCheck.refused.length} refused`);
+    if (problems.length > 0) {
+      return { ok: false, stage: 'branch-check', error: `Branch check blocked migration: ${problems.join(', ')}.` };
+    }
+  }
   onStep('branch-check');
 
   const verify = runTandem(cwd, ['store', 'verify']);
   if (!verify.ok) return { ok: false, stage: 'verify', error: verify.err || verify.out };
   onStep('verify');
 
-  const restoreTarget = backupPath || 'latest';
+  if (!backupPath && backup.out && backup.out.trim().startsWith('{')) {
+    return { ok: false, stage: 'test-restore', error: 'Backup command did not return a backup path.' };
+  }
+  const restoreTarget = backupPath || (backup.out ? backup.out.trim() : '');
+  if (!restoreTarget) {
+    return { ok: false, stage: 'test-restore', error: 'Backup path unavailable for verification restore.' };
+  }
   const testRestore = runTandem(cwd, ['store', 'restore', restoreTarget, '--verify-only']);
   if (!testRestore.ok) {
     return { ok: false, stage: 'test-restore', error: testRestore.err || testRestore.out };
@@ -294,10 +330,14 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
   }
   onStep('set-authority');
 
-  recordMigratedNotes(cwd);
-  writeWorkspaceAuthority(cwd, 'store');
+  try {
+    recordMigratedNotes(cwd);
+    writeWorkspaceAuthority(cwd, 'store');
+  } catch (err) {
+    runTandem(cwd, ['store', 'authority', 'files']);
+    return { ok: false, stage: 'set-authority', error: err.message };
+  }
 
-  ensureRootGitignore(cwd);
   for (const folder of existingFolders) {
     rmSync(join(cwd, folder), { recursive: true, force: true });
   }
@@ -358,11 +398,25 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
   };
 }
 
-export function undoStoreMigration(cwd, { runTandem = defaultRunTandem, exportDir = '.' } = {}) {
+export function undoStoreMigration(cwd, { env = process.env, allowAgent = false, runTandem = defaultRunTandem, exportDir = '.tandem-export' } = {}) {
+  if (env.TANDEM_ROLE && !allowAgent) {
+    return { ok: false, stage: 'preflight', error: 'Refused in an agent terminal (TANDEM_ROLE is set). Run from your own terminal.' };
+  }
   const exp = runTandem(cwd, ['store', 'export', exportDir, '--force']);
   if (!exp.ok) return { ok: false, stage: 'export', error: exp.err || exp.out };
   const auth = runTandem(cwd, ['store', 'authority', 'files']);
   if (!auth.ok) return { ok: false, stage: 'set-authority', error: auth.err || auth.out };
-  writeWorkspaceAuthority(cwd, 'files');
-  return { ok: true, stage: 'done', authority: 'files' };
+  try {
+    writeWorkspaceAuthority(cwd, 'files');
+    const manifestPath = join(cwd, '.agent-workspace', 'manifest.json');
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      manifest.authority = 'files';
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    }
+  } catch (err) {
+    runTandem(cwd, ['store', 'authority', 'store']);
+    return { ok: false, stage: 'set-authority', error: err.message };
+  }
+  return { ok: true, stage: 'done', authority: 'files', exportDir };
 }

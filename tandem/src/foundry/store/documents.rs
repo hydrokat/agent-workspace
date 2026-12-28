@@ -24,6 +24,7 @@ pub struct SecretFinding {
 pub enum ExpectedRevision {
     Any,
     New,
+    CreateOnly,
     Exact(u64),
 }
 
@@ -130,6 +131,7 @@ fn check_expected(
     let ok = match expected {
         ExpectedRevision::Any => true,
         ExpectedRevision::New => current.is_none_or(|d| d.deleted),
+        ExpectedRevision::CreateOnly => current.is_none(),
         ExpectedRevision::Exact(rev) => current_rev == Some(rev),
     };
     if ok {
