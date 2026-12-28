@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
   mkdirSync,
@@ -52,12 +54,28 @@ export function validateBranchName(name) {
 
 export function isStoreAuthorized(cwd) {
   const wsCfg = join(cwd, '.factory', 'workspace.json');
-  if (!existsSync(wsCfg)) return false;
+  if (existsSync(wsCfg)) {
+    try {
+      const parsed = JSON.parse(readFileSync(wsCfg, 'utf8'));
+      if (parsed && typeof parsed.authority === 'string') {
+        return parsed.authority === 'store';
+      }
+    } catch {
+      return false;
+    }
+  }
+  const manifestPath = join(cwd, '.agent-workspace', 'manifest.json');
+  if (!existsSync(manifestPath)) return false;
   try {
-    return JSON.parse(readFileSync(wsCfg, 'utf8')).authority === 'store';
+    return JSON.parse(readFileSync(manifestPath, 'utf8')).authority === 'store';
   } catch {
     return false;
   }
+}
+
+export function writeWorkspaceAuthority(cwd, authority) {
+  mkdirSync(join(cwd, '.factory'), { recursive: true });
+  writeFileSync(join(cwd, '.factory', 'workspace.json'), JSON.stringify({ authority }, null, 2) + '\n', 'utf8');
 }
 
 export function hasTrackedFactoryFiles(cwd) {
@@ -85,11 +103,71 @@ export function detectMainBranch(cwd) {
   return 'trunk';
 }
 
+function findActiveSessions(cwd, nowSecs = Date.now() / 1000) {
+  const dir = join(cwd, '.agent-workspace', 'coordination', 'sessions');
+  if (!existsSync(dir)) return [];
+  const active = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const rec = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      const hb = Number(rec.heartbeat ?? rec.started ?? 0);
+      if (hb > 0 && nowSecs - hb < 600) {
+        active.push(rec.id ?? name.replace(/\.json$/, ''));
+      }
+    } catch {
+      // Ignore corrupt session file here; doctor surfaces it separately.
+    }
+  }
+  return active;
+}
+
+function findOpenClaims(cwd) {
+  const dir = join(cwd, '.agent-workspace', 'coordination', 'claims');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => name.replace(/\.json$/, ''));
+}
+
+function mainBranchWorktreeConflict(cwd, mainBranch) {
+  const wt = runGit(cwd, ['worktree', 'list', '--porcelain']);
+  if (!wt.ok || !wt.out) return null;
+  let selfReal;
+  try { selfReal = realpathSync(cwd); } catch { selfReal = cwd; }
+  const targetRef = `refs/heads/${mainBranch}`;
+  let currentPath = null;
+  for (const line of wt.out.split('\n')) {
+    if (line.startsWith('worktree ')) {
+      currentPath = line.slice('worktree '.length).trim();
+    } else if (line.startsWith('branch ') && currentPath) {
+      const branchRef = line.slice('branch '.length).trim();
+      if (branchRef === targetRef) {
+        let otherReal;
+        try { otherReal = realpathSync(currentPath); } catch { otherReal = currentPath; }
+        if (otherReal !== selfReal) return currentPath;
+      }
+    } else if (line.trim() === '') {
+      currentPath = null;
+    }
+  }
+  return null;
+}
+
 export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent = false } = {}) {
   const blockers = [];
   if (env.TANDEM_ROLE && !allowAgent) {
     blockers.push('Refused in an agent terminal (TANDEM_ROLE is set). Run from your own terminal.');
     return { ok: false, blockers, unrelated: [] };
+  }
+
+  const activeSessions = findActiveSessions(cwd);
+  if (activeSessions.length > 0) {
+    blockers.push(`Active agent session(s) running: ${activeSessions.join(', ')}. Stop them before migrating.`);
+  }
+  const openClaims = findOpenClaims(cwd);
+  if (openClaims.length > 0) {
+    blockers.push(`Open task claim(s): ${openClaims.join(', ')}. Release them before migrating.`);
   }
 
   const inRepo = runGit(cwd, ['rev-parse', '--show-toplevel']).ok;
@@ -100,6 +178,11 @@ export function checkMigrationPreconditions(cwd, { env = process.env, allowAgent
     const head = runGit(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     if (!head.ok && runGit(cwd, ['rev-parse', '--verify', 'HEAD']).ok) {
       blockers.push('HEAD is detached; switch to a branch before migrating.');
+    }
+    const mainBranch = detectMainBranch(cwd);
+    const conflictWt = mainBranchWorktreeConflict(cwd, mainBranch);
+    if (conflictWt) {
+      blockers.push(`Main branch '${mainBranch}' is checked out in another worktree: ${conflictWt}.`);
     }
     const status = runGit(cwd, ['status', '--porcelain', '-z', '-uall']);
     const unrelated = [];
@@ -175,18 +258,44 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
 
   const backup = runTandem(cwd, ['store', 'backup']);
   if (!backup.ok) return { ok: false, stage: 'backup', error: backup.err || backup.out };
+  let backupPath = '';
+  try {
+    const parsed = JSON.parse(backup.out);
+    if (parsed && typeof parsed.path === 'string') backupPath = parsed.path;
+  } catch {
+    backupPath = '';
+  }
   onStep('backup');
 
   const imp = runTandem(cwd, ['store', 'import']);
   if (!imp.ok) return { ok: false, stage: 'import', error: imp.err || imp.out };
   onStep('import');
 
+  const branchCheck = runTandem(cwd, ['store', 'check', '--all-branches', '--json']);
+  if (!branchCheck.ok) {
+    return { ok: false, stage: 'branch-check', error: branchCheck.err || branchCheck.out };
+  }
+  onStep('branch-check');
+
   const verify = runTandem(cwd, ['store', 'verify']);
   if (!verify.ok) return { ok: false, stage: 'verify', error: verify.err || verify.out };
   onStep('verify');
 
+  const restoreTarget = backupPath || 'latest';
+  const testRestore = runTandem(cwd, ['store', 'restore', restoreTarget, '--verify-only']);
+  if (!testRestore.ok) {
+    return { ok: false, stage: 'test-restore', error: testRestore.err || testRestore.out };
+  }
+  onStep('test-restore');
+
+  const dbAuth = runTandem(cwd, ['store', 'authority', 'store']);
+  if (!dbAuth.ok) {
+    return { ok: false, stage: 'set-authority', error: dbAuth.err || dbAuth.out };
+  }
+  onStep('set-authority');
+
   recordMigratedNotes(cwd);
-  writeFileSync(join(cwd, '.factory', 'workspace.json'), JSON.stringify({ authority: 'store' }, null, 2) + '\n', 'utf8');
+  writeWorkspaceAuthority(cwd, 'store');
 
   ensureRootGitignore(cwd);
   for (const folder of existingFolders) {
@@ -247,4 +356,13 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
     migrationCommit,
     undo: 'tandem store export .',
   };
+}
+
+export function undoStoreMigration(cwd, { runTandem = defaultRunTandem, exportDir = '.' } = {}) {
+  const exp = runTandem(cwd, ['store', 'export', exportDir, '--force']);
+  if (!exp.ok) return { ok: false, stage: 'export', error: exp.err || exp.out };
+  const auth = runTandem(cwd, ['store', 'authority', 'files']);
+  if (!auth.ok) return { ok: false, stage: 'set-authority', error: auth.err || auth.out };
+  writeWorkspaceAuthority(cwd, 'files');
+  return { ok: true, stage: 'done', authority: 'files' };
 }

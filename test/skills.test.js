@@ -1,7 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { makeTmp, cleanup, runCli, fileExists, readFile } from './helpers.js';
+import { makeTmp, cleanup, runCli, fileExists, readFile, writeFile } from './helpers.js';
 
 let hasPython = true;
 try { execFileSync('python3', ['--version'], { stdio: 'ignore' }); } catch { hasPython = false; }
@@ -10,6 +10,7 @@ describe('script-first skills ship their scripts and templates', () => {
   let dir;
   before(async () => {
     dir = makeTmp();
+    writeFile(dir, '.factory/workspace.json', JSON.stringify({ authority: 'files' }));
     await runCli(['init', '--yes', '--providers', 'claude', '--no-link'], dir);
   });
   after(() => cleanup(dir));

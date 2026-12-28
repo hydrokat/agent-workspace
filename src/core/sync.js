@@ -140,7 +140,7 @@ export function syncAllProviders(target, providers, manifest, dryRun = false) {
   syncAllMcpConfigs(target, providers, manifest, dryRun);
 }
 
-export function installCanonicalAssets(target, manifest, dryRun = false) {
+export function installCanonicalAssets(target, manifest, dryRun = false, { skipKnowledgebase = false } = {}) {
   log.step('Installing agents');
   const templateAgents = new Set(listAgents());
   for (const agentName of listAgents()) {
@@ -177,6 +177,7 @@ export function installCanonicalAssets(target, manifest, dryRun = false) {
   installSkills(target, CANONICAL_SKILLS, manifest, dryRun);
 
   log.step('Installing knowledgebase assets');
+  if (skipKnowledgebase) return;
   if (isStoreAuthorized(target)) {
     writeWaitingNotes(target, dryRun);
     return;

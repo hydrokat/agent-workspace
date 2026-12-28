@@ -129,9 +129,24 @@ export async function run({ flags, cwd }) {
       try {
         const rec = JSON.parse(readFileSync(migPath, 'utf8'));
         log.ok(`Store migrated at ${rec.migratedAt ?? 'unknown'} (undo: ${rec.undo ?? 'tandem store export .'})`);
+        let lastBackup = 'unknown';
+        if (typeof rec.backupOutput === 'string' && rec.backupOutput.trim()) {
+          try {
+            const parsed = JSON.parse(rec.backupOutput);
+            lastBackup = parsed.path ?? parsed.dir ?? rec.backupOutput.trim();
+          } catch {
+            lastBackup = rec.backupOutput.trim();
+          }
+        }
+        log.ok(`Last store backup: ${lastBackup}`);
       } catch {
         log.warn(`Could not parse ${MIGRATION_RECORD_REL}`);
       }
+    } else {
+      log.ok('Last store backup: none recorded yet');
+    }
+    if (existsSync(join(cwd, '.agent-workspace', 'seed'))) {
+      log.info('Starter seed waiting in .agent-workspace/seed/ (imported on first store open)');
     }
     const waiting = countWaitingNotes(cwd);
     if (waiting > 0) log.warn(waitingNotesMessage(waiting));

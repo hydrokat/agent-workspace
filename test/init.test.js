@@ -14,25 +14,31 @@ describe('init', () => {
     // Dirs
     assert.ok(fileExists(dir, '.agents/agents'), '.agents/agents exists');
     assert.ok(fileExists(dir, '.agents/skills'), '.agents/skills exists');
-    assert.ok(fileExists(dir, 'knowledgebase'), 'knowledgebase exists');
-    assert.ok(fileExists(dir, 'specs'), 'specs exists');
-    assert.ok(fileExists(dir, 'sprints'), 'sprints exists');
+    assert.ok(!fileExists(dir, 'knowledgebase'), 'knowledgebase not created on disk in store mode');
+    assert.ok(!fileExists(dir, 'specs'), 'specs not created on disk in store mode');
+    assert.ok(!fileExists(dir, 'sprints'), 'sprints not created on disk in store mode');
     assert.ok(fileExists(dir, 'workflows'), 'workflows exists');
     assert.ok(fileExists(dir, '.tmp'), '.tmp exists');
 
-    // Starter files
+    // Starter files seeded under .agent-workspace/seed/ for first store open
     assert.ok(fileExists(dir, 'AGENTS.md'), 'AGENTS.md created');
     assert.ok(fileExists(dir, 'WORKFLOW.md'), 'WORKFLOW.md created');
-    assert.ok(fileExists(dir, 'specs/in-progress.md'), 'specs/in-progress.md created');
-    assert.ok(fileExists(dir, 'sprints/README.md'), 'sprints/README.md created');
+    assert.ok(fileExists(dir, '.agent-workspace/seed/specs/in-progress.md'), 'seed specs/in-progress.md created');
+    assert.ok(fileExists(dir, '.agent-workspace/seed/sprints/README.md'), 'seed sprints/README.md created');
     assert.ok(
       fileExists(dir, 'workflows/default-delivery.yaml'),
       'workflows/default-delivery.yaml created'
     );
     assert.ok(
-      fileExists(dir, 'knowledgebase/guidelines/release-versioning.md'),
-      'release versioning guideline created'
+      fileExists(dir, '.agent-workspace/seed/knowledgebase/README.md'),
+      'seed knowledgebase/README.md created'
     );
+    const gitignore = readFile(dir, '.gitignore');
+    assert.ok(gitignore.includes('.factory/'), '.gitignore ignores .factory/');
+    assert.ok(gitignore.includes('/specs/'), '.gitignore ignores /specs/');
+    assert.ok(gitignore.includes('/sprints/'), '.gitignore ignores /sprints/');
+    assert.ok(gitignore.includes('/knowledgebase/'), '.gitignore ignores /knowledgebase/');
+    assert.equal(JSON.parse(readFile(dir, '.factory/workspace.json')).authority, 'store');
 
     // Canonical agents installed
     assert.ok(fileExists(dir, '.agents/agents/tech-lead-orchestrator/AGENT.md'), 'canonical agent installed');
@@ -47,6 +53,7 @@ describe('init', () => {
     assert.ok(fileExists(dir, '.agent-workspace/manifest.json'), 'manifest written');
     const manifest = JSON.parse(readFile(dir, '.agent-workspace/manifest.json'));
     assert.deepEqual(manifest.providers, ['claude']);
+    assert.equal(manifest.authority, 'store');
   });
 
   it('model injected in generated claude agent', async () => {
@@ -64,6 +71,21 @@ describe('init', () => {
     const { code, stdout, stderr } = await runCli(['init', '--yes', '--no-link'], dir);
     const output = stdout + stderr;
     assert.ok(output.includes('manifest') || output.includes('update'), 'warns about existing manifest');
+  });
+
+  it('keeps folder mode and offers migration when specs/ already exists', async () => {
+    const legacy = makeTmp();
+    try {
+      writeFile(legacy, 'specs/p-001/impl.md', '# Existing plan\n');
+      const { code, stdout, stderr } = await runCli(['init', '--yes', '--providers', 'claude', '--no-link'], legacy);
+      assert.equal(code, 0);
+      assert.ok((stdout + stderr).includes('--migrate-store'), 'offers migration command');
+      assert.ok(fileExists(legacy, 'specs/p-001/impl.md'), 'existing specs preserved');
+      const manifest = JSON.parse(readFile(legacy, '.agent-workspace/manifest.json'));
+      assert.notEqual(manifest.authority, 'store');
+    } finally {
+      cleanup(legacy);
+    }
   });
 });
 

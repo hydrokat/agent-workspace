@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { log, configure } from '../core/log.js';
 import { gatherInitInfo } from '../core/prompts.js';
-import { ensureDirs, initStarterFiles } from '../core/scaffold.js';
+import { ensureDirs, initStarterFiles, seedStarterFiles } from '../core/scaffold.js';
 import { installCanonicalAssets, syncAllProviders } from '../core/sync.js';
 import { load as loadManifest, save as saveManifest, create as createManifest, bump as bumpManifest } from '../core/manifest.js';
 import { installRuntime } from '../core/runtime.js';
@@ -14,7 +14,12 @@ import { linkCodebases } from '../core/link-codebases.js';
 import { repoState, initRepo, gitAvailable } from '../core/git.js';
 import { confirm } from '../core/prompts.js';
 import { run as runDoctor } from './doctor.js';
-import { ensureRootGitignore } from '../core/store-migration.js';
+import {
+  ensureRootGitignore,
+  isStoreAuthorized,
+  STORE_FOLDERS,
+  writeWorkspaceAuthority,
+} from '../core/store-migration.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -40,16 +45,41 @@ export async function run({ flags, cwd }) {
     log.warn('The shared tandem store uses Unix domain sockets; on native Windows, run tandem inside WSL.');
   }
 
+  const existingStoreFolders = STORE_FOLDERS.filter((f) => existsSync(join(cwd, f)));
+  const wsCfgPath = join(cwd, '.factory', 'workspace.json');
+  let explicitFilesMode = false;
+  if (existsSync(wsCfgPath)) {
+    try {
+      explicitFilesMode = JSON.parse(readFileSync(wsCfgPath, 'utf8')).authority === 'files';
+    } catch {
+      explicitFilesMode = false;
+    }
+  }
+  const alreadyStore = isStoreAuthorized(cwd);
+  const startOnStore = alreadyStore || (!explicitFilesMode && existingStoreFolders.length === 0);
+
+  if (!alreadyStore && existingStoreFolders.length > 0) {
+    log.warn(`Found existing ${existingStoreFolders.join(', ')} folder(s); keeping folder mode so nothing is ignored.`);
+    log.info('Run `agent-workspace update --migrate-store` to migrate them into the shared tandem store.');
+  }
+
   log.step('Creating directory structure');
   if (!flags.dryRun) {
-    ensureDirs(cwd);
     ensureRootGitignore(cwd);
+    if (startOnStore) {
+      manifest.authority = 'store';
+      if (!existsSync(join(cwd, '.factory', 'workspace.json'))) {
+        writeWorkspaceAuthority(cwd, 'store');
+      }
+    }
+    ensureDirs(cwd);
   }
 
   log.step('Creating starter files');
   initStarterFiles(cwd, flags.dryRun);
+  if (startOnStore) seedStarterFiles(cwd, flags.dryRun);
 
-  installCanonicalAssets(cwd, manifest, flags.dryRun);
+  installCanonicalAssets(cwd, manifest, flags.dryRun, { skipKnowledgebase: startOnStore });
 
   installRuntime(cwd, manifest, flags.dryRun);
   refreshInstalledWebOnUpdate({ dryRun: flags.dryRun });

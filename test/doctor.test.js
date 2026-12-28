@@ -129,4 +129,15 @@ describe('doctor', () => {
     // restore
     await runCli(['update', '--yes', '--no-link'], dir);
   });
+
+  it('reports store health, last backup, and leftover folders in store mode', async () => {
+    writeFile(dir, 'specs/leftover.md', '# Leftover\n');
+    const { code, stdout, stderr } = await runCli(['doctor'], dir);
+    assert.equal(code, 0);
+    const output = stdout + stderr;
+    assert.ok(output.includes('Workspace store authority: store'), 'reports store authority');
+    assert.ok(output.includes('Last store backup:'), 'reports last backup status');
+    assert.ok(output.includes('Leftover folder present in store mode: specs/'), 'warns on leftover folder');
+    cleanup(join(dir, 'specs'));
+  });
 });
