@@ -27,11 +27,11 @@ Specs, sprints, and knowledgebase notes live in tandem's embedded SurrealDB stor
 
 ## MCP Server (`tandem mcp`)
 
-`./run.sh mcp` starts a silent stdio JSON-RPC 2.0 MCP server (no stdout banners). It exposes 13 tools (`workspace_status`, `spec_list`, `spec_read`, `spec_write`, `spec_new`, `spec_set_status`, `spec_lint`, `sprint_status`, `sprint_plan`, `kb_search`, `kb_read`, `kb_write`, `kb_sync`) and read-only `tandem:///<id>` resources.
+`./run.sh mcp` starts a silent stdio JSON-RPC 2.0 MCP server (no stdout banners). It exposes the workspace store tools (`workspace_status`, `spec_*`, `sprint_*`, `kb_*`, `tandem_mode_switch`), the Foundry control-plane tools (`foundry_agent_*`, `foundry_idea_*`, `foundry_task_*`, `foundry_query_*`, `foundry_activity_*`, `foundry_repo_*`, `foundry_pr_*`, `foundry_tui_state_*`), and read-only `tandem:///<id>` resources.
 
-- Every write requires `base_revision`; a stale revision returns the current revision.
+- Every document write requires `base_revision`; a stale revision returns the current revision.
 - `kb_sync` moves waiting knowledgebase updates into the database (see below). Foundry workers cannot use it.
-- User-only actions (approve, merge, unlock, cleanup, restore, purge, delete) are not offered.
+- Destructive store actions (`unlock`, `cleanup`, `restore`, `purge`) stay terminal-only. `foundry_pr_approve`, `foundry_pr_merge` (including `force` merge, which requires a non-empty `ack`), and `foundry_pr_merge_set` require a confirmed user actor and go through the live forge merge gate; `foundry_pr_update` cannot modify `ci_status` or `review_status`.
 - Project-level configs registered on `init`/`update` (never touching home configs or overwriting user edits):
   - Claude Code: `.mcp.json`
   - Codex: `.codex/config.toml`

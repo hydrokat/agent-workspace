@@ -489,14 +489,12 @@ fn entries_collect_job_details_approvals_decisions_and_filters() {
     assert!(!job_end.summary.contains("sk-ant-api03"));
     assert!(!end_details.contains("sk-ant-api03"));
 
-    // Approvals
     let approvals: Vec<_> = all
         .iter()
         .filter(|e| e.kind == AuditKind::Approval)
         .collect();
     assert_eq!(approvals.len(), 2);
 
-    // Decisions
     let decisions: Vec<_> = all
         .iter()
         .filter(|e| e.kind == AuditKind::Decision)
@@ -678,7 +676,6 @@ fn audit_verify_edge_cases_and_format_summaries() {
     assert_eq!(legacy_rep.total_events, 1);
     assert!(audit::format_verify_summary(&legacy_rep).contains("legacy events"));
 
-    // First event has prev hash -> break at seq 1
     let bad_first = serde_json::json!({
         "v": 1,
         "seq": 1,

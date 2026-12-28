@@ -442,6 +442,8 @@ impl<D: FoundryDb> VcsPoller<D> {
             cost_usd: 0.0,
             log_path: None,
             failure_kind: run.failure.map(|k| failure_label(k).to_string()),
+            route: None,
+            cost_source: None,
         };
         let existing = self
             .repo

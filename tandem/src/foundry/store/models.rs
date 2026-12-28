@@ -524,6 +524,12 @@ pub struct WorkerRunRecord {
     /// Why a CI run failed (`CODE_DEFECT`, `RUNNER_INFRA`, `AUTH_OR_QUOTA`, `UNKNOWN`).
     #[serde(default)]
     pub failure_kind: Option<String>,
+    /// Execution route (`claude`, `sdk`, `agy`).
+    #[serde(default)]
+    pub route: Option<String>,
+    /// How `cost_usd` was obtained (`reported`, `estimated`, `plan`, `unknown`).
+    #[serde(default)]
+    pub cost_source: Option<String>,
 }
 
 impl Record for WorkerRunRecord {
@@ -683,6 +689,12 @@ pub struct TokenLedgerRecord {
     pub cache_write_tokens: u64,
     pub cost_usd: f64,
     pub at: f64,
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub cost_source: Option<String>,
+    #[serde(default)]
+    pub price_checked_on: Option<String>,
 }
 
 impl Record for TokenLedgerRecord {

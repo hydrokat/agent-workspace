@@ -115,9 +115,13 @@ Antigravity line:
 | no key, or one that is rejected before the agent did anything | your own `agy`, after `agy login` | your Google plan's quota |
 | neither | nothing: the task waits for you, with the reason | |
 
-A run on the SDK that stops for any other reason, such as a used-up quota or a failed
-install, never moves to `agy`. The task asks you instead. The audit log records the
-route of every run and why it was chosen.
+A non-planner run on the SDK whose API key is rejected before working, or whose
+quota is used up (even mid-task, continuing in the same worktree with a fresh
+session), falls back to your signed-in `agy` login. The planner never moves to
+`agy`. Short rate limits are told apart from exhausted quota. Turn Gemini on in
+the dashboard **Settings → PROVIDERS** (`gemini_sdk_enabled`, `agy_enabled` in
+`.factory/config.toml`; both default off in new workspaces). The audit log
+records the route of every run and why it was chosen.
 
 **The key.** On macOS, save it under `Gemini API key` in `/settings`: it goes to your
 keychain, never to a file, and the screen shows only whether it is set. `Delete`
@@ -147,7 +151,9 @@ picks them itself.
   unpaid one to improve its products.
 - **Quota.** Several workers on one Google plan use up its five-hour and weekly quota
   faster. Lower `max_workers`, or use a key.
-- **Cost.** Gemini runs count towards `token_budget`, but show a cost of 0.
+- **Cost.** Gemini runs count towards `token_budget`. API-key runs record an
+  estimated USD cost from dated per-million-token rates; `agy` runs show as
+  covered by your Google plan. Google's bill always decides.
 
 To remove it all, give every role a Claude model, clear the key in `/settings`, then
 delete `~/.local/state/tandem/antigravity/`. `agy` is a separate program, so remove it
@@ -782,9 +788,23 @@ One planner runs at a time, in the workspace root, on the planner slot (`@P1`).
 ## Tokens and cost
 
 Every agent run writes one `token_ledger` row per model it used, with input,
-output and cache tokens and the cost Claude Code reported. The footer adds up the
-tokens and cost of every recorded worker run, and warns
-at 80% (yellow) and 95% (red) of `token_budget` in `.factory/config.toml` (500 000 by default; see
+output and cache tokens, the execution route (`claude`, `sdk`, or `agy`), and
+how the cost was obtained (`reported`, `estimated`, `plan`, or `unknown`).
+
+- **Claude** records the exact cost Claude Code reported.
+- **Gemini API key (`sdk`)** estimates cost from dated rates in
+  `tandem/src/foundry/runner/prices.rs` (effective dates and the last-checked
+  date live beside each entry, including thinking tokens billed as output,
+  cached input discounts, and scheduled cache-write and model rate changes).
+  Unknown models show `cost unknown`, never `0`. Override or add entries in
+  `.factory/config.toml` with `[[gemini_prices]]` without waiting for a
+  release. **Google's bill always decides.**
+- **Gemini `agy`** shows as `Google plan` (no API charge). When a run switches
+  from the SDK to `agy`, each part is recorded under its own route.
+
+The footer adds up the tokens and cost of recorded worker runs (marking Gemini
+estimates with `~` and `(estimate)`), and warns at 80% (yellow) and 95% (red)
+of `token_budget` in `.factory/config.toml` (500 000 by default; see
 [Settings](#settings)). `Sprint` counts the current sprint, `Session` what was
 used since the dashboard opened. The limit only warns; it stops nothing.
 

@@ -185,6 +185,17 @@ pub fn run_git(
     run_git_with_config(&[], subcommand, args, cwd, timeout)
 }
 
+const HARDENED_GIT_BASE: &[&str] = &[
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "protocol.ext.allow=never",
+    "core.pager=cat",
+    "diff.external=",
+    "core.editor=false",
+    "submodule.recurse=false",
+    "gpg.program=false",
+];
+
 /// [`run_git`] with `key=value` settings that override the repository's own
 /// config. They are passed as `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and
 /// `GIT_CONFIG_VALUE_<n>`, which git reads with the precedence of `-c`.
@@ -199,8 +210,27 @@ pub fn run_git_with_config(
         validate_push_args(args)?;
     }
     let mut cmd = Command::new("git");
+    for (k, _) in std::env::vars_os() {
+        if let Some(name) = k.to_str()
+            && name.starts_with("GIT_CONFIG_")
+        {
+            cmd.env_remove(name);
+        }
+    }
+    let extra: &[&str] = if matches!(
+        subcommand,
+        AllowedGitSubcommand::Push | AllowedGitSubcommand::Fetch
+    ) {
+        &[]
+    } else {
+        &["protocol.file.allow=never", "core.sshCommand=false"]
+    };
     let mut count = 0;
-    for setting in config {
+    for setting in HARDENED_GIT_BASE
+        .iter()
+        .chain(extra.iter())
+        .chain(config.iter())
+    {
         let Some((key, value)) = setting.split_once('=') else {
             return Err(GitError::Refused {
                 subcommand: subcommand.as_str().to_string(),
@@ -211,9 +241,7 @@ pub fn run_git_with_config(
             .env(format!("GIT_CONFIG_VALUE_{count}"), value);
         count += 1;
     }
-    if count > 0 {
-        cmd.env("GIT_CONFIG_COUNT", count.to_string());
-    }
+    cmd.env("GIT_CONFIG_COUNT", count.to_string());
     cmd.arg(subcommand.as_str())
         .args(args)
         .current_dir(cwd)

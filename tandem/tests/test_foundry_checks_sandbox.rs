@@ -435,7 +435,7 @@ fn cargo_bin_config_local_share_and_cache_credentials_are_protected() {
         return;
     };
 
-    let (_root, fake_home, worktree, _sib, _git, mut policy) = make_sandbox_fixture();
+    let (_root, fake_home, _worktree, _sib, _git, mut policy) = make_sandbox_fixture();
     let cargo_bin = fake_home.join(".cargo/bin");
     let cargo_reg = fake_home.join(".cargo/registry");
     let cargo_cfg = fake_home.join(".cargo/config.toml");
@@ -490,7 +490,6 @@ fn cargo_bin_config_local_share_and_cache_credentials_are_protected() {
         assert!(!out.status.success(), "{label} must be unwritable: {out:?}");
         assert!(!fs::read_to_string(target).unwrap().contains("PWNED"));
     }
-    let _ = worktree;
 }
 
 #[cfg(target_os = "macos")]

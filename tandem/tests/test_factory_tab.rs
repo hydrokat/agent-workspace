@@ -156,7 +156,6 @@ fn test_factory_tab_render_wide_medium_narrow_short() {
     };
     tab.sync(snap.factory.as_ref());
 
-    // Wide (>= 120)
     let wide = Rect::new(0, 0, 125, 10);
     let mut buf = Buffer::empty(wide);
     tab.render(&snap, wide, &mut buf);

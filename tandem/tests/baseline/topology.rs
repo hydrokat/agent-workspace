@@ -166,7 +166,6 @@ fn test_golden_tmux_topology_lifecycle() {
         &capture_topology(&ctx.layout.client),
     );
 
-    // 6. Reset layout
     ctx.layout.reset().expect("reset");
     assert_golden(
         "topology/06_reset.txt",

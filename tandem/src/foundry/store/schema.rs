@@ -107,6 +107,8 @@ DEFINE FIELD OVERWRITE tokens_used ON worker_run TYPE int;
 DEFINE FIELD OVERWRITE cost_usd ON worker_run TYPE number;
 DEFINE FIELD OVERWRITE log_path ON worker_run TYPE option<string>;
 DEFINE FIELD OVERWRITE failure_kind ON worker_run TYPE option<string>;
+DEFINE FIELD OVERWRITE route ON worker_run TYPE option<string>;
+DEFINE FIELD OVERWRITE cost_source ON worker_run TYPE option<string>;
 
 DEFINE TABLE OVERWRITE pull_request SCHEMAFULL;
 DEFINE FIELD OVERWRITE task ON pull_request TYPE option<string>;
@@ -177,6 +179,9 @@ DEFINE FIELD OVERWRITE cache_read_tokens ON token_ledger TYPE int ASSERT $value 
 DEFINE FIELD OVERWRITE cache_write_tokens ON token_ledger TYPE int ASSERT $value >= 0;
 DEFINE FIELD OVERWRITE cost_usd ON token_ledger TYPE number;
 DEFINE FIELD OVERWRITE at ON token_ledger TYPE number;
+DEFINE FIELD OVERWRITE route ON token_ledger TYPE option<string>;
+DEFINE FIELD OVERWRITE cost_source ON token_ledger TYPE option<string>;
+DEFINE FIELD OVERWRITE price_checked_on ON token_ledger TYPE option<string>;
 DEFINE INDEX IF NOT EXISTS token_ledger_sprint ON token_ledger FIELDS sprint;
 DEFINE INDEX IF NOT EXISTS token_ledger_at ON token_ledger FIELDS at;
 

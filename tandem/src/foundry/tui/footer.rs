@@ -120,6 +120,52 @@ fn quota_line(used: u64, budget: &BudgetConfig, width: u16) -> FooterLine {
     FooterLine { text, style }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SprintCostSummary {
+    pub claude_usd: f64,
+    pub gemini_usd: f64,
+    pub gemini_estimated: bool,
+    pub gemini_unknown: bool,
+    pub has_agy: bool,
+}
+
+impl SprintCostSummary {
+    pub fn has_gemini_or_agy(&self) -> bool {
+        self.gemini_estimated || self.gemini_unknown || self.has_agy
+    }
+}
+
+pub fn sprint_cost_summary(snapshot: &Snapshot) -> SprintCostSummary {
+    let sprint = snapshot.state.current_sprint.as_deref();
+    let mut out = SprintCostSummary::default();
+    for run in snapshot.runs.values() {
+        if sprint.is_some() && run.sprint.as_deref() != sprint {
+            continue;
+        }
+        match (run.route.as_deref(), run.cost_source.as_deref()) {
+            (Some("agy"), _) | (_, Some("plan")) => out.has_agy = true,
+            (_, Some("estimated")) => {
+                out.gemini_estimated = true;
+                out.gemini_usd += run.cost_usd.max(0.0);
+            }
+            (_, Some("unknown")) => out.gemini_unknown = true,
+            (Some("sdk"), _) => {
+                if run.cost_usd > 0.0 {
+                    out.gemini_estimated = true;
+                    out.gemini_usd += run.cost_usd;
+                } else {
+                    out.gemini_unknown = true;
+                }
+            }
+            (None, None) if run.cost_usd == 0.0 && run.tokens_used > 0 => {
+                out.gemini_unknown = true;
+            }
+            _ => out.claude_usd += run.cost_usd.max(0.0),
+        }
+    }
+    out
+}
+
 /// The quota bar, then where the tokens went. `baseline` is what had already been
 /// used when the screen opened.
 pub fn footer_lines(
@@ -141,6 +187,7 @@ pub fn footer_lines(
         .runs
         .values()
         .fold(0.0, |sum, run| sum + run.cost_usd);
+    let costs = sprint_cost_summary(snapshot);
     let in_quarters = snapshot
         .slots
         .values()
@@ -151,7 +198,38 @@ pub fn footer_lines(
         .values()
         .filter(|s| matches!(s.status, SlotStatus::Working | SlotStatus::WakingUp))
         .count();
-    let text = if width >= WIDE {
+    let text = if costs.has_gemini_or_agy() {
+        if width >= WIDE {
+            let mut parts = vec![format!("Sprint: {} tok", short(sprint_tokens))];
+            if costs.claude_usd > 0.0 {
+                parts.push(format!("Claude ${:.2}", costs.claude_usd));
+            }
+            if costs.gemini_estimated {
+                parts.push(format!("Gemini ~${:.2} (estimate)", costs.gemini_usd));
+            }
+            if costs.gemini_unknown {
+                parts.push("Gemini: cost unknown".to_string());
+            }
+            if costs.has_agy {
+                parts.push("agy: Google plan".to_string());
+            }
+            parts.join(" | ")
+        } else {
+            let total_usd = costs.claude_usd + costs.gemini_usd;
+            let cost_label = if costs.gemini_estimated {
+                format!("~${total_usd:.2}")
+            } else if costs.gemini_unknown && total_usd == 0.0 {
+                "cost unknown".to_string()
+            } else {
+                format!("${total_usd:.2}")
+            };
+            format!(
+                "Sprint {} | Session {} | {cost_label}",
+                short(sprint_tokens),
+                short(session)
+            )
+        }
+    } else if width >= WIDE {
         format!(
             "Sprint: {} | Session: {} | Active: {active} | Quarters: {in_quarters} (0 tok) | ${cost:.2}",
             short(sprint_tokens),

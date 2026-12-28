@@ -194,6 +194,9 @@ impl AgentRunner for MockAgentRunner {
                         cache_read: *cache_tokens,
                         cache_write: 0,
                         cost_usd: *cost_usd,
+                        route: None,
+                        cost_source: None,
+                        price_checked_on: None,
                     });
                 }
                 if event.droppable() {

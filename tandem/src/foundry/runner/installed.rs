@@ -16,7 +16,8 @@ use super::agy::{self, AgyLaunch};
 use super::antigravity::SdkLaunch;
 use super::env::SignIn;
 use super::provider::{
-    AgyStatus, Antigravity, KEY_REJECTED, Provider, Route, provider_of, record_route,
+    AgyStatus, Antigravity, KEY_REJECTED, Provider, QUOTA_EXHAUSTED, Route, provider_of,
+    record_route,
 };
 use super::settings::apply_settings;
 use super::sidecar::{
@@ -229,15 +230,33 @@ impl<D: FoundryDb> AgyRunner<D> {
             .iter()
             .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
         if !others_work {
-            let folders = std::fs::read_dir(real(&self.factory_dir)?.join("worktrees"));
-            trees.extend(
-                folders
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| *path != req.cwd && path.join(".git").is_file()),
-            );
+            let wt_root = real(&self.factory_dir)?.join("worktrees");
+            for dir in [
+                wt_root.clone(),
+                wt_root.join("coding"),
+                wt_root.join("review"),
+            ] {
+                let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    continue;
+                }
+                let folders = std::fs::read_dir(&dir);
+                trees.extend(
+                    folders
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| {
+                            !std::fs::symlink_metadata(path)
+                                .is_ok_and(|m| m.file_type().is_symlink())
+                                && *path != req.cwd
+                                && path.join(".git").is_file()
+                        }),
+                );
+            }
         }
         Ok(trees)
     }
@@ -292,17 +311,39 @@ async fn sdk_then_agy<D: FoundryDb>(
 ) {
     let end = relay.follow(&sdk, events).await;
     let rejected = end.failure.as_deref() == Some("sidecar_key_rejected");
-    if !rejected || relay.worked || relay.stopped {
+    let quota = end.failure.as_deref() == Some("sidecar_quota");
+    let can_switch_rejected = rejected && !relay.worked && !relay.stopped;
+    // Planner stays on SDK because agy cannot enforce plan-folder write restrictions.
+    let can_switch_quota = quota && !relay.stopped && req.role != SlotRole::Planner;
+    if !can_switch_rejected && !can_switch_quota {
         return relay.control.finish(end);
     }
+    let switch_prefix = if can_switch_quota {
+        QUOTA_EXHAUSTED
+    } else {
+        KEY_REJECTED
+    };
     let status = agy.antigravity.agy_status().await;
     let why_not = match status {
         AgyStatus::SignedIn => {
+            let mut next_req = req.clone();
+            next_req.resume = None;
+            if can_switch_quota && relay.worked {
+                next_req.prompt.push_str(
+                    "\n\nNote: the previous Gemini SDK run stopped due to quota exhaustion. \
+                     Continue in this worktree, inspecting what is already written.",
+                );
+            }
             let (tx, events) = mpsc::channel(64);
-            match agy.spawn(req.clone(), tx, KEY_REJECTED).await {
+            match agy.spawn(next_req, tx, switch_prefix).await {
                 Ok(run) => {
                     let mut end = relay.follow(&run, events).await;
-                    end.failure = end.failure.map(|why| format!("key_rejected, then {why}"));
+                    let tag = if can_switch_quota {
+                        "quota_exhausted"
+                    } else {
+                        "key_rejected"
+                    };
+                    end.failure = end.failure.map(|why| format!("{tag}, then {why}"));
                     return relay.control.finish(end);
                 }
                 Err(error) => error.to_string(),
@@ -312,7 +353,7 @@ async fn sdk_then_agy<D: FoundryDb>(
         AgyStatus::TimedOut => "agy did not say in time whether it is signed in".to_string(),
         AgyStatus::Missing => "agy is not installed".to_string(),
     };
-    let reason = format!("{KEY_REJECTED}, and {why_not}");
+    let reason = format!("{switch_prefix}, and {why_not}");
     let failure =
         match record_route(&agy.repo, &req, Provider::Antigravity, "refused", &reason).await {
             Ok(()) => reason,

@@ -1,5 +1,7 @@
 //! Foundry MCP tools for pull requests, coordinated merge sets, and bounded redacted diffs.
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -7,9 +9,21 @@ use super::foundry_agents::valid_room;
 use super::protocol::{ERR_INTERNAL, ERR_INVALID_PARAMS};
 use super::tools::{MAX_TOOL_OUTPUT_CHARS, err_json, ok_json, parse_args};
 use crate::factory::redact::RedactContext;
+use crate::foundry::forge::{Check, ForgeError, MergeState, ReviewDecision, summarize};
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{Actor, PrState, PullRequestRecord, TaskRecord, TaskStatus};
+use crate::foundry::store::models::{
+    Actor, ActorKind, PrState, PullRequestRecord, ReviewCycleRecord, ReviewVerdict, TaskRecord,
+    TaskStatus,
+};
 use crate::foundry::store::repo::Repo;
+use crate::prs::CiStatus;
+
+/// Live forge operations used by MCP merge tools so records only change after the forge confirms.
+pub trait LiveMergeGate: Send + Sync {
+    fn merge_state(&self, pr_number: u64) -> Result<MergeState, ForgeError>;
+    fn list_checks(&self, head_sha: &str) -> Result<Vec<Check>, ForgeError>;
+    fn merge_pr(&self, pr_number: u64, head_sha: &str, force: bool) -> Result<(), ForgeError>;
+}
 
 pub fn tool_definitions() -> Vec<Value> {
     let ro = json!({ "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false });
@@ -19,10 +33,10 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({ "name": "foundry_pr_list", "description": "List Foundry pull requests with optional repo_id, state, or merge_set filter.", "inputSchema": { "type": "object", "properties": { "repo_id": { "type": "string" }, "state": { "type": "string" }, "merge_set": { "type": "string" } }, "additionalProperties": false }, "annotations": ro }),
         json!({ "name": "foundry_pr_read", "description": "Read a Foundry pull request record.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ro }),
         json!({ "name": "foundry_pr_diff", "description": "Return a bounded, secret-redacted unified diff for a Foundry PR.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "max_chars": { "type": "integer", "minimum": 1, "maximum": 65536 } }, "required": ["id"], "additionalProperties": false }, "annotations": ro }),
-        json!({ "name": "foundry_pr_update", "description": "Update Foundry PR metadata (title, merge_set, merge_order, room_id, ci_status, review_status, diff_preview).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "merge_set": { "type": "string" }, "merge_order": { "type": "integer", "minimum": 1 }, "room_id": { "type": "string" }, "ci_status": { "type": "string" }, "review_status": { "type": "string" }, "diff_preview": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
-        json!({ "name": "foundry_pr_approve", "description": "Mark a Foundry PR APPROVED after review.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
-        json!({ "name": "foundry_pr_merge", "description": "Merge a Foundry PR verifying expected head_sha, CI:PASS, and APPROVED (or explicit force + ack reason).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "expected_head_sha": { "type": "string" }, "force": { "type": "boolean" }, "ack": { "type": "string" } }, "required": ["id", "expected_head_sha"], "additionalProperties": false }, "annotations": ds }),
-        json!({ "name": "foundry_pr_merge_set", "description": "Coordinated merge of an ordered multi-repo PR set. Refuses unless every OPEN PR in the set is CI:PASS and APPROVED.", "inputSchema": { "type": "object", "properties": { "merge_set": { "type": "string" } }, "required": ["merge_set"], "additionalProperties": false }, "annotations": ds }),
+        json!({ "name": "foundry_pr_update", "description": "Update Foundry PR metadata (title, merge_set, merge_order, room_id, diff_preview). CI and review status come only from the live forge.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "merge_set": { "type": "string" }, "merge_order": { "type": "integer", "minimum": 1 }, "room_id": { "type": "string" }, "diff_preview": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
+        json!({ "name": "foundry_pr_approve", "description": "Record user approval for a Foundry PR (user-only).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
+        json!({ "name": "foundry_pr_merge", "description": "Merge a Foundry PR through the live forge gate verifying expected head_sha, live CI, and review (user-only; force merge requires explicit user confirmation and non-empty ack).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "expected_head_sha": { "type": "string" }, "force": { "type": "boolean" }, "ack": { "type": "string" } }, "required": ["id", "expected_head_sha"], "additionalProperties": false }, "annotations": ds }),
+        json!({ "name": "foundry_pr_merge_set", "description": "Coordinated merge of an ordered multi-repo PR set through the live forge gate (user-only). Stops at the first failure and reports which PRs merged.", "inputSchema": { "type": "object", "properties": { "merge_set": { "type": "string" } }, "required": ["merge_set"], "additionalProperties": false }, "annotations": ds }),
         json!({ "name": "foundry_pr_delete", "description": "Delete a Foundry PR record.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ds }),
     ]
 }
@@ -53,8 +67,6 @@ struct UpdateArgs {
     merge_set: Option<String>,
     merge_order: Option<u32>,
     room_id: Option<String>,
-    ci_status: Option<String>,
-    review_status: Option<String>,
     diff_preview: Option<String>,
 }
 #[derive(Debug, Deserialize)]
@@ -84,27 +96,73 @@ fn internal(e: impl std::fmt::Display) -> (i64, String) {
     (ERR_INTERNAL, e.to_string())
 }
 
-fn is_ci_pass(status: &str) -> bool {
-    matches!(
-        status.to_ascii_uppercase().as_str(),
-        "PASS" | "PASSED" | "SUCCESS"
-    )
+fn require_user_actor(actor: &Actor, redaction: &RedactContext, action: &str) -> Option<Value> {
+    let agent_env = crate::factory::approval::AGENT_ENV_VARS
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|v| !v.trim().is_empty()));
+    if actor.kind == ActorKind::User && !agent_env {
+        return None;
+    }
+    Some(err_json(
+        json!({
+            "error": "user_confirmation_required",
+            "action": action,
+            "hint": "Only a confirmed user action outside an agent session may approve or merge pull requests (including force merge)."
+        }),
+        redaction,
+    ))
 }
 
-fn is_approved(status: &str) -> bool {
-    status.eq_ignore_ascii_case("APPROVED")
+async fn has_passing_review_cycle<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+    head_sha: &str,
+) -> Result<bool, (i64, String)> {
+    let mut cycles: Vec<ReviewCycleRecord> = repo
+        .list::<ReviewCycleRecord>()
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter(|c| c.pull_request == pr_id && c.head_sha == head_sha)
+        .collect();
+    cycles.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.round.cmp(&b.round)));
+    Ok(cycles
+        .last()
+        .is_some_and(|c| c.verdict == ReviewVerdict::Pass))
 }
 
-async fn mark_merged<D: FoundryDb>(
+fn ci_label(status: CiStatus) -> &'static str {
+    match status {
+        CiStatus::Passed => "PASS",
+        CiStatus::Failed => "FAILED",
+        CiStatus::Running => "RUNNING",
+        CiStatus::Pending => "PENDING",
+        CiStatus::Canceled => "CANCELED",
+        CiStatus::Manual => "MANUAL",
+    }
+}
+
+fn review_label(decision: ReviewDecision, passed_cycle: bool) -> &'static str {
+    if decision == ReviewDecision::ChangesRequested {
+        "CHANGES_REQUESTED"
+    } else if decision == ReviewDecision::Approved || passed_cycle {
+        "APPROVED"
+    } else {
+        "PENDING"
+    }
+}
+
+async fn record_merged<D: FoundryDb>(
     repo: &Repo<D>,
     pr: &mut PullRequestRecord,
-    actor: Actor,
-    action: &str,
-    details: Value,
+    live_head_sha: &str,
+    ci_status: &str,
+    review_status: &str,
 ) -> Result<(), (i64, String)> {
     pr.state = PrState::Merged;
-    pr.review_status = "APPROVED".to_string();
-    pr.ci_status = "PASS".to_string();
+    pr.head_sha = live_head_sha.to_string();
+    pr.ci_status = ci_status.to_string();
+    pr.review_status = review_status.to_string();
     repo.put(pr.clone()).await.map_err(internal)?;
     if let Some(ref tid) = pr.task
         && let Some(mut task) = repo.get::<TaskRecord>(tid).await.map_err(internal)?
@@ -112,7 +170,6 @@ async fn mark_merged<D: FoundryDb>(
         task.status = TaskStatus::Merged;
         repo.put(task).await.map_err(internal)?;
     }
-    let _ = repo.audit(actor, action, &pr.id, details).await;
     Ok(())
 }
 
@@ -122,6 +179,17 @@ pub async fn call_tool<D: FoundryDb>(
     repo: &Repo<D>,
     actor: Actor,
     redaction: &RedactContext,
+) -> Result<Value, (i64, String)> {
+    call_tool_with_gate(name, raw_args, repo, actor, redaction, None).await
+}
+
+pub async fn call_tool_with_gate<D: FoundryDb>(
+    name: &str,
+    raw_args: Value,
+    repo: &Repo<D>,
+    actor: Actor,
+    redaction: &RedactContext,
+    gate: Option<Arc<dyn LiveMergeGate>>,
 ) -> Result<Value, (i64, String)> {
     match name {
         "foundry_pr_list" => {
@@ -214,12 +282,6 @@ pub async fn call_tool<D: FoundryDb>(
                 }
                 pr.room_id = Some(up);
             }
-            if let Some(v) = args.ci_status {
-                pr.ci_status = v.to_ascii_uppercase();
-            }
-            if let Some(v) = args.review_status {
-                pr.review_status = v.to_ascii_uppercase();
-            }
             if let Some(v) = args.diff_preview {
                 pr.diff_preview = Some(v);
             }
@@ -236,6 +298,9 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_pr_approve" => {
             let args: IdArgs = parse_args(raw_args)?;
+            if let Some(denied) = require_user_actor(&actor, redaction, "foundry_pr_approve") {
+                return Ok(denied);
+            }
             let Some(mut pr) = repo
                 .get::<PullRequestRecord>(&args.id)
                 .await
@@ -261,6 +326,27 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_pr_merge" => {
             let args: MergeArgs = parse_args(raw_args)?;
+            if let Some(denied) = require_user_actor(&actor, redaction, "foundry_pr_merge") {
+                return Ok(denied);
+            }
+            if args.force && args.ack.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                return Ok(err_json(
+                    json!({
+                        "error": "ack_required",
+                        "hint": "Force merge requires a non-empty ack reason confirming the risk."
+                    }),
+                    redaction,
+                ));
+            }
+            let Some(gate) = gate else {
+                return Ok(err_json(
+                    json!({
+                        "error": "forge_unavailable",
+                        "hint": "No live forge gate is configured; refusing to modify PR state without forge confirmation."
+                    }),
+                    redaction,
+                ));
+            };
             let Some(mut pr) = repo
                 .get::<PullRequestRecord>(&args.id)
                 .await
@@ -277,42 +363,144 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             }
-            if pr.head_sha != args.expected_head_sha {
+
+            let state = match gate.merge_state(pr.pr_number) {
+                Ok(s) => s,
+                Err(err) => {
+                    return Ok(err_json(
+                        json!({ "error": "forge_error", "detail": err.to_string() }),
+                        redaction,
+                    ));
+                }
+            };
+            if state.head_sha != args.expected_head_sha {
                 return Ok(err_json(
-                    json!({ "error": "stale_head_sha", "expected": args.expected_head_sha, "current": pr.head_sha }),
+                    json!({ "error": "stale_head_sha", "expected": args.expected_head_sha, "current": state.head_sha }),
                     redaction,
                 ));
             }
-            let ready = is_ci_pass(&pr.ci_status) && is_approved(&pr.review_status);
-            if !ready
-                && (!args.force || args.ack.as_deref().map(str::trim).unwrap_or("").is_empty())
-            {
+            let checks = match gate.list_checks(&state.head_sha) {
+                Ok(c) => c,
+                Err(err) => {
+                    return Ok(err_json(
+                        json!({ "error": "forge_error", "detail": err.to_string() }),
+                        redaction,
+                    ));
+                }
+            };
+            let ci = summarize(&checks).status;
+            let passed_cycle = has_passing_review_cycle(repo, &pr.id, &state.head_sha).await?;
+            let live_ci = ci_label(ci);
+            let live_review = review_label(state.review, passed_cycle);
+            let verdict = crate::prs::gated_merge::MergeGateEvidence {
+                provider: match pr.provider {
+                    crate::foundry::store::models::VcsProvider::Github => {
+                        crate::prs::VcsProvider::GitHub
+                    }
+                    crate::foundry::store::models::VcsProvider::Gitlab => {
+                        crate::prs::VcsProvider::GitLab
+                    }
+                },
+                pr_number: pr.pr_number,
+                head_sha: state.head_sha.clone(),
+                review_rounds: u32::from(live_review == "APPROVED"),
+                open_review_issues: u32::from(live_review != "APPROVED"),
+                ci_status: ci,
+                staging_status: crate::prs::gated_merge::StagingGate::NotConfigured,
+            };
+            let unmet = verdict.unmet_before_staging();
+            let ready = state.open && !state.draft && !state.blocked && unmet.is_empty();
+
+            if !state.open || state.draft {
                 return Ok(err_json(
                     json!({
-                        "error": "not_ready",
-                        "ci_status": pr.ci_status,
-                        "review_status": pr.review_status,
-                        "hint": "All checks must be CI:PASS and APPROVED, or pass force:true with a non-empty ack reason."
+                        "error": "not_mergeable",
+                        "open": state.open,
+                        "draft": state.draft,
+                        "hint": "Closed or draft pull requests cannot be merged, even with force."
                     }),
                     redaction,
                 ));
             }
-            mark_merged(
-                repo,
-                &mut pr,
+            if !ready && !args.force {
+                return Ok(err_json(
+                    json!({
+                        "error": "not_ready",
+                        "ci_status": live_ci,
+                        "review_status": live_review,
+                        "head_sha": state.head_sha,
+                        "unmet_gates": format!("{unmet:?}"),
+                        "hint": "Live forge checks must be PASS and review APPROVED, or pass force:true with a non-empty ack as a user-confirmed action."
+                    }),
+                    redaction,
+                ));
+            }
+            let force_ack = if args.force && !ready {
+                let ack = crate::prs::gated_merge::ForceMergeAck {
+                    pr_number: pr.pr_number,
+                    head_sha: state.head_sha.clone(),
+                    bypassed_gates: unmet.clone(),
+                    acknowledged: args.ack.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                };
+                if !ack.acknowledged || ack.head_sha != args.expected_head_sha {
+                    return Ok(err_json(
+                        json!({
+                            "error": "ack_required",
+                            "hint": "Force merge requires a non-empty ack matching the exact PR and head SHA."
+                        }),
+                        redaction,
+                    ));
+                }
+                Some(ack)
+            } else {
+                None
+            };
+            let action = if force_ack.is_some() {
+                "foundry.pr.force_merge"
+            } else {
+                "foundry.pr.merge"
+            };
+            repo.audit(
                 actor,
-                if ready {
-                    "foundry.pr.merge"
-                } else {
-                    "foundry.pr.force_merge"
-                },
-                json!({ "head_sha": args.expected_head_sha, "force": args.force, "ack": args.ack }),
+                action,
+                &pr.id,
+                json!({
+                    "head_sha": state.head_sha,
+                    "ci_status": live_ci,
+                    "review_status": live_review,
+                    "force": args.force,
+                    "bypassed_gates": format!("{unmet:?}"),
+                    "ack": args.ack,
+                    "phase": "pre_merge"
+                }),
             )
-            .await?;
+            .await
+            .map_err(internal)?;
+
+            if let Err(err) = gate.merge_pr(pr.pr_number, &state.head_sha, args.force) {
+                return Ok(err_json(
+                    json!({ "error": "forge_refused", "detail": err.to_string() }),
+                    redaction,
+                ));
+            }
+
+            record_merged(repo, &mut pr, &state.head_sha, live_ci, live_review).await?;
             Ok(ok_json(json!({ "pr": with_id(&pr) }), redaction))
         }
         "foundry_pr_merge_set" => {
             let args: MergeSetArgs = parse_args(raw_args)?;
+            if let Some(denied) = require_user_actor(&actor, redaction, "foundry_pr_merge_set") {
+                return Ok(denied);
+            }
+            let Some(gate) = gate else {
+                return Ok(err_json(
+                    json!({
+                        "error": "forge_unavailable",
+                        "hint": "No live forge gate is configured; refusing to modify PR state without forge confirmation."
+                    }),
+                    redaction,
+                ));
+            };
             let mut set: Vec<PullRequestRecord> = repo
                 .list::<PullRequestRecord>()
                 .await
@@ -330,28 +518,75 @@ pub async fn call_tool<D: FoundryDb>(
                 ));
             }
             set.sort_by_key(|p| (p.merge_order.unwrap_or(u32::MAX), p.pr_number));
-            let blockers: Vec<Value> = set
-                .iter()
-                .filter(|p| !is_ci_pass(&p.ci_status) || !is_approved(&p.review_status))
-                .map(|p| json!({ "id": p.id, "ci_status": p.ci_status, "review_status": p.review_status }))
-                .collect();
+
+            let mut checked = Vec::with_capacity(set.len());
+            let mut blockers = Vec::new();
+            for pr in set {
+                let state = match gate.merge_state(pr.pr_number) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        blockers.push(json!({ "id": pr.id, "error": err.to_string() }));
+                        continue;
+                    }
+                };
+                let checks = match gate.list_checks(&state.head_sha) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        blockers.push(json!({ "id": pr.id, "error": err.to_string() }));
+                        continue;
+                    }
+                };
+                let ci = summarize(&checks).status;
+                let passed_cycle = has_passing_review_cycle(repo, &pr.id, &state.head_sha).await?;
+                let live_ci = ci_label(ci);
+                let live_review = review_label(state.review, passed_cycle);
+                if !state.open
+                    || state.draft
+                    || state.blocked
+                    || ci != CiStatus::Passed
+                    || live_review != "APPROVED"
+                {
+                    blockers.push(json!({
+                        "id": pr.id,
+                        "head_sha": state.head_sha,
+                        "ci_status": live_ci,
+                        "review_status": live_review
+                    }));
+                    continue;
+                }
+                checked.push((pr, state.head_sha, live_ci, live_review));
+            }
             if !blockers.is_empty() {
                 return Ok(err_json(
                     json!({ "error": "set_not_ready", "merge_set": args.merge_set, "blockers": blockers }),
                     redaction,
                 ));
             }
+
             let mut merged_ids = Vec::new();
-            for mut pr in set {
+            for (mut pr, head_sha, live_ci, live_review) in checked {
                 let order = pr.merge_order;
-                mark_merged(
-                    repo,
-                    &mut pr,
+                repo.audit(
                     actor.clone(),
                     "foundry.pr.merge_set",
-                    json!({ "merge_set": args.merge_set, "order": order }),
+                    &pr.id,
+                    json!({ "merge_set": args.merge_set, "order": order, "head_sha": head_sha, "phase": "pre_merge" }),
                 )
-                .await?;
+                .await
+                .map_err(internal)?;
+                if let Err(err) = gate.merge_pr(pr.pr_number, &head_sha, false) {
+                    return Ok(err_json(
+                        json!({
+                            "error": "merge_failed",
+                            "merge_set": args.merge_set,
+                            "merged": merged_ids,
+                            "failed": pr.id,
+                            "detail": err.to_string()
+                        }),
+                        redaction,
+                    ));
+                }
+                record_merged(repo, &mut pr, &head_sha, live_ci, live_review).await?;
                 merged_ids.push(pr.id);
             }
             Ok(ok_json(

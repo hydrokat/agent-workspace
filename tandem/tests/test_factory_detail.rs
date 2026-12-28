@@ -393,7 +393,6 @@ fn test_factory_detail_responsive_narrow_short_and_snapshot_reload() {
     tab.handle_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()), &snap);
     assert_eq!(tab.view, FactoryView::Detail);
 
-    // Narrow (< 80)
     let narrow = Rect::new(0, 0, 60, 16);
     let mut buf = Buffer::empty(narrow);
     tab.render(&snap, narrow, &mut buf);

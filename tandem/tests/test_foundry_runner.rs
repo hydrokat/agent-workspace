@@ -1051,7 +1051,7 @@ async fn a_full_event_channel_drops_heartbeats_but_never_the_completion() {
         .count();
     assert!(
         heartbeats < 50,
-        "heartbeats were dropped while the channel was full ({heartbeats})"
+        "expected heartbeats to be dropped while the channel was full (got {heartbeats})"
     );
     assert!(
         events

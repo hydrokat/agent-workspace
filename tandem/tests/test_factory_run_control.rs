@@ -255,7 +255,6 @@ fn pause_now_stops_running_child_process_and_interrupted_attempt_does_not_consum
     let ws = temp_ws("pause-now");
     let (store, _idea_id, run_id) = setup_queued_run(&ws);
 
-    // Now test runner pause --now + resume + retry budget preservation
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mut outcomes: HashMap<(String, u32), StageOutcome> = HashMap::new();
     let store_clone = store.clone();

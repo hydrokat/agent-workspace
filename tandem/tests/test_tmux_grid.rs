@@ -68,7 +68,6 @@ fn test_plan_grid_last_row_stretches_to_fill_width() {
     assert_eq!(plan.total_rows, 2);
     assert_eq!(plan.cells.len(), 3);
 
-    // First row
     assert_eq!(plan.cells[0].x, 0);
     assert_eq!(plan.cells[0].width, 80);
     assert_eq!(plan.cells[1].x, 80);

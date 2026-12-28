@@ -111,7 +111,14 @@ impl KeychainItem {
             return Err("it holds characters that cannot be saved".to_string());
         }
         let keychain = match &self.keychain {
-            Some(path) => format!(" \"{}\"", path.display()),
+            Some(path) => {
+                let text = path.display().to_string();
+                if text.contains(['\n', '\r']) {
+                    return Err("the keychain path contains invalid characters".to_string());
+                }
+                let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+                format!(" \"{escaped}\"")
+            }
             None => String::new(),
         };
         let line = format!(

@@ -161,7 +161,6 @@ fn test_model_load_failure_allows_typing_an_id() {
     press_key(&mut app, &mut term, KeyCode::Enter, KeyModifiers::NONE);
     // Enter: perms No
     press_key(&mut app, &mut term, KeyCode::Enter, KeyModifiers::NONE);
-    // Shift+L
     press_key(&mut app, &mut term, KeyCode::Char('L'), KeyModifiers::SHIFT);
 
     let res = app.exit_value.unwrap().unwrap();

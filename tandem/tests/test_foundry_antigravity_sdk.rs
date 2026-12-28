@@ -514,7 +514,10 @@ async fn a_rejected_key_and_used_up_quota_are_named_apart() {
             "key_rejected",
             "the API key was rejected, and agy is not installed",
         ),
-        ("quota", "sidecar_quota"),
+        (
+            "quota",
+            "the API key quota is used up, and agy is not installed",
+        ),
         ("sandbox_unavailable", "sidecar_sandbox_unavailable"),
     ] {
         let desk = Desk::new();

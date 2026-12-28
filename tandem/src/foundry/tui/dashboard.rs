@@ -73,7 +73,7 @@ impl FocusZone {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum DashboardEffect {
     None,
     Quit,
@@ -111,7 +111,58 @@ pub enum DashboardEffect {
     LinkRepo {
         path: String,
     },
+    SaveGeminiKey(String),
+    ClearGeminiKey,
+    ToggleAgyProvider(bool),
     ResetFactory,
+}
+
+impl std::fmt::Debug for DashboardEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SaveGeminiKey(_) => f.write_str("SaveGeminiKey(<redacted>)"),
+            Self::None => f.write_str("None"),
+            Self::Quit => f.write_str("Quit"),
+            Self::ToggleRunning(v) => f.debug_tuple("ToggleRunning").field(v).finish(),
+            Self::PersistTuiState(v) => f.debug_tuple("PersistTuiState").field(v).finish(),
+            Self::SetConfig { key, value } => f
+                .debug_struct("SetConfig")
+                .field("key", key)
+                .field("value", value)
+                .finish(),
+            Self::ConfirmSetting { target } => f
+                .debug_struct("ConfirmSetting")
+                .field("target", target)
+                .finish(),
+            Self::AnswerQuery { query_id, answer } => f
+                .debug_struct("AnswerQuery")
+                .field("query_id", query_id)
+                .field("answer", answer)
+                .finish(),
+            Self::CreateTask {
+                title,
+                repo_id,
+                room_id,
+            } => f
+                .debug_struct("CreateTask")
+                .field("title", title)
+                .field("repo_id", repo_id)
+                .field("room_id", room_id)
+                .finish(),
+            Self::CycleTaskStatus { task_id, next } => f
+                .debug_struct("CycleTaskStatus")
+                .field("task_id", task_id)
+                .field("next", next)
+                .finish(),
+            Self::ApprovePr { pr_id } => f.debug_struct("ApprovePr").field("pr_id", pr_id).finish(),
+            Self::MergePr { pr_id } => f.debug_struct("MergePr").field("pr_id", pr_id).finish(),
+            Self::MergeSet { group } => f.debug_struct("MergeSet").field("group", group).finish(),
+            Self::LinkRepo { path } => f.debug_struct("LinkRepo").field("path", path).finish(),
+            Self::ClearGeminiKey => f.write_str("ClearGeminiKey"),
+            Self::ToggleAgyProvider(v) => f.debug_tuple("ToggleAgyProvider").field(v).finish(),
+            Self::ResetFactory => f.write_str("ResetFactory"),
+        }
+    }
 }
 
 pub struct FoundryDashboard {
@@ -142,6 +193,10 @@ pub struct FoundryDashboard {
     pub new_task_title: String,
     pub adding_repo: bool,
     pub repo_input: String,
+    pub typing_gemini_key: bool,
+    pub gemini_key_input: String,
+    pub gemini_key_status: String,
+    pub agy_status: String,
     pub confirm_pending: Option<&'static str>,
     pub confirm_input: String,
     pub notice: Option<String>,
@@ -183,6 +238,10 @@ impl FoundryDashboard {
             new_task_title: String::new(),
             adding_repo: false,
             repo_input: String::new(),
+            typing_gemini_key: false,
+            gemini_key_input: String::new(),
+            gemini_key_status: "no key".into(),
+            agy_status: "not signed in".into(),
             confirm_pending: None,
             confirm_input: String::new(),
             notice: None,
@@ -382,6 +441,7 @@ impl FoundryDashboard {
         self.typing_reply
             || self.creating_task
             || self.adding_repo
+            || self.typing_gemini_key
             || self.confirm_pending.is_some()
     }
 
@@ -400,6 +460,8 @@ impl FoundryDashboard {
         self.typing_reply = false;
         self.creating_task = false;
         self.adding_repo = false;
+        self.typing_gemini_key = false;
+        self.gemini_key_input.clear();
         if tab == FoundryTab::Settings {
             self.selected = InspectorTarget::Settings;
         }
@@ -535,12 +597,47 @@ impl FoundryDashboard {
                 self.status_filter = None;
                 DashboardEffect::None
             }
+            KeyCode::Delete
+                if self.active_tab == FoundryTab::Settings
+                    && self.list_index == 10
+                    && !self.typing_gemini_key =>
+            {
+                DashboardEffect::ClearGeminiKey
+            }
             KeyCode::Enter => self.activate_selected(),
             _ => DashboardEffect::None,
         }
     }
 
     fn handle_text_input_key(&mut self, key: KeyEvent) -> Option<DashboardEffect> {
+        if self.typing_gemini_key {
+            match key.code {
+                KeyCode::Esc => {
+                    self.typing_gemini_key = false;
+                    self.gemini_key_input.clear();
+                    self.notice = Some("Cancelled.".into());
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Backspace => {
+                    self.gemini_key_input.pop();
+                    return Some(DashboardEffect::None);
+                }
+                KeyCode::Enter => {
+                    let key_val = std::mem::take(&mut self.gemini_key_input);
+                    self.typing_gemini_key = false;
+                    let trimmed = key_val.trim().to_string();
+                    if trimmed.is_empty() {
+                        return Some(DashboardEffect::None);
+                    }
+                    return Some(DashboardEffect::SaveGeminiKey(trimmed));
+                }
+                KeyCode::Char(c) => {
+                    self.gemini_key_input.push(c);
+                    return Some(DashboardEffect::None);
+                }
+                _ => return Some(DashboardEffect::None),
+            }
+        }
         if let Some(target) = self.confirm_pending {
             match key.code {
                 KeyCode::Esc => {
@@ -1000,6 +1097,32 @@ impl FoundryDashboard {
                 self.repo_input.clear();
                 DashboardEffect::None
             }
+            9 => DashboardEffect::None,
+            10 => {
+                self.typing_gemini_key = true;
+                self.gemini_key_input.clear();
+                DashboardEffect::None
+            }
+            11 => {
+                let next = !self.config.agy_enabled;
+                self.config.agy_enabled = next;
+                DashboardEffect::ToggleAgyProvider(next)
+            }
+            12 => {
+                let next = match self.config.agy_permissions.name() {
+                    "sandboxed" => "agy_permissions_auto",
+                    "auto" => "agy_permissions_skip",
+                    _ => {
+                        return DashboardEffect::SetConfig {
+                            key: "agy_permissions".into(),
+                            value: "sandboxed".into(),
+                        };
+                    }
+                };
+                self.confirm_pending = Some(next);
+                self.confirm_input.clear();
+                DashboardEffect::None
+            }
             _ => DashboardEffect::None,
         }
     }
@@ -1181,6 +1304,10 @@ impl FoundryDashboard {
                         confirm_input: &self.confirm_input,
                         repo_input: &self.repo_input,
                         adding_repo: self.adding_repo,
+                        typing_gemini_key: self.typing_gemini_key,
+                        gemini_key_len: self.gemini_key_input.chars().count(),
+                        gemini_key_status: &self.gemini_key_status,
+                        agy_status: &self.agy_status,
                         notice: self.notice.as_deref(),
                         palette: &palette,
                     },

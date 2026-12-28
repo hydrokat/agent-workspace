@@ -695,7 +695,6 @@ fn test_grace_period_holds_runner_and_undo_leaves_no_run() {
     assert_eq!(revoked.state, IdeaState::Planning);
     assert!(list_runs(&store, Some(&idea.id)).unwrap().is_empty());
 
-    // Now mark ready with grace=0 -> runner starts immediately
     let zero_settings = FactorySettings {
         approval_grace_secs: 0,
         ..Default::default()

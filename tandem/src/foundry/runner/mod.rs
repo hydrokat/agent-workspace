@@ -15,6 +15,7 @@ pub mod installed;
 pub mod ledger;
 pub mod mock;
 pub mod policy;
+pub mod prices;
 pub mod provider;
 pub mod session;
 pub mod settings;

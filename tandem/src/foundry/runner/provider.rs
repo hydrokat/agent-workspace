@@ -29,6 +29,10 @@ use super::sidecar::{SidecarCommand, StopTimings, spawn_retrying};
 pub const GEMINI_KEY_VAR: &str = "GEMINI_API_KEY";
 /// How the reason of a run that fell back to `agy` starts.
 pub const KEY_REJECTED: &str = "the API key was rejected";
+/// How the reason of a quota fallback to `agy` starts.
+pub const QUOTA_EXHAUSTED: &str = "the API key quota is used up";
+/// How long a used-up route stays on cooldown when the API gives no reset time.
+pub const QUOTA_COOLDOWN_SECS: u64 = 1800;
 /// The audit action for saving or removing the key in `/settings`.
 pub const KEY_CHANGED: &str = "settings.antigravity_key";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);

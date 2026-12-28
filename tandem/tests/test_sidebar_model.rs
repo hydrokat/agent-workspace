@@ -112,15 +112,12 @@ fn test_sidebar_model_groups_and_sorting() {
 
 #[test]
 fn test_sidebar_model_glyphs() {
-    // 1. Dead pane -> '✕'
     let mut p_dead = PaneInfo::new("%1", "main", "agent", "planner", 1, "claude", true, Some(1));
     p_dead.session = "s-1".to_string();
 
-    // 2. Open query pane -> '?'
     let mut p_query = PaneInfo::new("%2", "main", "agent", "planner", 2, "claude", false, None);
     p_query.session = "s-2".to_string();
 
-    // 3. Active pane -> '●'
     let mut p_active = PaneInfo::new("%3", "main", "agent", "planner", 3, "claude", false, None);
     p_active.session = "s-3".to_string();
 

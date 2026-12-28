@@ -422,15 +422,23 @@ async fn a_role_with_no_key_and_no_login_asks_the_user_before_anything_starts() 
 }
 
 #[tokio::test]
-async fn a_used_up_quota_or_a_failed_install_never_falls_back() {
+async fn a_used_up_quota_falls_back_to_agy_and_a_failed_install_never_falls_back() {
     let (mut rig, fakes) = gemini_rig().await;
     fakes.turn("coder", json!({"error": "quota"}));
     rig.start_with(runner(&rig, fakes.antigravity(true)));
-    asks_the_user(&rig, "sdk", "sidecar_quota").await;
-    assert!(
-        fakes.runs("agy", "coder").is_empty(),
-        "the user's login is not used"
-    );
+    rig.settles(TaskStatus::MergeReady).await;
+    assert_eq!(fakes.runs("agy", "coder").len(), 1);
+    let routes: Vec<String> = rig
+        .repo
+        .list::<AuditRecord>()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.action == "run.route")
+        .filter_map(|a| a.details["route"].as_str().map(String::from))
+        .collect();
+    assert!(routes.contains(&"sdk".to_string()), "{routes:?}");
+    assert!(routes.contains(&"agy".to_string()), "{routes:?}");
 
     let (mut rig, fakes) = gemini_rig().await;
     let mut antigravity = fakes.antigravity(true);

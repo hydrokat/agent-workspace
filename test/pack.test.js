@@ -145,9 +145,29 @@ describe('npm pack contents', () => {
     assert.ok(files.includes('CHANGELOG.md'), 'CHANGELOG.md packed');
   });
 
-  it('ships no Python, build output, tests or packaging scripts under tandem/', () => {
+  it('ships both Foundry sidecars for source builds', () => {
+    for (const p of [
+      'tandem/sidecar/package.json',
+      'tandem/sidecar/bun.lock',
+      'tandem/sidecar/src/main.ts',
+      'tandem/sidecar-antigravity/pyproject.toml',
+      'tandem/sidecar-antigravity/uv.lock',
+      'tandem/sidecar-antigravity/launch.py',
+    ]) {
+      assert.ok(files.includes(p), `${p} packed`);
+    }
+  });
+
+  it('ships no Python outside sidecar-antigravity, build output, tests or packaging scripts under tandem/', () => {
     const tandem = files.filter((f) => f.startsWith('tandem/'));
-    assert.deepEqual(tandem.filter((f) => /\.py$|(^|\/)(uv\.lock|pyproject\.toml)$/.test(f)), []);
+    assert.deepEqual(
+      tandem.filter(
+        (f) =>
+          !f.startsWith('tandem/sidecar-antigravity/') &&
+          /\.py$|(^|\/)(uv\.lock|pyproject\.toml)$/.test(f)
+      ),
+      []
+    );
     assert.deepEqual(tandem.filter((f) => /(^|\/)(target|tests|packaging|dist)(\/|$)/.test(f)), []);
     assert.deepEqual(files.filter((f) => /(^|\/)(\.venv|__pycache__|\.pytest_cache|\.mypy_cache)(\/|$)/.test(f) && !f.startsWith('templates/')), []);
   });
