@@ -8,6 +8,7 @@ describe('coordination skills', () => {
   let dir;
   before(async () => {
     dir = makeTmp();
+    writeFile(dir, '.factory/workspace.json', JSON.stringify({ authority: 'files' }));
     await runCli(['init', '--yes', '--providers', 'claude', '--no-link'], dir);
   });
   after(() => cleanup(dir));

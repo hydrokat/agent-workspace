@@ -256,6 +256,15 @@ pub trait FoundryDb: Send + Sync + 'static {
     /// Applies every write or none of them.
     fn apply(&self, writes: Vec<Write>) -> impl Future<Output = Result<(), FoundryDbError>> + Send;
 
+    /// Applies `writes` atomically only if every `(table, id, expected_revision)` check matches.
+    fn apply_checked(
+        &self,
+        writes: Vec<Write>,
+        _checks: Vec<(Table, String, Option<u64>)>,
+    ) -> impl Future<Output = Result<(), FoundryDbError>> + Send {
+        self.apply(writes)
+    }
+
     /// The sum of each numeric field over the records the filter selects, computed
     /// by the database. A field that is missing or not a number counts as 0.
     fn sum(

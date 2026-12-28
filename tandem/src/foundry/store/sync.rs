@@ -429,10 +429,174 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .collect()
     }
 
-    fn parse_task_file(&self, code: &str, path: &Path) -> Result<ParsedTask, SyncError> {
-        let rel = self.relative(path);
-        let text = read_markdown(path, &rel)?;
-        let lines = scan(&text);
+    /// Returns `true` when `workspace_meta:main` declares the shared store as authority.
+    /// Propagates DB/IPC errors rather than falling back to disk mode.
+    pub async fn is_store_authority(&self) -> Result<bool, SyncError> {
+        Ok(matches!(
+            self.repo
+                .get::<WorkspaceMetaRecord>(WORKSPACE_META_ID)
+                .await?
+                .map(|m| m.authority),
+            Some(WorkspaceAuthority::Store)
+        ))
+    }
+
+    /// SHA-256 hashes of every stored plan document under `specs/<spec>/` keyed by file name.
+    pub async fn stored_plan_hashes(
+        &self,
+        spec: &str,
+    ) -> Result<BTreeMap<String, String>, SyncError> {
+        use super::documents::DocumentStore;
+        let prefix = format!("specs/{spec}/");
+        let store = DocumentStore::new(self.repo.clone());
+        let docs = store
+            .list_prefix(&prefix, false)
+            .await
+            .map_err(|e| SyncError::Stale(e.to_string()))?;
+        let mut out = BTreeMap::new();
+        for doc in docs {
+            if let Some(name) = doc.id.strip_prefix(&prefix)
+                && !name.contains('/')
+            {
+                out.insert(name.to_string(), doc.content_hash);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Revision numbers of every stored plan document under `specs/<spec>/` keyed by file name.
+    pub async fn stored_plan_revisions(
+        &self,
+        spec: &str,
+    ) -> Result<BTreeMap<String, u64>, SyncError> {
+        use super::documents::DocumentStore;
+        let prefix = format!("specs/{spec}/");
+        let store = DocumentStore::new(self.repo.clone());
+        let docs = store
+            .list_prefix(&prefix, false)
+            .await
+            .map_err(|e| SyncError::Stale(e.to_string()))?;
+        let mut out = BTreeMap::new();
+        for doc in docs {
+            if let Some(name) = doc.id.strip_prefix(&prefix)
+                && !name.contains('/')
+            {
+                out.insert(name.to_string(), doc.revision);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads a document body from `DocumentStore` in store mode, or from disk in folder mode.
+    pub async fn read_doc_text(&self, id: &str) -> Result<Option<String>, SyncError> {
+        use super::documents::{DocumentStore, validate_doc_id};
+        validate_doc_id(id).map_err(|e| SyncError::UnsafePath {
+            task: id.to_string(),
+            path: e.to_string(),
+        })?;
+        if self.is_store_authority().await? {
+            let store = DocumentStore::new(self.repo.clone());
+            return Ok(store
+                .get(id)
+                .await
+                .map_err(|e| SyncError::Stale(e.to_string()))?
+                .map(|doc| doc.body));
+        }
+        let mut cursor = self.workspace.clone();
+        for part in id.split('/') {
+            cursor.push(part);
+            if fs::symlink_metadata(&cursor).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(SyncError::Symlink(self.relative(&cursor)));
+            }
+        }
+        let plain = fs::symlink_metadata(&cursor)
+            .is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_MARKDOWN_BYTES);
+        Ok(plain.then(|| fs::read_to_string(&cursor).ok()).flatten())
+    }
+
+    /// Lists spec directory names matching `prefix` from the store or disk.
+    pub async fn spec_dirs_with_prefix(&self, prefix: &str) -> Result<Vec<String>, SyncError> {
+        if self.is_store_authority().await? {
+            use super::documents::DocumentStore;
+            let store = DocumentStore::new(self.repo.clone());
+            let docs = store
+                .list_prefix("specs/", false)
+                .await
+                .map_err(|e| SyncError::Stale(e.to_string()))?;
+            let mut found = BTreeSet::new();
+            for doc in docs {
+                if let Some(rest) = doc.id.strip_prefix("specs/")
+                    && let Some((name, _)) = rest.split_once('/')
+                    && is_numbered_dir(name, "p-")
+                    && name.starts_with(prefix)
+                {
+                    found.insert(name.to_string());
+                }
+            }
+            return Ok(found.into_iter().collect());
+        }
+        let specs_dir = self.workspace.join("specs");
+        if fs::symlink_metadata(&specs_dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(SyncError::Symlink(self.relative(&specs_dir)));
+        }
+        Ok(fs::read_dir(&specs_dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with(prefix))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Reads tasks for `specs/<id>/` from the store in store mode, or from disk in folder mode.
+    pub async fn spec_tasks_auto(&self, id: &str) -> Result<Vec<PlannedTask>, SyncError> {
+        if !self.is_store_authority().await? {
+            return self.spec_tasks(id);
+        }
+        if !is_numbered_dir(id, "p-") || id.contains(['/', '\\']) {
+            return Err(SyncError::NoSuchItem(id.to_string()));
+        }
+        use super::documents::DocumentStore;
+        let store = DocumentStore::new(self.repo.clone());
+        let prefix = format!("specs/{id}/");
+        let docs = store
+            .list_prefix(&prefix, false)
+            .await
+            .map_err(|e| SyncError::Stale(e.to_string()))?;
+        let mut tasks = Vec::new();
+        for doc in docs {
+            if matches!(doc.kind, DocumentKind::SpecTask | DocumentKind::Other)
+                && let Some(file) = doc.id.strip_prefix(&prefix)
+                && let Some(code) = file.strip_suffix(".md").filter(|c| is_task_code(c))
+            {
+                let code = code.to_string();
+                let parsed = self.parse_task_text(&code, doc.id, &doc.body)?;
+                tasks.push(PlannedTask {
+                    code: parsed.code,
+                    title: parsed.title,
+                    owned_paths: parsed.owned_paths,
+                    depends_on: parsed.depends_on,
+                    verify_cmd: parsed.verify_cmd,
+                });
+            }
+        }
+        if tasks.is_empty() {
+            return Err(SyncError::NoSuchItem(id.to_string()));
+        }
+        tasks.sort_by(|a, b| a.code.cmp(&b.code));
+        Ok(tasks)
+    }
+
+    fn parse_task_text(
+        &self,
+        code: &str,
+        rel: String,
+        text: &str,
+    ) -> Result<ParsedTask, SyncError> {
+        let lines = scan(text);
         let title = lines
             .iter()
             .find_map(|l| l.text.strip_prefix("# "))
@@ -481,6 +645,12 @@ impl<D: FoundryDb> MarkdownSync<D> {
             done,
             total,
         })
+    }
+
+    fn parse_task_file(&self, code: &str, path: &Path) -> Result<ParsedTask, SyncError> {
+        let rel = self.relative(path);
+        let text = read_markdown(path, &rel)?;
+        self.parse_task_text(code, rel, &text)
     }
 
     fn parse_spec_dir(&self, id: &str, dir: &Path) -> Result<ParsedSpec, SyncError> {
@@ -583,16 +753,13 @@ impl<D: FoundryDb> MarkdownSync<D> {
         Ok(specs)
     }
 
-    fn parse_sprint(&self, id: &str, path: &Path) -> Result<ParsedSprint, SyncError> {
-        let rel = self.relative(path);
-        let text = read_markdown(path, &rel)?;
-        let lines = scan(&text);
+    fn parse_sprint_text(&self, id: &str, rel: String, text: &str) -> ParsedSprint {
+        let lines = scan(text);
         let status = lines
             .iter()
             .find_map(|l| bold_field(l.text, "Status"))
             .unwrap_or("planned")
             .to_ascii_lowercase();
-        // A sprint commits a spec by naming it first in a table row or list item.
         let specs = lines
             .iter()
             .filter_map(|l| {
@@ -604,13 +771,19 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .map(|word| word.trim_matches(['`', '[', ']']).to_string())
             .filter(|word| is_numbered_dir(word, "p-") || is_numbered_dir(word, ""))
             .collect();
-        Ok(ParsedSprint {
+        ParsedSprint {
             id: id.to_string(),
             hash: sha256_hex(text.as_bytes()),
             file_path: rel,
             status,
             specs,
-        })
+        }
+    }
+
+    fn parse_sprint(&self, id: &str, path: &Path) -> Result<ParsedSprint, SyncError> {
+        let rel = self.relative(path);
+        let text = read_markdown(path, &rel)?;
+        Ok(self.parse_sprint_text(id, rel, &text))
     }
 
     fn parse_sprints(&self, report: &mut SyncReport) -> Result<Vec<ParsedSprint>, SyncError> {
@@ -876,8 +1049,110 @@ impl<D: FoundryDb> MarkdownSync<D> {
         Ok(())
     }
 
+    /// Reads every spec and sprint from the shared `DocumentStore` without touching disk.
+    pub async fn sync_all_from_store(&self) -> Result<SyncReport, SyncError> {
+        use super::documents::DocumentStore;
+        let _serial = self.serial.lock().await;
+        let store = DocumentStore::new(self.repo.clone());
+        let docs = store
+            .list_prefix("", false)
+            .await
+            .map_err(|e| SyncError::Stale(e.to_string()))?;
+        let mut report = SyncReport::default();
+        let mut impls: BTreeMap<String, (String, String)> = BTreeMap::new();
+        let mut task_docs: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+        let mut sprints = Vec::new();
+        for doc in docs {
+            if let Some(rest) = doc.id.strip_prefix("specs/") {
+                if let Some(id) = rest.strip_suffix("/impl.md")
+                    && is_numbered_dir(id, "p-")
+                    && matches!(doc.kind, DocumentKind::SpecImpl | DocumentKind::Other)
+                {
+                    impls.insert(id.to_string(), (doc.id, doc.body));
+                } else if let Some((spec_id, file)) = rest.split_once('/')
+                    && is_numbered_dir(spec_id, "p-")
+                    && let Some(code) = file.strip_suffix(".md").filter(|c| is_task_code(c))
+                    && matches!(doc.kind, DocumentKind::SpecTask | DocumentKind::Other)
+                {
+                    task_docs.entry(spec_id.to_string()).or_default().push((
+                        code.to_string(),
+                        doc.id,
+                        doc.body,
+                    ));
+                }
+            } else if let Some(rest) = doc.id.strip_prefix("sprints/")
+                && let Some(id) = rest.strip_suffix("/sprint.md")
+                && is_numbered_dir(id, "s-")
+                && matches!(doc.kind, DocumentKind::Sprint | DocumentKind::Other)
+            {
+                let sprint_id = id.to_string();
+                sprints.push(self.parse_sprint_text(&sprint_id, doc.id, &doc.body));
+            }
+        }
+        let mut specs = Vec::new();
+        for (id, (rel, body)) in impls {
+            let mut tasks = Vec::new();
+            let mut ok = true;
+            for (code, task_rel, task_body) in task_docs.remove(&id).unwrap_or_default() {
+                if tasks.len() == MAX_TASKS_PER_SPRINT {
+                    report
+                        .rejected
+                        .push((rel.clone(), SyncError::TooManyTasks(rel.clone())));
+                    ok = false;
+                    break;
+                }
+                match self.parse_task_text(&code, task_rel.clone(), &task_body) {
+                    Ok(t) => tasks.push(t),
+                    Err(e) => {
+                        report.rejected.push((task_rel, e));
+                        ok = false;
+                    }
+                }
+            }
+            if ok {
+                if let Err(e) = check_dag(&tasks) {
+                    report.rejected.push((rel, e));
+                } else {
+                    specs.push(ParsedSpec {
+                        is_hotfix: id.contains("hotfix"),
+                        hash: sha256_hex(body.as_bytes()),
+                        file_path: rel,
+                        id,
+                        tasks,
+                    });
+                }
+            }
+        }
+        sprints.sort_by_key(|s| (s.status != "closed", s.id.clone()));
+        let membership: BTreeMap<&str, &str> = sprints
+            .iter()
+            .flat_map(|sprint| {
+                sprint
+                    .specs
+                    .iter()
+                    .map(|spec| (spec.as_str(), sprint.id.as_str()))
+            })
+            .collect();
+        for spec in &specs {
+            let sprint = membership.get(spec.id.as_str()).copied();
+            self.apply_spec(spec, sprint, &mut report.diff).await?;
+        }
+        for sprint in &sprints {
+            match self.apply_sprint(sprint, &mut report.diff).await {
+                Err(error @ SyncError::TooManyTasks(_)) => {
+                    report.rejected.push((sprint.file_path.clone(), error));
+                }
+                other => other?,
+            }
+        }
+        Ok(report)
+    }
+
     /// Reads every spec and sprint, and updates the records of those that are valid.
     pub async fn sync_all(&self) -> Result<SyncReport, SyncError> {
+        if self.is_store_authority().await? {
+            return self.sync_all_from_store().await;
+        }
         let _serial = self.serial.lock().await;
         let mut report = SyncReport::default();
         let specs = self.parse_specs(&mut report)?;
@@ -908,12 +1183,20 @@ impl<D: FoundryDb> MarkdownSync<D> {
         Ok(report)
     }
 
-    /// Writes a task's progress to its Markdown, the plan and the sprint, and records
-    /// the new hashes so the change is not later mistaken for a hand edit.
+    /// Writes a task's progress to its Markdown (or the shared `DocumentStore`
+    /// when `authority == store`), the plan and the sprint, and records the new
+    /// hashes so the change is not later mistaken for a hand edit.
     pub async fn write_back_checklist_and_status(
         &self,
         change: WriteBack,
     ) -> Result<(), SyncError> {
+        if self.is_store_authority().await? {
+            let actor = Actor {
+                kind: ActorKind::System,
+                id: "foundry".to_string(),
+            };
+            return self.write_back_to_store(&change, actor).await.map(|_| ());
+        }
         let _serial = self.serial.lock().await;
         let id = format!("{}/{}", change.spec, change.task);
         if !is_numbered_dir(&change.spec, "p-")
@@ -1027,10 +1310,15 @@ impl<D: FoundryDb> MarkdownSync<D> {
     ) -> Result<u64, SyncError> {
         use super::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
 
+        let _serial = self.serial.lock().await;
         let id = format!("{}/{}", change.spec, change.task);
-        if change.spec.contains('/') || change.task.contains('/') {
+        if !is_numbered_dir(&change.spec, "p-")
+            || change.spec.contains(['/', '\\'])
+            || !is_task_code(&change.task)
+        {
             return Err(SyncError::NoSuchItem(id));
         }
+        let writes = self.repo.write_guard().await;
         let store = DocumentStore::new(self.repo.clone());
         let task_doc_id = format!("specs/{}/{}.md", change.spec, change.task);
         let task_doc = store
@@ -1078,20 +1366,64 @@ impl<D: FoundryDb> MarkdownSync<D> {
             }
         }
 
+        let mut existing_record = self.repo.get::<TaskRecord>(&id).await?;
+        let (done, total) = checklist_counts(
+            scan(&text)
+                .iter()
+                .filter(|l| l.section.starts_with("objectives")),
+        );
+        if let Some(sprint_id) = existing_record.as_ref().and_then(|r| r.sprint.as_deref()) {
+            let sprint_doc_id = format!("sprints/{sprint_id}/sprint.md");
+            if let Some(sprint_doc) = store
+                .get(&sprint_doc_id)
+                .await
+                .map_err(|e| SyncError::Stale(e.to_string()))?
+            {
+                let all_tasks: Vec<TaskRecord> = self.repo.list().await?;
+                let (mut agg_done, mut agg_total) = (0u32, 0u32);
+                let mut saw_current = false;
+                for t in all_tasks
+                    .iter()
+                    .filter(|t| t.sprint.as_deref() == Some(sprint_id))
+                {
+                    if t.id == id {
+                        agg_done += done;
+                        agg_total += total;
+                        saw_current = true;
+                    } else {
+                        agg_done += t.objectives_done;
+                        agg_total += t.objectives_total;
+                    }
+                }
+                if !saw_current {
+                    agg_done += done;
+                    agg_total += total;
+                }
+                let progress = percent(agg_done, agg_total);
+                let updated_sprint = set_sprint_progress(&sprint_doc.body, progress);
+                if updated_sprint != sprint_doc.body {
+                    ops.push(DocWriteOp {
+                        id: sprint_doc_id,
+                        kind: DocumentKind::Sprint,
+                        media_type: DocumentMediaType::Markdown,
+                        body: updated_sprint,
+                        meta: sprint_doc.meta,
+                        expected: ExpectedRevision::Exact(sprint_doc.revision),
+                    });
+                }
+            }
+        }
+
+        drop(writes);
         let outcomes = store
             .batch(ops, actor)
             .await
             .map_err(|e| SyncError::Stale(e.to_string()))?;
 
-        if let Some(mut record) = self.repo.get::<TaskRecord>(&id).await? {
+        if let Some(mut record) = existing_record.take() {
             if let Some(status) = change.status {
                 record.status = status;
             }
-            let (done, total) = checklist_counts(
-                scan(&text)
-                    .iter()
-                    .filter(|l| l.section.starts_with("objectives")),
-            );
             record.content_hash = Some(sha256_hex(text.as_bytes()));
             record.objectives_done = done;
             record.objectives_total = total;

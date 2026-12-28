@@ -219,7 +219,19 @@ impl<D: FoundryDb> BuildGate<D> {
                 ))
             })
             .collect();
-        let now = plan_files(&self.workspace, spec);
+        let now = if self
+            .sync
+            .is_store_authority()
+            .await
+            .map_err(|e| BuildError::NotReady(e.to_string()))?
+        {
+            self.sync
+                .stored_plan_hashes(spec)
+                .await
+                .map_err(|e| BuildError::NotReady(e.to_string()))?
+        } else {
+            plan_files(&self.workspace, spec)
+        };
         let names: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
         Ok(names
             .into_iter()

@@ -175,3 +175,31 @@ fn missing_store_and_root_gitignore_guard() {
             .contains(".factory/")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_restore_backup_verifies_into_temp_store_without_touching_live_data() {
+    use tandem::foundry::store::backup::test_restore_backup;
+
+    let ws = TempDir::new("verify-only");
+    let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+    let store = DocumentStore::new(repo.clone());
+    store
+        .put(
+            DocWriteOp {
+                id: "specs/p-001/impl.md".into(),
+                kind: DocumentKind::SpecImpl,
+                media_type: DocumentMediaType::Markdown,
+                body: "# Backup test\n".into(),
+                meta: json!({}),
+                expected: ExpectedRevision::New,
+            },
+            user(),
+        )
+        .await
+        .unwrap();
+
+    let info = create_backup(&repo, &ws.0.join("backups")).await.unwrap();
+    let report = test_restore_backup(&info.path).await.unwrap();
+    assert_eq!(report.documents, 1);
+    assert!(report.records >= 2);
+}

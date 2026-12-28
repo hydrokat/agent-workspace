@@ -8,6 +8,7 @@ describe('update', () => {
   let dir;
   before(async () => {
     dir = makeTmp();
+    writeFile(dir, '.factory/workspace.json', JSON.stringify({ authority: 'files' }));
     await runCli(['init', '--yes', '--providers', 'claude', '--no-link'], dir);
   });
   after(() => cleanup(dir));
@@ -129,6 +130,7 @@ describe('update adds new agents', () => {
   let dir;
   before(async () => {
     dir = makeTmp();
+    writeFile(dir, '.factory/workspace.json', JSON.stringify({ authority: 'files' }));
     await runCli(['init', '--yes', '--providers', 'claude', '--no-link'], dir);
   });
   after(() => cleanup(dir));
@@ -150,6 +152,7 @@ describe('update cleans up stale skills and agents', () => {
   let dir;
   before(async () => {
     dir = makeTmp();
+    writeFile(dir, '.factory/workspace.json', JSON.stringify({ authority: 'files' }));
     await runCli(['init', '--yes', '--providers', 'claude,antigravity,codex', '--no-link'], dir);
   });
   after(() => cleanup(dir));

@@ -405,6 +405,47 @@ pub async fn restore_factory_db(
     })
 }
 
+/// Restores a backup into a throwaway database and verifies every document without touching the live store.
+pub async fn test_restore_backup(backup_path: &Path) -> Result<RestoreReport, BackupError> {
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let bundle = load_and_verify_bundle(backup_path)?;
+    let temp_factory = std::env::temp_dir().join(format!(
+        "tandem-test-restore-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    private_dir(&temp_factory)?;
+    let guard = TempDirGuard(temp_factory);
+    let temp_db = SurrealKvDb::open(&guard.0).await?;
+    let temp_repo = Repo::new(std::sync::Arc::new(temp_db));
+    let count = restore_into_store(&bundle, &temp_repo).await;
+    drop(temp_repo);
+    let engine_lock = guard.0.join("state.db").join("LOCK");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let Ok(file) = fs::OpenOptions::new().write(true).open(&engine_lock) else {
+            break;
+        };
+        match file.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            _ => break,
+        }
+    }
+    let count = count?;
+    Ok(RestoreReport {
+        documents: bundle.document_hashes.len(),
+        records: count,
+        backup_path: backup_path.to_path_buf(),
+    })
+}
+
 pub async fn verify_store<D: FoundryDb>(repo: &Repo<D>) -> Result<VerifyReport, BackupError> {
     let docs = repo.list::<DocumentRecord>().await?;
     let revs = repo.list::<DocumentRevisionRecord>().await?;

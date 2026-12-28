@@ -27,7 +27,15 @@ describe('package notes in a migrated workspace', () => {
     return stdout + stderr;
   };
   const migrate = () => {
-    const result = migrateWorkspaceToStore(dir, { env: {}, runTandem: () => ({ ok: true, out: '', err: '', status: 0 }) });
+    const result = migrateWorkspaceToStore(dir, {
+      env: {},
+      runTandem: (_cwd, args) => ({
+        ok: true,
+        out: args[1] === 'backup' ? JSON.stringify({ path: join(dir, 'backup.json') }) : '',
+        err: '',
+        status: 0,
+      }),
+    });
     assert.equal(result.ok, true, result.error);
   };
   /** What `kb_sync` leaves behind once every note is stored. */
@@ -40,6 +48,7 @@ describe('package notes in a migrated workspace', () => {
 
   beforeEach(async () => {
     dir = makeTmp();
+    write('.factory/workspace.json', JSON.stringify({ authority: 'files' }));
     const { code, stderr } = await runCli(['init', '--yes', '--providers', 'claude', '--name', 'kb'], dir);
     assert.equal(code, 0, stderr);
   });
@@ -151,6 +160,7 @@ describe('package notes in a migrated workspace', () => {
   });
 
   it('leaves a workspace with plain folders as it was', async () => {
+    rmSync(at('.factory'), { recursive: true, force: true });
     rmSync(at(GUIDE));
     const out = await update();
     assert.equal(readFileSync(at(GUIDE), 'utf8'), template(GUIDE));

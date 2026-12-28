@@ -51,7 +51,17 @@ pub fn read_manifest(spec_dir: &Path) -> Result<Vec<ManifestTask>, String> {
     }
     let text = std::fs::read_to_string(&path)
         .map_err(|_| format!("{MANIFEST_FILE} is not readable text"))?;
-    let manifest: Manifest = serde_json::from_str(&text)
+    parse_manifest(&text)
+}
+
+/// Parses and validates a `tasks.json` document body against manifest limits.
+pub fn parse_manifest(text: &str) -> Result<Vec<ManifestTask>, String> {
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "{MANIFEST_FILE} is larger than {MAX_MANIFEST_BYTES} bytes"
+        ));
+    }
+    let manifest: Manifest = serde_json::from_str(text)
         .map_err(|e| format!("{MANIFEST_FILE} does not match the manifest format: {e}"))?;
     if manifest.tasks.len() > MAX_MANIFEST_TASKS {
         return Err(format!(

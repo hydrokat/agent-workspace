@@ -536,17 +536,18 @@ manage the shared workspace store service
 Usage: store [OPTIONS] <COMMAND>
 
 Commands:
-  serve    run the workspace store service (normally started on demand)
-  status   show whether the workspace store service is running
-  stop     stop the running workspace store service cleanly
-  backup   write a verified backup outside the workspace
-  restore  restore a backup into a fresh database (human terminals only)
-  export   export stored documents byte for byte into a directory
-  verify   verify document hashes and metadata in the store
-  import   import specs/, sprints/, and knowledgebase/ into the store with byte-for-byte proof
-  reindex  rebuild search passages and link graph from stored documents
-  check    check specs/, sprints/, and knowledgebase/ across branches without changing git state
-  help     Print this message or the help of the given subcommand(s)
+  serve      run the workspace store service (normally started on demand)
+  status     show whether the workspace store service is running
+  stop       stop the running workspace store service cleanly
+  backup     write a verified backup outside the workspace
+  restore    restore a backup into a fresh database (human terminals only)
+  export     export stored documents byte for byte into a directory
+  verify     verify document hashes and metadata in the store
+  import     import specs/, sprints/, and knowledgebase/ into the store with byte-for-byte proof
+  authority  set workspace_meta.authority in the database (store or files)
+  reindex    rebuild search passages and link graph from stored documents
+  check      check specs/, sprints/, and knowledgebase/ across branches without changing git state
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
       --root <ROOT>  workspace root directory
