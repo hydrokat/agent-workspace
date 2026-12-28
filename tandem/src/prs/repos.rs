@@ -62,6 +62,19 @@ pub fn valid_repo_link_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+pub fn detect_git_branch(repo_path: &Path) -> String {
+    crate::factory::broker::git::run_git(
+        crate::factory::broker::git::AllowedGitSubcommand::RevParse,
+        &["--abbrev-ref", "HEAD"],
+        repo_path,
+        std::time::Duration::from_secs(5),
+    )
+    .ok()
+    .map(|b| b.trim().to_string())
+    .filter(|b| !b.is_empty())
+    .unwrap_or_else(|| "unknown".to_string())
+}
+
 #[cfg(unix)]
 pub fn link_codebase_repo(
     workspace: &Path,

@@ -718,7 +718,7 @@ pub async fn call_tool<D: FoundryDb>(
             if let Some(ws) = workspace {
                 for disc in discover(ws) {
                     if !stored.iter().any(|r| r.id == disc.name) {
-                        let branch = crate::foundry::tui::detect_git_branch(&disc.path);
+                        let branch = crate::prs::repos::detect_git_branch(&disc.path);
                         stored.push(RepoRecord {
                             id: disc.name.clone(),
                             name: disc.name,

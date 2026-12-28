@@ -188,12 +188,10 @@ pub fn run_git(
 const HARDENED_GIT_BASE: &[&str] = &[
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
-    "protocol.file.allow=never",
     "protocol.ext.allow=never",
     "core.pager=cat",
     "diff.external=",
     "core.editor=false",
-    "core.sshCommand=false",
     "submodule.recurse=false",
     "gpg.program=false",
 ];
@@ -219,8 +217,17 @@ pub fn run_git_with_config(
             cmd.env_remove(name);
         }
     }
+    let extra: &[&str] = if subcommand == AllowedGitSubcommand::Push {
+        &[]
+    } else {
+        &["protocol.file.allow=never", "core.sshCommand=false"]
+    };
     let mut count = 0;
-    for setting in HARDENED_GIT_BASE.iter().chain(config.iter()) {
+    for setting in HARDENED_GIT_BASE
+        .iter()
+        .chain(extra.iter())
+        .chain(config.iter())
+    {
         let Some((key, value)) = setting.split_once('=') else {
             return Err(GitError::Refused {
                 subcommand: subcommand.as_str().to_string(),

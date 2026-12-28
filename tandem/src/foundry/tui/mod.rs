@@ -1216,14 +1216,7 @@ pub fn run_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), Found
 
 /// Reads the current git branch of `repo_path`, returning `"unknown"` if it
 /// cannot be determined rather than guessing `"main"`.
-pub fn detect_git_branch(repo_path: &Path) -> String {
-    let git = GitManager::new(repo_path.to_path_buf(), repo_path.to_path_buf(), SystemGit);
-    git.current_branch()
-        .ok()
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
-}
+pub use crate::prs::repos::detect_git_branch;
 
 /// Discovers repositories in `workspace` and `codebase-symlinks/` without
 /// requiring manual registration, deriving CI status from stored pull requests.

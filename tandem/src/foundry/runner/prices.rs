@@ -59,7 +59,7 @@ impl PriceEntry {
 }
 
 fn check_rate(name: &str, value: f64) -> Result<(), String> {
-    if !value.is_finite() || value < 0.0 || value > MAX_PRICE_PER_MTOK {
+    if !value.is_finite() || !(0.0..=MAX_PRICE_PER_MTOK).contains(&value) {
         return Err(format!(
             "{name} must be a finite number between 0 and {MAX_PRICE_PER_MTOK}"
         ));
