@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-12-28
+
+Hardens the Foundry end-to-end: runtime and dashboard wiring, Gemini provider settings, quota fallback, and cost tracking, a strictly user-confirmed MCP live merge gate, CI-gated releases with SHA-pinned actions, and full security review remediation (`p-065`). **Version impact: Minor.**
+
+### Added
+
+- **Gemini provider settings and routing (Version impact: Minor)**: adds `gemini_sdk_enabled` and `agy_enabled` (both off by default) and keychain-backed `GeminiKey` input under `Settings -> PROVIDERS`. Splits `agy_quota` from `agy_rate_limit`, switches non-planner runs from SDK to `agy` on quota exhaustion (unconditionally clearing `resume`), and excludes `opencode` from allowed CLIs.
+- **Gemini cost tracking (Version impact: Minor)**: adds dated rates (`prices.rs`), `[[gemini_prices]]` overrides in `.factory/config.toml` with Gregorian calendar and finite-range validation, optional `route`, `cost_source`, and `price_checked_on` fields on `worker_run` and `token_ledger`, and sprint cost breakdowns in the dashboard footer (`Claude $X.XX | Gemini ~$Y.YY (estimate) | agy: Google plan` or `cost unknown`).
+- **CI-gated releases and sidecar packaging (Version impact: Minor)**: adds PR-only concurrency cancellation in `ci.yml`, a read-only paginated `github-actions` `ci-check` gate in `release.yml` on the exact tagged commit, SHA-pinned third-party GitHub Actions across all workflows, and ships both Foundry sidecars in `package.json`.
+
+### Security
+
+- **MCP live merge gate and RBAC hardening (Version impact: Minor)**: removes `ci_status`/`review_status` spoofing from `foundry_pr_update`; routes `foundry_pr_approve`, `foundry_pr_merge` (keeping `force` merge strictly user-confirmed with `ack`), and `foundry_pr_merge_set` through `LiveMergeGate`, `ActorKind::User`, `AGENT_ENV_VARS` checks, `ChangesRequested` precedence, draft/closed refusal, pre-merge fail-closed audits, and `MergeGateEvidence`/`ForceMergeAck`. Moves mutating activity/query/PR/repo tools to `OrchestratorOrUser`.
+- **Independent security audit remediation (Version impact: Patch)**: remediates all 3 High, 7 Medium, and 7 Low findings (see `docs/foundry-security-review.md`), including `HARDENED_GIT_BASE` with stripped `GIT_CONFIG_*` env vars (leaving `push`/`fetch` transport unrestricted), `RunGuard` for Claude and Antigravity SDK runs, `RedactContext` key injection, symlink guards on `clear_factory_logs` and `link_codebase_repo`, expanded `tree_guard` coverage, and keychain escaping.
+
+### Fixed
+
+- **Runtime and dashboard wiring (Version impact: Patch)**: `serve_dashboard` now starts the supervisor and poller, discovers real branches (with `UNKNOWN` CI default) for linked repos, reports failures atomically with redaction, dispatches only `Queued` tasks within `max_workers`, and checks `SlotStatus::WakingUp` inside `repo.update`.
+- **Shipped-phase cleanup (Version impact: Patch)**: audited all 38 `In Review` tasks across prior phases (logging 18 backlog gaps outside `p-065`), removed 18 narration comments from shipped tests, and strengthened P0 policy, merge-gate, and `pushRemote` tests.
+
 ## [2.3.1] — 2026-12-28
 
 Security fix: isolates Foundry host checks inside an OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux) with outbound network off by default. **Version impact: Patch.**
