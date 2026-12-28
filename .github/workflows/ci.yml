@@ -102,6 +102,9 @@ jobs:
             'ip link set lo up && exec setpriv --reuid="$0" --regid="$1" --init-groups cargo test --locked --offline --test e2e_factory' \
             "$(id -u)" "$(id -g)"
         timeout-minutes: 10
+      - name: Mode switch preserves workspace state
+        run: cargo test --locked --offline --test test_mode_switch
+        timeout-minutes: 5
 
   tandem-macos:
     runs-on: macos-latest
