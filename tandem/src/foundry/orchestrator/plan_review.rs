@@ -347,25 +347,35 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             .await
             .map_err(|e| ReviewError::NotReady(e.to_string()))?;
         if is_store {
+            struct TempDirGuard(PathBuf);
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
             let temp_dir =
                 std::env::temp_dir().join(format!("tandem-lint-{}", uuid::Uuid::new_v4().simple()));
-            let spec_dir = temp_dir.join("specs").join(&spec);
-            if std::fs::create_dir_all(&spec_dir).is_ok() {
-                let prefix = format!("specs/{spec}/");
-                let store = crate::foundry::store::documents::DocumentStore::new(self.repo.clone());
-                if let Ok(docs) = store.list_prefix(&prefix, false).await {
-                    for doc in docs {
-                        if let Some(name) = doc.id.strip_prefix(&prefix)
-                            && !name.contains('/')
-                        {
-                            let _ = std::fs::write(spec_dir.join(name), doc.body.as_bytes());
-                        }
-                    }
+            crate::foundry::store::private_dir(&temp_dir)?;
+            let guard = TempDirGuard(temp_dir);
+            let spec_dir = guard.0.join("specs").join(&spec);
+            std::fs::create_dir_all(&spec_dir)
+                .map_err(|e| ReviewError::NotReady(format!("lint temp dir: {e}")))?;
+            let prefix = format!("specs/{spec}/");
+            let store = crate::foundry::store::documents::DocumentStore::new(self.repo.clone());
+            let docs = store
+                .list_prefix(&prefix, false)
+                .await
+                .map_err(|e| ReviewError::NotReady(e.to_string()))?;
+            for doc in docs {
+                if let Some(name) = doc.id.strip_prefix(&prefix)
+                    && !name.contains('/')
+                {
+                    std::fs::write(spec_dir.join(name), doc.body.as_bytes())
+                        .map_err(|e| ReviewError::NotReady(format!("lint write {name}: {e}")))?;
                 }
-                if let Err(lint) = (self.lint)(&temp_dir, &spec) {
-                    problems.extend(lint.into_iter().map(|p| format!("lint: {p}")));
-                }
-                let _ = std::fs::remove_dir_all(&temp_dir);
+            }
+            if let Err(lint) = (self.lint)(&guard.0, &spec) {
+                problems.extend(lint.into_iter().map(|p| format!("lint: {p}")));
             }
         } else if let Err(lint) = (self.lint)(&self.workspace, &spec) {
             problems.extend(lint.into_iter().map(|p| format!("lint: {p}")));
@@ -409,7 +419,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                     .map(|(path, error)| format!("sync: {path}: {error}")),
             );
         }
-        for question in self.open_questions_auto(&spec).await {
+        for question in self.open_questions_auto(&spec).await? {
             self.ask(&spec, &question).await?;
         }
         if !problems.is_empty() {
@@ -458,14 +468,18 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
     }
 
     /// The bullets under `## Open Questions` in the plan, without placeholders.
-    async fn open_questions_auto(&self, spec: &str) -> Vec<String> {
+    async fn open_questions_auto(&self, spec: &str) -> Result<Vec<String>, ReviewError> {
         let doc_id = format!("specs/{spec}/impl.md");
-        let text = if self.sync.is_store_authority().await.unwrap_or(false) {
+        let text = if self
+            .sync
+            .is_store_authority()
+            .await
+            .map_err(|e| ReviewError::NotReady(e.to_string()))?
+        {
             self.sync
                 .read_doc_text(&doc_id)
                 .await
-                .ok()
-                .flatten()
+                .map_err(|e| ReviewError::NotReady(e.to_string()))?
                 .filter(|t| t.len() as u64 <= MAX_PLAN_BYTES)
         } else {
             let path = self.workspace.join("specs").join(spec).join("impl.md");
@@ -474,9 +488,10 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             plain.then(|| std::fs::read_to_string(&path).ok()).flatten()
         };
         let Some(text) = text else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        text.lines()
+        Ok(text
+            .lines()
             .map(str::trim)
             .skip_while(|l| !l.eq_ignore_ascii_case("## open questions"))
             .skip(1)
@@ -491,7 +506,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             })
             .take(MAX_OPEN_QUESTIONS)
             .map(|q| q.chars().take(MAX_QUESTION_CHARS).collect())
-            .collect()
+            .collect())
     }
 
     /// A question card from the planner, once per question text.

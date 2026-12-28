@@ -1379,7 +1379,27 @@ impl<D: FoundryDb> MarkdownSync<D> {
                 .await
                 .map_err(|e| SyncError::Stale(e.to_string()))?
             {
-                let progress = percent(done, total);
+                let all_tasks: Vec<TaskRecord> = self.repo.list().await?;
+                let (mut agg_done, mut agg_total) = (0u32, 0u32);
+                let mut saw_current = false;
+                for t in all_tasks
+                    .iter()
+                    .filter(|t| t.sprint.as_deref() == Some(sprint_id))
+                {
+                    if t.id == id {
+                        agg_done += done;
+                        agg_total += total;
+                        saw_current = true;
+                    } else {
+                        agg_done += t.objectives_done;
+                        agg_total += t.objectives_total;
+                    }
+                }
+                if !saw_current {
+                    agg_done += done;
+                    agg_total += total;
+                }
+                let progress = percent(agg_done, agg_total);
                 let updated_sprint = set_sprint_progress(&sprint_doc.body, progress);
                 if updated_sprint != sprint_doc.body {
                     ops.push(DocWriteOp {

@@ -454,10 +454,15 @@ pub async fn import_all_branches<D: FoundryDb>(
                 Err(DocumentError::Conflict {
                     current: Some(_), ..
                 }) => {
-                    if store.get(&finding.path).await.ok().flatten().is_some() {
-                        report.skipped_existing += 1;
-                    } else {
-                        report.skipped_deleted += 1;
+                    match store.get(&finding.path).await {
+                        Ok(Some(_)) => report.skipped_existing += 1,
+                        Ok(None) => report.skipped_deleted += 1,
+                        Err(DocumentError::Db(err)) => return Err(err),
+                        Err(err) => {
+                            return Err(crate::foundry::store::FoundryDbError::Backend(
+                                err.to_string(),
+                            ));
+                        }
                     }
                     continue;
                 }

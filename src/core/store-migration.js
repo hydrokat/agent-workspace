@@ -301,6 +301,9 @@ export function migrateWorkspaceToStore(cwd, options = {}) {
     if (Array.isArray(parsedCheck.missing) && parsedCheck.missing.length > 0) problems.push(`${parsedCheck.missing.length} missing`);
     if (Array.isArray(parsedCheck.conflicts) && parsedCheck.conflicts.length > 0) problems.push(`${parsedCheck.conflicts.length} conflict(s)`);
     if (Array.isArray(parsedCheck.refused) && parsedCheck.refused.length > 0) problems.push(`${parsedCheck.refused.length} refused`);
+    if (parsedCheck.other_project_branches && typeof parsedCheck.other_project_branches === 'object' && Object.keys(parsedCheck.other_project_branches).length > 0) {
+      problems.push(`${Object.keys(parsedCheck.other_project_branches).length} other-project branch(es)`);
+    }
     if (problems.length > 0) {
       return { ok: false, stage: 'branch-check', error: `Branch check blocked migration: ${problems.join(', ')}.` };
     }
@@ -412,9 +415,12 @@ export function undoStoreMigration(cwd, { env = process.env, allowAgent = false,
     if (existsSync(manifestPath)) {
       const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
       manifest.authority = 'files';
-      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      const tmp = join(cwd, '.agent-workspace', `.manifest.json.tmp-${process.pid}-${Date.now()}`);
+      writeFileSync(tmp, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      renameSync(tmp, manifestPath);
     }
   } catch (err) {
+    try { writeWorkspaceAuthority(cwd, 'store'); } catch { /* best-effort rollback */ }
     runTandem(cwd, ['store', 'authority', 'store']);
     return { ok: false, stage: 'set-authority', error: err.message };
   }
