@@ -18,7 +18,9 @@ use super::planner::{Planner, PlannerError, PlannerMode, PlannerOutcome};
 use super::state_machine::{OrchestratorError, TransitionCommand};
 use super::{Orchestrator, StateEffect, TransitionRequest};
 use crate::foundry::runner::{AgentRunner, RunStatus};
-use crate::foundry::store::manifest::{MANIFEST_FILE, check_manifest, read_manifest};
+use crate::foundry::store::manifest::{
+    MANIFEST_FILE, check_manifest, parse_manifest, read_manifest,
+};
 use crate::foundry::store::models::{
     Actor, ActorKind, AuditRecord, FactoryStatus, IdeaRecord, IdeaStatus, QuestionKind,
     QuestionRecord, QuestionSeverity, QuestionStatus, TaskRecord,
@@ -162,9 +164,12 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             return Err(ReviewError::ReviseLimit);
         }
         // A plan whose first run failed is still under its reserved id.
-        let folder = self.spec_dir(&spec).unwrap_or_else(|_| spec.clone());
+        let folder = self
+            .spec_dir_auto(&spec)
+            .await
+            .unwrap_or_else(|_| spec.clone());
         let before = self.tasks(&folder).await?;
-        let plan_hash = self.plan_hash(&folder);
+        let plan_hash = self.plan_hash_auto(&folder).await;
         self.orchestrator
             .apply(TransitionRequest {
                 command: TransitionCommand::RevisePlan,
@@ -200,7 +205,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                 actor.clone(),
                 "plan.rejected",
                 &spec,
-                json!({ "plan_hash": self.plan_hash(&spec) }),
+                json!({ "plan_hash": self.plan_hash_auto(&spec).await }),
             )
             .await?;
         self.orchestrator
@@ -326,7 +331,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                 paths: outcome.outside_roots,
             });
         }
-        let spec = match self.spec_dir(reserved) {
+        let spec = match self.spec_dir_auto(reserved).await {
             Ok(spec) => spec,
             Err(problem) => {
                 return Ok(PlanResult::Problems {
@@ -339,10 +344,20 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
         if let Err(lint) = (self.lint)(&self.workspace, &spec) {
             problems.extend(lint.into_iter().map(|p| format!("lint: {p}")));
         }
-        match (
-            self.sync.spec_tasks(&spec),
-            read_manifest(&self.workspace.join("specs").join(&spec)),
-        ) {
+        let manifest_result = if self.sync.is_store_authority().await {
+            match self
+                .sync
+                .read_doc_text(&format!("specs/{spec}/{MANIFEST_FILE}"))
+                .await
+            {
+                Ok(Some(text)) => parse_manifest(&text),
+                Ok(None) => Err(format!("there is no {MANIFEST_FILE}")),
+                Err(error) => Err(error.to_string()),
+            }
+        } else {
+            read_manifest(&self.workspace.join("specs").join(&spec))
+        };
+        match (self.sync.spec_tasks_auto(&spec).await, manifest_result) {
             (Ok(tasks), Ok(manifest)) => problems.extend(
                 check_manifest(&manifest, &tasks, |p| self.sync.safe_owned_path(p))
                     .into_iter()
@@ -368,7 +383,7 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
                     .map(|(path, error)| format!("sync: {path}: {error}")),
             );
         }
-        for question in self.open_questions(&spec) {
+        for question in self.open_questions_auto(&spec).await {
             self.ask(&spec, &question).await?;
         }
         if !problems.is_empty() {
@@ -397,20 +412,11 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
         })
     }
 
-    /// The one folder `specs/p-NNN-*` for the reserved `p-NNN`.
-    fn spec_dir(&self, reserved: &str) -> Result<String, String> {
+    /// The one folder `specs/p-NNN-*` for the reserved `p-NNN` (store or disk).
+    async fn spec_dir_auto(&self, reserved: &str) -> Result<String, String> {
         let number = spec_number(reserved);
         let prefix = format!("{number}-");
-        let found: Vec<String> = std::fs::read_dir(self.workspace.join("specs"))
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .filter(|name| name.starts_with(&prefix))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let found = self.sync.spec_dirs_with_prefix(&prefix).await;
         match found.as_slice() {
             [one] => Ok(one.clone()),
             [] => Err(format!("the planner wrote no specs/{number}-… folder")),
@@ -422,11 +428,22 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
     }
 
     /// The bullets under `## Open Questions` in the plan, without placeholders.
-    fn open_questions(&self, spec: &str) -> Vec<String> {
-        let path = self.workspace.join("specs").join(spec).join("impl.md");
-        let plain = std::fs::symlink_metadata(&path)
-            .is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_PLAN_BYTES);
-        let Some(text) = plain.then(|| std::fs::read_to_string(&path).ok()).flatten() else {
+    async fn open_questions_auto(&self, spec: &str) -> Vec<String> {
+        let doc_id = format!("specs/{spec}/impl.md");
+        let text = if self.sync.is_store_authority().await {
+            self.sync
+                .read_doc_text(&doc_id)
+                .await
+                .ok()
+                .flatten()
+                .filter(|t| t.len() as u64 <= MAX_PLAN_BYTES)
+        } else {
+            let path = self.workspace.join("specs").join(spec).join("impl.md");
+            let plain = std::fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_PLAN_BYTES);
+            plain.then(|| std::fs::read_to_string(&path).ok()).flatten()
+        };
+        let Some(text) = text else {
             return Vec::new();
         };
         text.lines()
@@ -485,8 +502,12 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
         Ok(())
     }
 
-    /// A SHA-256 over the plan's files, for the audit log.
-    fn plan_hash(&self, spec: &str) -> String {
+    /// A SHA-256 over the plan's files (store or disk), for the audit log.
+    async fn plan_hash_auto(&self, spec: &str) -> String {
+        if self.sync.is_store_authority().await {
+            let files = self.sync.stored_plan_hashes(spec).await.unwrap_or_default();
+            return files_hash(&files);
+        }
         files_hash(&plan_files(&self.workspace, spec))
     }
 
@@ -499,20 +520,27 @@ impl<D: FoundryDb, R: AgentRunner> PlanReview<D, R> {
             .filter(|a| a.action == "plan.ready" && a.subject == spec)
             .count()
             + 1;
-        let files = plan_files(&self.workspace, spec);
+        let is_store = self.sync.is_store_authority().await;
+        let files = if is_store {
+            self.sync
+                .stored_plan_hashes(spec)
+                .await
+                .map_err(|e| ReviewError::NotReady(e.to_string()))?
+        } else {
+            plan_files(&self.workspace, spec)
+        };
         let tasks = self.tasks(spec).await?.len();
         // Each digest sits under a `sha256` key, which the audit scrubber keeps.
         let listed: Vec<Value> = files
             .iter()
             .map(|(name, sha256)| json!({ "name": name, "sha256": sha256 }))
             .collect();
+        let mut details = json!({ "plan_hash": files_hash(&files), "tasks": tasks, "files": listed, "review": review });
+        if is_store && let Ok(revisions) = self.sync.stored_plan_revisions(spec).await {
+            details["revisions"] = json!(revisions);
+        }
         self.repo
-            .audit(
-                system(),
-                "plan.ready",
-                spec,
-                json!({ "plan_hash": files_hash(&files), "tasks": tasks, "files": listed, "review": review }),
-            )
+            .audit(system(), "plan.ready", spec, details)
             .await?;
         Ok(())
     }

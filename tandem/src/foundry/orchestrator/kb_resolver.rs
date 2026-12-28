@@ -216,6 +216,9 @@ impl<D: FoundryDb> KbResolver<D> {
     }
 
     pub async fn resolve(&self, question: &KbQuestion) -> Result<KbOutcome, OrchestratorError> {
+        if self.sync.is_store_authority().await {
+            return self.resolve_with_store(question).await;
+        }
         let escalate = |reason: &str| KbOutcome::EscalateToUser {
             kb_checked_paths: Vec::new(),
             vagueness_reason: reason.to_string(),

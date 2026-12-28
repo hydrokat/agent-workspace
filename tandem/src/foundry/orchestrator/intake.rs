@@ -434,7 +434,27 @@ impl<D: FoundryDb, R: AgentRunner> IdeaIntake<D, R> {
                     .collect()
             })
             .unwrap_or_default();
-        let next = folders.into_iter().chain(reserved).max().unwrap_or(0) + 1;
+        let stored: Vec<u32> =
+            crate::foundry::store::documents::DocumentStore::new(self.repo.clone())
+                .list_prefix("specs/", false)
+                .await
+                .map(|docs| {
+                    docs.into_iter()
+                        .filter_map(|d| {
+                            d.id.strip_prefix("specs/")
+                                .and_then(|rest| rest.split_once('/').map(|(dir, _)| dir))
+                                .and_then(phase_number)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        let next = folders
+            .into_iter()
+            .chain(stored)
+            .chain(reserved)
+            .max()
+            .unwrap_or(0)
+            + 1;
         Ok(format!("p-{next:03}"))
     }
 
