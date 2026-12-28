@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use tandem::foundry::checks_sandbox::SandboxStatus;
 use tandem::foundry::orchestrator::delivery::{
     CHECKS_FILE, ChecksReport, ConfirmedChecksFile, HostChecks,
 };
@@ -144,4 +145,115 @@ fn a_linked_or_oversized_file_is_refused() {
         &format!("confirmed_by = \"user\"\n# {}\n", "x".repeat(70 * 1024)),
     );
     assert!(unusable(checks.run(&worktree, 1)).contains("64 KiB"));
+}
+
+#[test]
+fn network_defaults_to_false_and_accepts_boolean() {
+    let (_dir, factory, _worktree) = dirs();
+    let checks = ConfirmedChecksFile::new(&factory);
+
+    write(&factory, "confirmed_by = \"user\"\ntest = [[\"true\"]]\n");
+    assert!(!checks.load().unwrap().unwrap().network);
+
+    write(
+        &factory,
+        "confirmed_by = \"user\"\nnetwork = true\ntest = [[\"true\"]]\n",
+    );
+    assert!(checks.load().unwrap().unwrap().network);
+
+    write(
+        &factory,
+        "confirmed_by = \"user\"\nnetwork = \"yes\"\ntest = [[\"true\"]]\n",
+    );
+    assert!(checks.load().is_err());
+}
+
+#[test]
+fn host_checks_run_sandboxed_annotate_denials_and_log_status() {
+    let (dir, factory, worktree) = dirs();
+    let outside = dir.0.join("must-not-exist.txt");
+    let script = format!(
+        "open({:?}, 'w').write('L' + 'EAK-PAYLOAD')",
+        outside.to_string_lossy()
+    );
+    write(
+        &factory,
+        &format!(
+            "confirmed_by = \"user\"\ntest = [[\"python3\", \"-c\", {}]]\n",
+            toml::Value::String(script)
+        ),
+    );
+    let detailed = ConfirmedChecksFile::new(&factory).run_detailed(&worktree, 1);
+    #[cfg(target_os = "macos")]
+    {
+        assert!(detailed.sandboxed);
+        assert_eq!(detailed.sandbox, "sandbox-exec");
+        assert!(!detailed.network);
+        assert!(detailed.warning.is_none());
+        assert!(
+            !outside.exists(),
+            "sandbox must block writing outside worktree"
+        );
+        match detailed.report {
+            ChecksReport::Failed { summary } => {
+                assert!(summary.contains("[sandbox]"), "{summary}");
+                assert!(!summary.contains("LEAK-PAYLOAD"), "{summary}");
+            }
+            other => panic!("expected failed sandboxed check: {other:?}"),
+        }
+        let log = fs::read_to_string(factory.join("logs/checks-wt/sandbox.log")).unwrap();
+        assert!(log.contains("sandbox=sandbox-exec"), "{log}");
+        assert!(log.contains("network=false"), "{log}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = detailed;
+    }
+}
+
+#[test]
+fn missing_sandbox_warns_and_runs_without_blocking() {
+    let (_dir, factory, worktree) = dirs();
+    write(&factory, "confirmed_by = \"user\"\ntest = [[\"true\"]]\n");
+    let checks =
+        ConfirmedChecksFile::new(&factory).with_sandbox_probe(|| SandboxStatus::Unavailable {
+            reason: "bwrap is missing".to_string(),
+        });
+    let detailed = checks.run_detailed(&worktree, 1);
+    assert!(!detailed.sandboxed);
+    assert_eq!(detailed.sandbox, "unsandboxed");
+    assert!(
+        detailed
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("bwrap is missing")),
+        "{detailed:?}"
+    );
+    assert!(matches!(detailed.report, ChecksReport::Passed { .. }));
+    let log = fs::read_to_string(factory.join("logs/checks-wt/sandbox.log")).unwrap();
+    assert!(log.contains("sandbox=unsandboxed"), "{log}");
+    assert!(log.contains("bwrap is missing"), "{log}");
+}
+
+#[test]
+fn timeout_stops_the_whole_process_tree() {
+    let (_dir, factory, worktree) = dirs();
+    let marker = worktree.join("late-child-marker");
+    let script = format!(
+        "import subprocess, time, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(1.5); open({:?}, \"w\").write(\"alive\")']); time.sleep(5)",
+        marker.to_string_lossy()
+    );
+    write(
+        &factory,
+        &format!(
+            "confirmed_by = \"user\"\ntimeout_secs = 1\ntest = [[\"python3\", \"-c\", {}]]\n",
+            toml::Value::String(script)
+        ),
+    );
+    let detailed = ConfirmedChecksFile::new(&factory).run_detailed(&worktree, 1);
+    assert!(
+        matches!(detailed.report, ChecksReport::Failed { summary } if summary.contains("timed out"))
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1800));
+    assert!(!marker.exists(), "child process survived timeout kill");
 }

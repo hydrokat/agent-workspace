@@ -580,6 +580,7 @@ fn planted_secrets_never_reach_events_evidence_handoff_or_pr_body() {
             log_path: log_file,
             summary: Some(format!("assertion failed: {planted_token}")),
             error: None,
+            wrap_failed: false,
         }],
         all_passed: false,
         failures_summary: format!("test foo failed with {planted_token}"),

@@ -233,6 +233,7 @@ fn test_stage_producer_references_raw_logs_without_copying() {
             log_cap_exceeded: false,
             summary: None,
             error: None,
+            wrap_failed: false,
         },
         CheckOutcome {
             kind: CheckKind::Lint,
@@ -244,6 +245,7 @@ fn test_stage_producer_references_raw_logs_without_copying() {
             log_cap_exceeded: false,
             summary: None,
             error: None,
+            wrap_failed: false,
         },
     ];
     let report = TestStageReport {

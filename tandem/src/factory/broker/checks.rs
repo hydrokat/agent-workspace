@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::factory::checks::{CheckKind, ConfirmedChecks, ConfirmedDeploy};
@@ -28,6 +31,8 @@ pub struct CheckOutcome {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrap_failed: bool,
 }
 
 impl CheckOutcome {
@@ -36,6 +41,7 @@ impl CheckOutcome {
             && !self.timed_out
             && !self.log_cap_exceeded
             && self.error.is_none()
+            && !self.wrap_failed
     }
 }
 
@@ -55,6 +61,16 @@ struct LogState {
     exceeded: Arc<AtomicBool>,
 }
 
+/// A wrapped command produced by an external sandbox runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandWrap {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env_overrides: Vec<(String, String)>,
+}
+
+pub type CheckWrapper<'a> = dyn Fn(&[String]) -> Result<CommandWrap, String> + 'a;
+
 pub fn run_checks(
     config: &ConfirmedChecks,
     kind: CheckKind,
@@ -73,7 +89,15 @@ pub fn run_checks(
         CheckKind::Deploy => &[],
     };
     let timeout = Duration::from_secs(config.timeout_secs());
-    run_list(kind, commands, worktree, &checks_dir, attempt, timeout)
+    run_list(
+        kind,
+        commands,
+        worktree,
+        &checks_dir,
+        attempt,
+        timeout,
+        None,
+    )
 }
 
 /// Runs `test`, then `lint`, as [`run_checks`] does, for a caller that holds its
@@ -85,6 +109,7 @@ pub fn run_command_lists(
     worktree: &Path,
     artifact_dir: &Path,
     attempt: u32,
+    wrapper: Option<&CheckWrapper<'_>>,
 ) -> Result<Vec<CheckOutcome>, CheckRunError> {
     validate_worktree_dir(worktree)?;
     let checks_dir = artifact_dir.join("checks");
@@ -96,6 +121,7 @@ pub fn run_command_lists(
         &checks_dir,
         attempt,
         timeout,
+        wrapper,
     )?;
     outcomes.extend(run_list(
         CheckKind::Lint,
@@ -104,6 +130,7 @@ pub fn run_command_lists(
         &checks_dir,
         attempt,
         timeout,
+        wrapper,
     )?);
     Ok(outcomes)
 }
@@ -115,6 +142,7 @@ fn run_list(
     checks_dir: &Path,
     attempt: u32,
     timeout: Duration,
+    wrapper: Option<&CheckWrapper<'_>>,
 ) -> Result<Vec<CheckOutcome>, CheckRunError> {
     let env = build_scrubbed_env();
     let kind_label = match kind {
@@ -125,7 +153,7 @@ fn run_list(
     let mut outcomes = Vec::with_capacity(commands.len());
     for (idx, argv) in commands.iter().enumerate() {
         let log_path = checks_dir.join(format!("{kind_label}-{}-attempt{attempt}.log", idx + 1));
-        let outcome = run_single_check(kind, argv, worktree, &log_path, timeout, &env)?;
+        let outcome = run_single_check(kind, argv, worktree, &log_path, timeout, &env, wrapper)?;
         outcomes.push(outcome);
     }
     Ok(outcomes)
@@ -152,6 +180,7 @@ pub fn run_deploy_command(
         &log_path,
         timeout,
         &env,
+        None,
     )
 }
 
@@ -218,14 +247,16 @@ fn run_single_check(
     log_path: &Path,
     timeout: Duration,
     env: &BTreeMap<String, String>,
+    wrapper: Option<&CheckWrapper<'_>>,
 ) -> Result<CheckOutcome, CheckRunError> {
-    let wrapper = if kind == CheckKind::Test && !argv.iter().any(|a| a.contains("run_tests.py")) {
-        find_run_tests_wrapper(worktree)
-    } else {
-        None
-    };
+    let test_wrapper =
+        if kind == CheckKind::Test && !argv.iter().any(|a| a.contains("run_tests.py")) {
+            find_run_tests_wrapper(worktree)
+        } else {
+            None
+        };
 
-    let (exec_program, exec_args, used_wrapper) = if let Some(ref wrapper_path) = wrapper {
+    let (base_program, base_args, used_wrapper) = if let Some(ref wrapper_path) = test_wrapper {
         let mut args = vec![
             wrapper_path.to_string_lossy().to_string(),
             "--cwd".to_string(),
@@ -240,6 +271,39 @@ fn run_single_check(
         (argv[0].clone(), argv[1..].to_vec(), false)
     };
 
+    let mut effective_env = env.clone();
+    let (exec_program, exec_args) = if let Some(wrap_fn) = wrapper {
+        let mut full_argv = Vec::with_capacity(1 + base_args.len());
+        full_argv.push(base_program);
+        full_argv.extend(base_args);
+        match wrap_fn(&full_argv) {
+            Ok(wrapped) => {
+                for (k, v) in wrapped.env_overrides {
+                    effective_env.insert(k, v);
+                }
+                (wrapped.program.to_string_lossy().into_owned(), wrapped.args)
+            }
+            Err(err) => {
+                let log_file = open_log_file(log_path)?;
+                let _ = writeln!(&log_file, "failed to wrap check command: {err}");
+                return Ok(CheckOutcome {
+                    kind,
+                    argv: argv.to_vec(),
+                    exit_code: None,
+                    duration_ms: 0,
+                    log_path: log_path.to_path_buf(),
+                    timed_out: false,
+                    log_cap_exceeded: false,
+                    summary: Some(format!("failed to wrap check command: {err}")),
+                    error: Some(err),
+                    wrap_failed: true,
+                });
+            }
+        }
+    } else {
+        (base_program, base_args)
+    };
+
     let log_file = open_log_file(log_path)?;
     let log_exceeded = Arc::new(AtomicBool::new(false));
     let log_state = Arc::new(Mutex::new(LogState {
@@ -249,15 +313,18 @@ fn run_single_check(
     }));
 
     let start = Instant::now();
-    let spawn_res = Command::new(&exec_program)
+    let mut command = Command::new(&exec_program);
+    command
         .args(&exec_args)
         .current_dir(worktree)
         .env_clear()
-        .envs(env)
+        .envs(&effective_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    let spawn_res = command.spawn();
 
     let mut child = match spawn_res {
         Ok(c) => c,
@@ -275,6 +342,7 @@ fn run_single_check(
                 log_cap_exceeded: false,
                 summary: Some(format!("failed to spawn {exec_program}: {err}")),
                 error: Some(err.to_string()),
+                wrap_failed: false,
             });
         }
     };
@@ -293,7 +361,7 @@ fn run_single_check(
 
     loop {
         if log_exceeded.load(Ordering::Acquire) {
-            let _ = child.kill();
+            kill_process_tree(&mut child);
             let _ = child.wait();
             break;
         }
@@ -303,17 +371,23 @@ fn run_single_check(
         }
         if start.elapsed() >= timeout {
             timed_out = true;
-            let _ = child.kill();
+            kill_process_tree(&mut child);
             let _ = child.wait();
             break;
         }
         thread::sleep(Duration::from_millis(15));
     }
 
-    join_io_thread(stdout_thread);
-    join_io_thread(stderr_thread);
-
     let cap_hit = log_exceeded.load(Ordering::Acquire);
+    // On macOS a setsid() grandchild can hold stdout/stderr open past killpg; do not
+    // block the delivery loop forever waiting for those pump threads after timeout/cap.
+    if timed_out || cap_hit {
+        thread::sleep(Duration::from_millis(100));
+    } else {
+        join_io_thread(stdout_thread);
+        join_io_thread(stderr_thread);
+    }
+
     let passed = exit_code == Some(0) && !timed_out && !cap_hit;
     let summary = if used_wrapper || !passed {
         read_summary_tail(log_path)
@@ -331,7 +405,18 @@ fn run_single_check(
         log_cap_exceeded: cap_hit,
         summary,
         error: None,
+        wrap_failed: false,
     })
+}
+
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
+    }
+    let _ = child.kill();
 }
 
 fn join_io_thread(handle: Option<JoinHandle<()>>) {

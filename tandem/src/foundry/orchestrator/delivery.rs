@@ -38,7 +38,8 @@ use super::supervisor::{
 };
 use super::vcs_poller::pull_request_id;
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
-use crate::factory::broker::checks::{CheckOutcome, run_command_lists};
+use crate::factory::broker::checks::{CheckOutcome, CommandWrap, run_command_lists};
+use crate::foundry::checks_sandbox::{self, SandboxStatus};
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::forge::{
     AuditedForge, CreatePrRequest, ForgeClient, ForgeError, ReviewPayload, ReviewVerdict as Posted,
@@ -100,8 +101,27 @@ pub enum ChecksReport {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRunReport {
+    pub report: ChecksReport,
+    pub sandboxed: bool,
+    pub sandbox: String,
+    pub warning: Option<String>,
+    pub network: bool,
+}
+
 pub trait HostChecks: Send + Sync + 'static {
     fn run(&self, worktree: &Path, attempt: u32) -> ChecksReport;
+
+    fn run_detailed(&self, worktree: &Path, attempt: u32) -> CheckRunReport {
+        CheckRunReport {
+            report: self.run(worktree, attempt),
+            sandboxed: false,
+            sandbox: "unknown".to_string(),
+            warning: None,
+            network: false,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +135,8 @@ struct ChecksFile {
     timeout_secs: u64,
     #[serde(default)]
     confirmed_by: Option<String>,
+    #[serde(default)]
+    network: bool,
 }
 
 fn default_check_timeout() -> u64 {
@@ -127,20 +149,34 @@ pub struct ConfirmedCommands {
     pub test: Vec<Vec<String>>,
     pub lint: Vec<Vec<String>>,
     pub timeout: Duration,
+    pub network: bool,
 }
 
+type SandboxProbeFn = Arc<dyn Fn() -> SandboxStatus + Send + Sync>;
+
 /// The checks the user confirmed in `.factory/checks.toml`: `test` and `lint`
-/// argument lists (never a shell line), `timeout_secs` and `confirmed_by`. The file
-/// is read before every run, so an edit applies to the next push.
+/// argument lists (never a shell line), `timeout_secs`, optional `network`
+/// (default off; loopback only), and `confirmed_by`. The file is read before
+/// every run, so an edit applies to the next push.
 pub struct ConfirmedChecksFile {
     factory_dir: PathBuf,
+    sandbox_probe: SandboxProbeFn,
 }
 
 impl ConfirmedChecksFile {
     pub fn new(factory_dir: impl Into<PathBuf>) -> Self {
         Self {
             factory_dir: factory_dir.into(),
+            sandbox_probe: Arc::new(checks_sandbox::probe),
         }
+    }
+
+    pub fn with_sandbox_probe<F>(mut self, probe: F) -> Self
+    where
+        F: Fn() -> SandboxStatus + Send + Sync + 'static,
+    {
+        self.sandbox_probe = Arc::new(probe);
+        self
     }
 
     /// `None` when there is no file.
@@ -193,43 +229,206 @@ impl ConfirmedChecksFile {
             test: file.test,
             lint: file.lint,
             timeout: Duration::from_secs(file.timeout_secs),
+            network: file.network,
         }))
     }
 }
 
 impl HostChecks for ConfirmedChecksFile {
     fn run(&self, worktree: &Path, attempt: u32) -> ChecksReport {
+        self.run_detailed(worktree, attempt).report
+    }
+
+    fn run_detailed(&self, worktree: &Path, attempt: u32) -> CheckRunReport {
         let commands = match self.load() {
             Ok(Some(commands)) => commands,
             Ok(None) => {
-                return ChecksReport::Passed {
-                    summary: format!("no {CHECKS_FILE}: CI is the only check"),
+                return CheckRunReport {
+                    report: ChecksReport::Passed {
+                        summary: format!("no {CHECKS_FILE}: CI is the only check"),
+                    },
+                    sandboxed: false,
+                    sandbox: "none".to_string(),
+                    warning: None,
+                    network: false,
                 };
             }
-            Err(reason) => return ChecksReport::Unusable { reason },
+            Err(reason) => {
+                return CheckRunReport {
+                    report: ChecksReport::Unusable { reason },
+                    sandboxed: false,
+                    sandbox: "none".to_string(),
+                    warning: None,
+                    network: false,
+                };
+            }
         };
         let name = worktree
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "worktree".into());
         let artifacts = self.factory_dir.join("logs").join(format!("checks-{name}"));
-        match run_command_lists(
-            &commands.test,
-            &commands.lint,
-            commands.timeout,
-            worktree,
+        let _ = fs::create_dir_all(&artifacts);
+
+        let (sandboxed, sandbox_label, warning, outcomes, private_tmp) = match (self.sandbox_probe)(
+        ) {
+            SandboxStatus::Available(kind) => {
+                let tmp = std::env::temp_dir().join(format!(
+                    "foundry-checks-tmp-{}-{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4().simple()
+                ));
+                if let Err(err) = fs::create_dir_all(&tmp) {
+                    return CheckRunReport {
+                        report: ChecksReport::Unusable {
+                            reason: format!("failed to create check temp dir: {err}"),
+                        },
+                        sandboxed: false,
+                        sandbox: "none".to_string(),
+                        warning: None,
+                        network: commands.network,
+                    };
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700));
+                }
+                let policy = checks_sandbox::default_policy(worktree, &tmp, commands.network);
+                let label = kind.label().to_string();
+                record_sandbox_log(&artifacts, attempt, "start", &label, commands.network, None);
+                let wrap_fn = |argv: &[String]| {
+                    checks_sandbox::wrap(kind, &policy, argv)
+                        .map(|w| CommandWrap {
+                            program: w.program,
+                            args: w.args,
+                            env_overrides: w.env_overrides,
+                        })
+                        .map_err(|e| e.to_string())
+                };
+                let res = run_command_lists(
+                    &commands.test,
+                    &commands.lint,
+                    commands.timeout,
+                    worktree,
+                    &artifacts,
+                    attempt,
+                    Some(&wrap_fn),
+                );
+                (true, label, None, res, Some(tmp))
+            }
+            SandboxStatus::Unavailable { reason } => {
+                let warn = format!(
+                    "Checks ran without an OS sandbox because {reason}. Install or enable a supported sandbox to isolate host checks."
+                );
+                record_sandbox_log(
+                    &artifacts,
+                    attempt,
+                    "start",
+                    "unsandboxed",
+                    commands.network,
+                    Some(&warn),
+                );
+                let res = run_command_lists(
+                    &commands.test,
+                    &commands.lint,
+                    commands.timeout,
+                    worktree,
+                    &artifacts,
+                    attempt,
+                    None,
+                );
+                (false, "unsandboxed".to_string(), Some(warn), res, None)
+            }
+        };
+
+        if let Some(tmp) = private_tmp {
+            let _ = fs::remove_dir_all(tmp);
+        }
+
+        record_sandbox_log(
             &artifacts,
             attempt,
-        ) {
-            Ok(outcomes) => report(&outcomes),
+            "end",
+            &sandbox_label,
+            commands.network,
+            warning.as_deref(),
+        );
+
+        let rep = match outcomes {
+            Ok(outcomes) => report(
+                &outcomes,
+                sandboxed.then_some(sandbox_label.as_str()),
+                commands.network,
+            ),
             Err(error) => ChecksReport::Unusable {
                 reason: error.to_string(),
             },
+        };
+        CheckRunReport {
+            report: rep,
+            sandboxed,
+            sandbox: sandbox_label,
+            warning,
+            network: commands.network,
         }
     }
 }
 
-fn report(outcomes: &[CheckOutcome]) -> ChecksReport {
+fn record_sandbox_log(
+    artifacts: &Path,
+    attempt: u32,
+    phase: &str,
+    sandbox: &str,
+    network: bool,
+    warning: Option<&str>,
+) {
+    use std::io::Write;
+    let log = artifacts.join("sandbox.log");
+    if let Ok(meta) = fs::symlink_metadata(&log)
+        && meta.file_type().is_symlink()
+    {
+        return;
+    }
+    let line = match warning {
+        Some(w) => {
+            let clean: String = w
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            format!(
+                "attempt={attempt} phase={phase} sandbox={sandbox} network={network} warning={clean}\n"
+            )
+        }
+        None => format!("attempt={attempt} phase={phase} sandbox={sandbox} network={network}\n"),
+    };
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn looks_like_sandbox_denial(text: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "Operation not permitted",
+        "PermissionError",
+        "Permission denied",
+        "Read-only file system",
+        "EPERM",
+        "EACCES",
+        "EROFS",
+    ];
+    MARKERS.iter().any(|m| text.contains(m))
+}
+
+fn report(outcomes: &[CheckOutcome], sandbox: Option<&str>, network: bool) -> ChecksReport {
+    if let Some(wrapped) = outcomes.iter().find(|o| o.wrap_failed) {
+        return ChecksReport::Unusable {
+            reason: wrapped
+                .error
+                .clone()
+                .unwrap_or_else(|| "failed to wrap check command in sandbox".to_string()),
+        };
+    }
     let failed: Vec<String> = outcomes
         .iter()
         .filter(|o| !o.passed())
@@ -246,11 +445,14 @@ fn report(outcomes: &[CheckOutcome]) -> ChecksReport {
                     o.exit_code.map_or("-".into(), |c| c.to_string())
                 )
             };
-            format!(
-                "`{}` {why}:\n{}",
-                o.argv.join(" "),
-                o.summary.as_deref().unwrap_or_default()
-            )
+            let body = o.summary.as_deref().unwrap_or_default();
+            let note = match sandbox {
+                Some(label) if looks_like_sandbox_denial(body) => format!(
+                    "\n[sandbox] This failure may be caused by the host check sandbox ({label}, network={network}). Check whether the command needs network = true in .factory/checks.toml or extra access rather than modifying honest code."
+                ),
+                _ => String::new(),
+            };
+            format!("`{}` {why}:\n{body}{note}", o.argv.join(" "))
         })
         .collect();
     if failed.is_empty() {
@@ -433,25 +635,42 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
     /// One pass: checks, push, review, CI.
     async fn pass(&self, job: &mut Job) -> Result<Next, OrchestratorError> {
         job.attempt += 1;
-        let report = {
+        let run_report = {
             let (checks, worktree, attempt) =
                 (self.checks.clone(), job.worktree.clone(), job.attempt);
-            tokio::task::spawn_blocking(move || checks.run(&worktree, attempt))
+            tokio::task::spawn_blocking(move || checks.run_detailed(&worktree, attempt))
                 .await
                 .map_err(joined)?
         };
-        match report {
+        if let Some(ref warning) = run_report.warning {
+            self.card(
+                job,
+                MessageKind::StatusNote,
+                json!({
+                    "reason": "checks_unsandboxed",
+                    "sandbox": run_report.sandbox,
+                    "text": warning,
+                }),
+            )
+            .await?;
+        }
+        let mut audit = json!({
+            "sandboxed": run_report.sandboxed,
+            "sandbox": run_report.sandbox,
+            "network": run_report.network,
+        });
+        if let Some(ref warning) = run_report.warning {
+            audit["warning"] = json!(warning);
+        }
+        match run_report.report {
             ChecksReport::Passed { summary } => {
-                self.note(
-                    "delivery.checks",
-                    job,
-                    json!({ "passed": true, "summary": summary }),
-                )
-                .await?;
+                audit["passed"] = json!(true);
+                audit["summary"] = json!(summary);
+                self.note("delivery.checks", job, audit).await?;
             }
             ChecksReport::Failed { summary } => {
-                self.note("delivery.checks", job, json!({ "passed": false }))
-                    .await?;
+                audit["passed"] = json!(false);
+                self.note("delivery.checks", job, audit).await?;
                 return self
                     .fix_checks(
                         job,
@@ -462,6 +681,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
                     .await;
             }
             ChecksReport::Unusable { reason } => {
+                audit["passed"] = json!(false);
+                audit["unusable"] = json!(true);
+                self.note("delivery.checks", job, audit).await?;
                 return self
                     .escalate(job, "The confirmed checks cannot run", &reason)
                     .await

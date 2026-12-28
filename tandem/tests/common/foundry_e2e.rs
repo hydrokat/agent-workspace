@@ -238,6 +238,7 @@ pub struct Rig {
     pub agents: MockAgentRunner,
     pub forge: Arc<MockForge>,
     pub checks: Arc<ScriptedChecks>,
+    checks_override: Option<Arc<dyn HostChecks>>,
     pub shutdown: Option<watch::Sender<bool>>,
     pub handle: Option<
         JoinHandle<Result<(), tandem::foundry::orchestrator::state_machine::OrchestratorError>>,
@@ -313,12 +314,19 @@ impl Rig {
                     .with_git(LocalRemoteGit),
             ),
             checks: Arc::new(checks),
+            checks_override: None,
             shutdown: None,
             handle: None,
             _done: None,
             coders: 1,
             workers: None,
         }
+    }
+
+    /// Overrides the host checks runner used by this delivery rig.
+    pub fn with_checks(mut self, checks: Arc<dyn HostChecks>) -> Self {
+        self.checks_override = Some(checks);
+        self
     }
 
     /// A second coder and an independent task, `t-002`, that owns `src/b.rs`.
@@ -377,7 +385,9 @@ impl Rig {
             workers.clone(),
             self.forge.clone(),
             git.clone(),
-            self.checks.clone(),
+            self.checks_override
+                .clone()
+                .unwrap_or_else(|| self.checks.clone()),
             DeliveryConfig {
                 base_branch: "trunk".into(),
                 review_cycle_cap: 3,
