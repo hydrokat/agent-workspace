@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use super::bootstrap::factory_root;
-use super::service::{Request, StoreClient, WireChange, WireSumFilter, WireWrite};
+use super::service::{Request, StoreClient, WireCas, WireChange, WireSumFilter, WireWrite};
 use super::{
     CHANGE_BUFFER, ChangeStream, FoundryDb, FoundryDbError, SearchHit, SearchQuery, SumFilter,
     Table, Write, check_batch, guard_symlink, private_dir, private_file, storable, validate_field,
@@ -135,7 +135,41 @@ impl FoundryDb for RemoteDb {
             return Ok(());
         }
         let wire: Vec<WireWrite> = writes.iter().map(WireWrite::from_write).collect();
-        let _ = self.client.call(&Request::DbApply { writes: wire }).await?;
+        let _ = self
+            .client
+            .call(&Request::DbApply {
+                writes: wire,
+                checks: Vec::new(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn apply_checked(
+        &self,
+        writes: Vec<Write>,
+        checks: Vec<(Table, String, Option<u64>)>,
+    ) -> Result<(), FoundryDbError> {
+        check_batch(&writes)?;
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let wire: Vec<WireWrite> = writes.iter().map(WireWrite::from_write).collect();
+        let wire_checks: Vec<WireCas> = checks
+            .into_iter()
+            .map(|(table, id, expected_revision)| WireCas {
+                table: table.name().to_string(),
+                id,
+                expected_revision,
+            })
+            .collect();
+        let _ = self
+            .client
+            .call(&Request::DbApply {
+                writes: wire,
+                checks: wire_checks,
+            })
+            .await?;
         Ok(())
     }
 

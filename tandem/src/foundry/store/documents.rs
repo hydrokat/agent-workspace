@@ -295,11 +295,19 @@ impl<D: FoundryDb> DocumentStore<D> {
         let _guard = self.repo.write_guard().await;
         let at = self.repo.now();
         let mut writes = Vec::with_capacity(ops.len() * 2);
+        let mut checks = Vec::with_capacity(ops.len());
         let mut outcomes = Vec::with_capacity(ops.len());
 
         for op in ops {
             let current = self.repo.get::<DocumentRecord>(&op.id).await?;
             check_expected(&op.id, op.expected, current.as_ref())?;
+            if !matches!(op.expected, ExpectedRevision::Any) {
+                checks.push((
+                    Table::Document,
+                    op.id.clone(),
+                    current.as_ref().map(|d| d.revision),
+                ));
+            }
             let next_rev = current.as_ref().map_or(1, |d| d.revision + 1);
             let secret_findings = scan_secrets(&op.body, &self.redaction);
             let record = DocumentRecord {
@@ -322,7 +330,7 @@ impl<D: FoundryDb> DocumentStore<D> {
             });
         }
 
-        self.repo.db().apply(writes).await?;
+        self.repo.db().apply_checked(writes, checks).await?;
         Ok(outcomes)
     }
 
@@ -352,7 +360,13 @@ impl<D: FoundryDb> DocumentStore<D> {
             ..current
         };
         let writes = make_writes(&tombstone, &actor, at)?;
-        self.repo.db().apply(writes.to_vec()).await?;
+        self.repo
+            .db()
+            .apply_checked(
+                writes.to_vec(),
+                vec![(Table::Document, id.to_string(), Some(current.revision))],
+            )
+            .await?;
         Ok(tombstone)
     }
 
@@ -404,7 +418,20 @@ impl<D: FoundryDb> DocumentStore<D> {
         let mut writes = Vec::with_capacity(4);
         writes.extend(make_writes(&tombstone, &actor, at)?);
         writes.extend(make_writes(&moved, &actor, at)?);
-        self.repo.db().apply(writes).await?;
+        self.repo
+            .db()
+            .apply_checked(
+                writes,
+                vec![
+                    (Table::Document, from.to_string(), Some(source.revision)),
+                    (
+                        Table::Document,
+                        to.to_string(),
+                        dest_current.as_ref().map(|d| d.revision),
+                    ),
+                ],
+            )
+            .await?;
         Ok(WriteOutcome {
             record: moved,
             secret_findings,
@@ -484,7 +511,13 @@ impl<D: FoundryDb> DocumentStore<D> {
             updated_at: at,
         };
         let writes = make_writes(&restored, &actor, at)?;
-        self.repo.db().apply(writes.to_vec()).await?;
+        self.repo
+            .db()
+            .apply_checked(
+                writes.to_vec(),
+                vec![(Table::Document, id.to_string(), Some(current.revision))],
+            )
+            .await?;
         Ok(WriteOutcome {
             record: restored,
             secret_findings,

@@ -49,6 +49,13 @@ pub struct ServiceStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireCas {
+    pub table: String,
+    pub id: String,
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireWrite {
     pub op: String,
     pub table: String,
@@ -178,6 +185,8 @@ pub enum Request {
     },
     DbApply {
         writes: Vec<WireWrite>,
+        #[serde(default)]
+        checks: Vec<WireCas>,
     },
     DbSum {
         table: String,
@@ -354,8 +363,23 @@ impl<D: FoundryDb> Inner<D> {
                 self.repo.db().delete(table, &id).await.map_err(db_err)?;
                 Ok(Value::Null)
             }
-            Request::DbApply { writes } => {
+            Request::DbApply { writes, checks } => {
                 let _w = self.begin_write();
+                let _guard = self.repo.write_guard().await;
+                for check in checks {
+                    let table = parse_table(&check.table)?;
+                    let current = self.repo.db().get(table, &check.id).await.map_err(db_err)?;
+                    let actual_rev = current
+                        .as_ref()
+                        .and_then(|doc| doc.get("revision"))
+                        .and_then(Value::as_u64);
+                    if actual_rev != check.expected_revision {
+                        return Err(format!(
+                            "document {:?} conflict: expected revision {:?}, current revision is {:?}",
+                            check.id, check.expected_revision, actual_rev
+                        ));
+                    }
+                }
                 let decoded: Vec<Write> = writes
                     .into_iter()
                     .map(WireWrite::into_write)
