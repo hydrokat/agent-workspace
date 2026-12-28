@@ -217,7 +217,10 @@ pub fn run_git_with_config(
             cmd.env_remove(name);
         }
     }
-    let extra: &[&str] = if subcommand == AllowedGitSubcommand::Push {
+    let extra: &[&str] = if matches!(
+        subcommand,
+        AllowedGitSubcommand::Push | AllowedGitSubcommand::Fetch
+    ) {
         &[]
     } else {
         &["protocol.file.allow=never", "core.sshCommand=false"]
