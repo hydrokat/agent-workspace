@@ -146,6 +146,7 @@
   ".agent-workspace/tandem/src/foundry/runner/mock.rs",
   ".agent-workspace/tandem/src/foundry/runner/mod.rs",
   ".agent-workspace/tandem/src/foundry/runner/policy.rs",
+  ".agent-workspace/tandem/src/foundry/runner/prices.rs",
   ".agent-workspace/tandem/src/foundry/runner/provider.rs",
   ".agent-workspace/tandem/src/foundry/runner/session.rs",
   ".agent-workspace/tandem/src/foundry/runner/settings.rs",

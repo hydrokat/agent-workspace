@@ -12,25 +12,74 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Verify versions match tag
         env:
           TAG: ${{ github.ref_name }}
         run: bash tandem/packaging/verify-versions.sh "$TAG"
 
+  ci-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Verify required CI checks passed on tagged commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const sha = process.env.SHA;
+            const repo = process.env.REPO;
+            const required = [
+              "node",
+              "skills",
+              "sidecar",
+              "sidecar-antigravity",
+              "tandem-ubuntu",
+              "tandem-macos",
+              "coverage",
+            ];
+            const raw = execFileSync("gh", ["api", "--paginate", "--slurp", `repos/${repo}/commits/${sha}/check-runs?per_page=100`], { encoding: "utf8" });
+            const pages = JSON.parse(raw);
+            const runs = pages.flatMap((p) => p.check_runs || []);
+            const bad = [];
+            for (const name of required) {
+              const matches = runs.filter((r) => r.name === name && r.app?.slug === "github-actions");
+              if (matches.length === 0) {
+                bad.push(`${name}: missing on ${sha}`);
+                continue;
+              }
+              matches.sort((a, b) => (b.id || 0) - (a.id || 0));
+              const latest = matches[0];
+              if (latest.status !== "completed" || latest.conclusion !== "success") {
+                bad.push(`${name}: status=${latest.status} conclusion=${latest.conclusion}`);
+              }
+            }
+            if (bad.length > 0) {
+              console.error(`Release blocked — required CI checks not green on ${sha}:`);
+              for (const line of bad) console.error(`  - ${line}`);
+              process.exit(1);
+            }
+            console.log(`All ${required.length} required CI checks passed on ${sha}`);
+          '
+
   build:
-    needs: verify
+    needs: [verify, ci-check]
     uses: ./.github/workflows/build-binary.yml
 
   publish:
-    needs: [verify, build]
+    needs: [verify, ci-check, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Download all binary artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           pattern: tandem-binary-*
@@ -44,8 +93,8 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
           FILES=(artifacts/tandem-* artifacts/SHA256SUMS)
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists, uploading assets..."
