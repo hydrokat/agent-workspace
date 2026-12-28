@@ -274,7 +274,6 @@ fn test_settings_tab_quit_button() {
     let area = Rect::new(0, 0, 80, 15);
     tab.focused_row = 0;
 
-    // First cell (x=14)
     let click_first = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 14,

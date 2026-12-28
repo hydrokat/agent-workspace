@@ -203,7 +203,6 @@ fn model_picker_mouse_select_and_second_click_confirms() {
         })
         .expect("second option rendered");
 
-    // First click moves selection to option 1 without closing
     assert_eq!(picker.mouse_key(&click(col, row)), None);
     assert_eq!(picker.selected_option, 1);
 

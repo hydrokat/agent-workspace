@@ -188,7 +188,6 @@ fn prepare_job_is_idempotent_and_handles_crashed_interruptions() {
     assert!(prep.dir.join("input.json").exists());
     assert!(prep.dir.join("prompt.md").exists());
 
-    // First run executes closure once
     let mut calls = 0usize;
     let res1 = run_job_idempotent(&store, &spec, &ctx, |_p| {
         calls += 1;

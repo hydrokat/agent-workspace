@@ -474,7 +474,6 @@ fn test_detail_opens_run_monitor_and_responsive_variants() {
     let mut monitor = FactoryRun::load(&ws, &idea_id, &run_id, "darwin")
         .with_login_probe(Arc::new(ReadyClaudeProbe));
 
-    // Wide (>= 120)
     let mut buf = Buffer::empty(wide);
     monitor.render(850.0, wide, &mut buf);
     let out_wide = buffer_text(&buf, wide);
@@ -1038,7 +1037,6 @@ fn test_monitor_navigation_dialogs_errors_and_esc_paths() {
     monitor.handle_key(&KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(matches!(monitor.sub_view, RunSubView::Main));
 
-    // sync_if_changed with None
     monitor.sync_if_changed(None);
 
     let _ = fs::remove_dir_all(ws);
