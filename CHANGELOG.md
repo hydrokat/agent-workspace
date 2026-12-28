@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [2.5.0] — 2026-12-29
+
+Completes the switch-over of Foundry planning, review, drift checks, `init`, and `doctor` to the shared tandem SurrealDB store, adds server-side atomic CAS on `RemoteDb` document writes, and hardens workspace migration and branch import (`p-054`). **Version impact: Minor.**
+
+### Added
+
+- **Foundry on stored documents (Version impact: Minor)**: routes `MarkdownSync::sync_all`, `write_back_checklist_and_status`, `stored_plan_hashes`, `stored_plan_revisions`, `read_doc_text`, `spec_dirs_with_prefix`, and `spec_tasks_auto` through `DocumentStore` when `workspace_meta.authority == store`. Updates `plan_review.rs` (including temp-dir linting), `build_gate.rs`, `kb_resolver.rs`, `manifest.rs` (`parse_manifest`), and `intake.rs` (`next_phase`) so planning, review, revision recording, drift checks, and aggregate sprint progress write-back run without `specs/` or `sprints/` on disk.
+- **`init` and `doctor` start new workspaces on the store (Version impact: Minor)**: defaults fresh workspaces to store authority (`.agent-workspace/manifest.json` and `.factory/workspace.json`), writes root `.gitignore` before creating `.factory/`, seeds starter docs under `.agent-workspace/seed/` for one-time import on first `StoreService::start` (`bootstrap_seed_if_declared`), preserves folder mode when `specs/` already exists or `authority: 'files'` is set, and reports last backup and pending seed status in `doctor`.
+- **Hardened migration and branch import (Version impact: Minor)**: adds `tandem store restore <path> --verify-only` (`test_restore_backup` with RAII cleanup and engine lock wait), `tandem store import --all-branches` (`import_all_branches` using `ExpectedRevision::CreateOnly`, secret refusal, cross-branch collision detection, and branch/commit metadata), and `tandem store authority <store|files>` (human-caller guarded). Blocks migration on active sessions, corrupt session JSON, open claims, main branch checked out in another worktree, `branch-check` issues (incl. `other_project_branches`), and missing backup paths. Adds `undoStoreMigration` with atomic manifest/workspace rollback.
+- **Mode-switch proof (Version impact: Patch)**: adds a real `StoreService` test in `test_mode_switch.rs` verifying byte-for-byte export equality across running, cleanly stopped, and `SIGKILL`-recovered services plus concurrent write conflict rejection, and runs it in an isolated CI step (`Mode switch preserves workspace state`).
+
+### Fixed
+
+- **Server-side atomic CAS for `RemoteDb` document writes (Version impact: Patch)**: adds `FoundryDb::apply_checked` and `WireCas` checks on `Request::DbApply` so `StoreService` validates expected document revisions and applies batches atomically under its shared `write_guard()`, closing a cross-client TOCTOU window caught by `test_mode_switch`.
+- **Fail-closed store authority checks (Version impact: Patch)**: propagates DB/IPC errors from `is_store_authority()`, `open_questions_auto()`, `plan_hash_auto()`, and `next_phase()` instead of silently falling back to disk mode; keeps tombstones out of `check_all_branches` `missing` findings; refuses docs with `secret_hints` on branch import; and closes `db`/sockets cleanly on seed bootstrap errors.
+
 ## [2.4.0] — 2026-12-28
 
 Hardens the Foundry end-to-end: runtime and dashboard wiring, Gemini provider settings, quota fallback, and cost tracking, a strictly user-confirmed MCP live merge gate, CI-gated releases with SHA-pinned actions, and full security review remediation (`p-065`). **Version impact: Minor.**
