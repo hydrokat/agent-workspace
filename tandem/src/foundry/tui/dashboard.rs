@@ -333,6 +333,11 @@ impl FoundryDashboard {
         );
     }
 
+    /// A line about the user's own command, shown whatever the repo scope.
+    pub fn log_command(&mut self, level: LogLevel, message: &str) {
+        self.logs.push("CMD", level, "x-repo", message);
+    }
+
     pub fn apply_event(&mut self, event: FoundryEvent) {
         match event {
             FoundryEvent::StateChanged(state) => {
@@ -819,12 +824,7 @@ impl FoundryDashboard {
                         CommandSubmit::Help => DashboardEffect::RunCommand("/help".to_string()),
                         CommandSubmit::Parsed { raw, .. } => DashboardEffect::RunCommand(raw),
                         CommandSubmit::Error { raw, message } => {
-                            self.logs.push(
-                                "CMD",
-                                LogLevel::Warn,
-                                "user",
-                                &format!("{raw} -> {message}"),
-                            );
+                            self.log_command(LogLevel::Warn, &format!("{raw} -> {message}"));
                             self.notice = Some(message);
                             DashboardEffect::None
                         }

@@ -1370,13 +1370,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                 }
                 msg = cmd_rx.recv() => {
                     if let Some((level, line, done)) = msg {
-                        let redaction = crate::factory::redact::RedactContext::from_env();
-                        let safe = crate::factory::redact::redact(&crate::sanitize::clean(&line), &redaction).into_string();
-                        dash.logs.push("CMD", level, "foundry", &safe);
-                        if done {
-                            dash.command_pane.end_command();
-                            dash.notice = Some(safe);
-                        }
+                        apply_command_reply(&mut dash, level, &line, done);
                     }
                 }
                 () = tokio::time::sleep(timeout) => {}
@@ -1702,6 +1696,23 @@ async fn serve_dashboard(_workspace: &Path, _reduced_motion: bool) -> Result<(),
 }
 
 #[cfg(unix)]
+fn apply_command_reply(
+    dash: &mut self::dashboard::FoundryDashboard,
+    level: self::logs_panel::LogLevel,
+    line: &str,
+    done: bool,
+) {
+    let redaction = crate::factory::redact::RedactContext::from_env();
+    let safe =
+        crate::factory::redact::redact(&crate::sanitize::clean(line), &redaction).into_string();
+    dash.log_command(level, &safe);
+    if done {
+        dash.command_pane.end_command();
+        dash.notice = Some(safe);
+    }
+}
+
+#[cfg(unix)]
 async fn execute_dashboard_command<D: FoundryDb + 'static>(
     raw: &str,
     dash: &mut self::dashboard::FoundryDashboard,
@@ -1719,11 +1730,11 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
     let redaction = crate::factory::redact::RedactContext::from_env();
     let safe_raw =
         crate::factory::redact::redact(&crate::sanitize::clean(raw), &redaction).into_string();
-    dash.logs.push("CMD", LogLevel::Info, "user", &safe_raw);
+    dash.log_command(LogLevel::Info, &safe_raw);
 
     if raw.trim() == "/help" {
         for line in COMMAND_HELP {
-            dash.logs.push("CMD", LogLevel::Info, "foundry", line);
+            dash.log_command(LogLevel::Info, line);
         }
         dash.notice = Some("Command list written to Logs.".to_string());
         return;
@@ -1735,7 +1746,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
             let safe_err =
                 crate::factory::redact::redact(&crate::sanitize::clean(&err), &redaction)
                     .into_string();
-            dash.logs.push("CMD", LogLevel::Warn, "foundry", &safe_err);
+            dash.log_command(LogLevel::Warn, &safe_err);
             dash.notice = Some(safe_err);
             return;
         }
@@ -1772,7 +1783,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
                     .filter(|p| p.state == PrState::Open)
                     .count()
             );
-            dash.logs.push("CMD", LogLevel::Info, "foundry", &summary);
+            dash.log_command(LogLevel::Info, &summary);
             dash.notice = Some(summary);
             return;
         }
@@ -1801,7 +1812,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
                 Some(&slot) => Action::Inspect { slot },
                 None => {
                     let msg = format!("No {role:?} #{number} found.");
-                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.log_command(LogLevel::Warn, &msg);
                     dash.notice = Some(msg);
                     return;
                 }
@@ -1827,7 +1838,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
             let pr = match scoped.as_slice() {
                 [] => {
                     let msg = format!("Open PR/MR #{number} not found.");
-                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.log_command(LogLevel::Warn, &msg);
                     dash.notice = Some(msg);
                     return;
                 }
@@ -1841,7 +1852,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
                         "Ambiguous PR/MR #{number} across repos ({}); switch repo scope first.",
                         repos.join(", ")
                     );
-                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.log_command(LogLevel::Warn, &msg);
                     dash.notice = Some(msg);
                     return;
                 }
@@ -1855,7 +1866,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
                 let msg = format!(
                     "Force merge for #{pr_number} requires explicit confirmation in PRS or via confirmed MCP tool."
                 );
-                dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                dash.log_command(LogLevel::Warn, &msg);
                 dash.notice = Some(msg);
                 return;
             }
@@ -2887,5 +2898,63 @@ mod tui_pr_action_tests {
                 .state,
             PrState::Merged
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod command_log_tests {
+    use super::*;
+    use crate::foundry::runner::env::SignIn;
+    use crate::foundry::runner::installed::InstalledRunner;
+    use crate::foundry::store::FakeFoundryDb;
+    use crate::foundry::tui::dashboard::FoundryDashboard;
+    use crate::foundry::tui::logs_panel::LogLevel;
+
+    #[tokio::test]
+    async fn command_lines_and_replies_show_under_any_repo_scope() {
+        let root = std::env::temp_dir().join(format!("tandem-cmd-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
+        let agents = InstalledRunner::discover(repo.clone(), root.clone(), SignIn::ApiKey);
+        let executor = Arc::new(
+            Executor::with_agents(repo.clone(), sync, root.clone(), Arc::new(agents)).with_env(
+                Arc::new(|name| (name == "TANDEM_ROLE").then(|| "orchestrator".to_string())),
+            ),
+        );
+        let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+        dash.repo_scope = "proving-grounds".to_string();
+        dash.logs
+            .push("LIVE", LogLevel::Info, "other-repo", "elsewhere");
+        let (tx, mut rx) = mpsc::channel(8);
+        let secret = "sk-ant-api03-SECRETCOMMANDTOKEN1234567890abcdef";
+        for raw in [
+            "/retry I#1".to_string(),
+            "/nope".to_string(),
+            "/help".to_string(),
+            "/status".to_string(),
+            format!("/idea {secret}"),
+        ] {
+            execute_dashboard_command(&raw, &mut dash, &repo, &executor, tx.clone()).await;
+        }
+        for _ in 0..2 {
+            let (level, line, done) = rx.recv().await.unwrap();
+            apply_command_reply(&mut dash, level, &line, done);
+        }
+
+        let shown: Vec<&str> = dash
+            .logs
+            .visible(&dash.repo_scope)
+            .iter()
+            .map(|entry| entry.message.as_str())
+            .collect();
+        let all = shown.join("\n");
+        for expected in ["/retry I#1", "/nope", "/help", "status=", "/idea"] {
+            assert!(all.contains(expected), "{expected} is hidden: {all}");
+        }
+        assert_eq!(all.matches("agent's terminal").count(), 2, "{all}");
+        assert!(!all.contains("elsewhere"), "{all}");
+        assert!(!all.contains("SECRETCOMMANDTOKEN"), "{all}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
