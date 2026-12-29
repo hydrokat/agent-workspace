@@ -486,6 +486,7 @@ async fn the_live_bridge_publishes_the_four_new_tables() {
         created_at: 4.0,
         sprint: None,
         task_ids: Vec::new(),
+        comments: Vec::new(),
     })
     .await
     .unwrap();
@@ -535,6 +536,7 @@ async fn secrets_in_free_text_of_the_new_tables_are_scrubbed() {
         created_at: 1.0,
         sprint: None,
         task_ids: Vec::new(),
+        comments: Vec::new(),
     })
     .await
     .unwrap();

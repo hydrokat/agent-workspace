@@ -179,7 +179,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "target": { "type": "string" },
-                    "reason": { "type": "string" }
+                    "reason": { "type": "string" },
+                    "force": { "type": "boolean" }
                 },
                 "required": ["target"],
                 "additionalProperties": false
@@ -258,6 +259,8 @@ struct DespawnArgs {
     target: String,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -487,6 +490,27 @@ fn dispatch(
             ));
         }
         if let Some(task) = &order.task {
+            let Some(status) = tasks.get(task) else {
+                return Err(Denied::refused(
+                    task,
+                    json!({
+                        "error": "not_a_task",
+                        "task_id": task,
+                        "hint": "foundry_agent_dispatch only launches queued tasks; use /retry I#n or the Inbox tab for ideas"
+                    }),
+                ));
+            };
+            if *status != TaskStatus::Queued {
+                return Err(Denied::refused(
+                    task,
+                    json!({
+                        "error": "task_not_queued",
+                        "task_id": task,
+                        "status": status,
+                        "hint": "only queued tasks can be dispatched"
+                    }),
+                ));
+            }
             let current = slot.current_task.as_ref().filter(|now| *now != task);
             let under_way = current
                 .and_then(|now| tasks.get(now))
@@ -500,13 +524,8 @@ fn dispatch(
             if resting && places == 0 {
                 return Err(Denied::full(roster));
             }
-            let status = if tasks.contains_key(task) {
-                SlotStatus::WakingUp
-            } else {
-                SlotStatus::Working
-            };
             if current.is_some() || slot.current_task.is_none() {
-                assign(&mut slot, task, status);
+                assign(&mut slot, task, SlotStatus::WakingUp);
             }
             places = places.saturating_sub(u32::from(resting));
         } else if resting && places > 0 {
@@ -657,17 +676,64 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_agent_despawn" => {
             let args: DespawnArgs = parse_args(raw_args)?;
+            let safe_target = clean_and_redact(&args.target, redaction, 64);
             let safe_reason = args
                 .reason
                 .as_deref()
                 .map(|r| clean_and_redact(r, redaction, 120))
                 .unwrap_or_else(|| "requested".to_string());
-            let dismissed = change_roster(repo, |roster| {
+            if args.force && actor.kind != crate::foundry::store::models::ActorKind::User {
+                let reply = json!({
+                    "error": "user_confirmation_required",
+                    "target": safe_target,
+                    "hint": "only the user may force-despawn a working agent"
+                });
+                let _ = repo
+                    .audit(
+                        actor,
+                        "foundry.agent.despawn_denied",
+                        &safe_target,
+                        reply.clone(),
+                    )
+                    .await;
+                return Ok(err_json(reply, redaction));
+            }
+            let force = args.force;
+            let outcome = change_roster(repo, |roster| {
                 let Some(mut slot) = find_slot(&roster.slots, &args.target).cloned() else {
-                    return (None, Vec::new());
+                    return (
+                        Err(Denied::refused(
+                            &safe_target,
+                            json!({ "error": "not_found", "target": safe_target }),
+                        )),
+                        Vec::new(),
+                    );
                 };
                 if slot.slot_index == 0 {
-                    return (Some(slot), Vec::new());
+                    return (
+                        Err(Denied::Invalid(
+                            "cannot despawn reserved orchestrator slot 0".to_string(),
+                        )),
+                        Vec::new(),
+                    );
+                }
+                if (matches!(slot.status, SlotStatus::Working | SlotStatus::PausedHotfix)
+                    || (slot.status == SlotStatus::WakingUp && slot.current_task.is_some()))
+                    && !force
+                {
+                    return (
+                        Err(Denied::refused(
+                            &slot.id,
+                            json!({
+                                "error": "busy",
+                                "agent": slot.id,
+                                "status": slot.status,
+                                "task_id": slot.current_task,
+                                "hint": "wait until the implementing agent finishes before despawning it"
+                            }),
+                        )),
+                        Vec::new(),
+                    );
                 }
                 slot.last_task = slot.current_task.take().or(slot.last_task);
                 slot.status = SlotStatus::TerminatedQuarters;
@@ -677,28 +743,31 @@ pub async fn call_tool<D: FoundryDb>(
                 slot.activity = "In Quarters (despawned)".to_string();
                 slot.bubble = Some("dismissed".to_string());
                 push_convo(&mut slot, format!("Despawned: {safe_reason}"));
-                (Some(slot.clone()), vec![slot])
+                (Ok(slot.clone()), vec![slot])
             })
             .await
             .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
-            let Some(slot) = dismissed else {
-                return Ok(err_json(
-                    json!({ "error": "not_found", "target": args.target }),
-                    redaction,
-                ));
+            let slot = match outcome {
+                Ok(slot) => slot,
+                Err(Denied::Invalid(why)) => return Err((ERR_INVALID_PARAMS, why)),
+                Err(Denied::Refused { subject, reply }) => {
+                    let _ = repo
+                        .audit(
+                            actor,
+                            "foundry.agent.despawn_denied",
+                            &subject,
+                            reply.clone(),
+                        )
+                        .await;
+                    return Ok(err_json(reply, redaction));
+                }
             };
-            if slot.slot_index == 0 {
-                return Err((
-                    ERR_INVALID_PARAMS,
-                    "cannot despawn reserved orchestrator slot 0".to_string(),
-                ));
-            }
             let _ = repo
                 .audit(
                     actor,
                     "foundry.agent.despawn",
                     &slot.id,
-                    json!({ "reason": safe_reason }),
+                    json!({ "reason": safe_reason, "force": force }),
                 )
                 .await;
             Ok(ok_json(json!({ "agent": with_id(&slot) }), redaction))

@@ -6,6 +6,7 @@ pub mod activities;
 pub mod activity_panel;
 pub mod app;
 pub mod chat_pane;
+pub mod command_pane;
 pub mod dashboard;
 pub mod footer;
 pub mod force_merge_modal;
@@ -387,6 +388,7 @@ impl Runtime {
             coders: self.config.max_workers as usize,
             tick: SUPERVISOR_TICK,
             max_workers: self.config.max_workers,
+            auto_assign: self.config.auto_assign,
         };
         let (done_tx, mut done) = mpsc::channel(SUPERVISOR_BUFFER);
         let mut supervisor =
@@ -943,6 +945,7 @@ impl RemoteRuntime {
             coders: self.config.max_workers as usize,
             tick: SUPERVISOR_TICK,
             max_workers: self.config.max_workers,
+            auto_assign: self.config.auto_assign,
         };
         let (done_tx, mut done) = mpsc::channel(SUPERVISOR_BUFFER);
         let mut supervisor =
@@ -1339,6 +1342,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
 
     let sampler = TelemetrySampler::new();
     sampler.spawn_background();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<(self::logs_panel::LogLevel, String, bool)>(64);
 
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
@@ -1362,6 +1366,17 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                 ev = events.recv() => {
                     if let Some(event) = ev {
                         dash.apply_event(event);
+                    }
+                }
+                msg = cmd_rx.recv() => {
+                    if let Some((level, line, done)) = msg {
+                        let redaction = crate::factory::redact::RedactContext::from_env();
+                        let safe = crate::factory::redact::redact(&crate::sanitize::clean(&line), &redaction).into_string();
+                        dash.logs.push("CMD", level, "foundry", &safe);
+                        if done {
+                            dash.command_pane.end_command();
+                            dash.notice = Some(safe);
+                        }
                     }
                 }
                 () = tokio::time::sleep(timeout) => {}
@@ -1606,6 +1621,39 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         let _ = execute_save_session(&repo, dash.current_tui_state()).await;
                         dash.notice = Some(execute_update_foundry(workspace, &repo).await);
                     }
+                    DashboardEffect::RunCommand(raw) => {
+                        execute_dashboard_command(
+                            &raw,
+                            &mut dash,
+                            &repo,
+                            &executor,
+                            cmd_tx.clone(),
+                        )
+                        .await;
+                    }
+                    DashboardEffect::CreateIdea { title, text } => {
+                        dash.notice = Some(execute_tui_create_idea(&repo, title, text).await);
+                    }
+                    DashboardEffect::UpdateIdea { id, title, text } => {
+                        dash.notice = Some(execute_tui_update_idea(&repo, &id, title, text).await);
+                    }
+                    DashboardEffect::CommentIdea { id, text } => {
+                        dash.notice = Some(execute_tui_comment_idea(&repo, &id, text).await);
+                    }
+                    DashboardEffect::RetryIdea { id } => {
+                        let label = crate::foundry::orchestrator::intake::label(&id);
+                        execute_dashboard_command(
+                            &format!("/retry {label}"),
+                            &mut dash,
+                            &repo,
+                            &executor,
+                            cmd_tx.clone(),
+                        )
+                        .await;
+                    }
+                    DashboardEffect::DeleteIdea { id } => {
+                        dash.notice = Some(execute_tui_delete_idea(&repo, &id).await);
+                    }
                     DashboardEffect::ResetFactory => {
                         match clear_factory_logs(&factory_dir.join("logs")) {
                             Ok(count) => {
@@ -1651,6 +1699,433 @@ async fn serve_dashboard(_workspace: &Path, _reduced_motion: bool) -> Result<(),
     Err(FoundryTuiError::Db(FoundryDbError::Backend(
         "tandem foundry needs a Unix system".to_string(),
     )))
+}
+
+#[cfg(unix)]
+async fn execute_dashboard_command<D: FoundryDb + 'static>(
+    raw: &str,
+    dash: &mut self::dashboard::FoundryDashboard,
+    _repo: &Repo<D>,
+    executor: &Arc<Executor<D>>,
+    cmd_tx: mpsc::Sender<(self::logs_panel::LogLevel, String, bool)>,
+) {
+    use self::actions::Action;
+    use self::chat_pane::{SlashCommand, parse_command};
+    use self::command_pane::COMMAND_HELP;
+    use self::logs_panel::LogLevel;
+    use self::right_column::InspectorTarget;
+    use self::topbar::FoundryTab;
+
+    let redaction = crate::factory::redact::RedactContext::from_env();
+    let safe_raw =
+        crate::factory::redact::redact(&crate::sanitize::clean(raw), &redaction).into_string();
+    dash.logs.push("CMD", LogLevel::Info, "user", &safe_raw);
+
+    if raw.trim() == "/help" {
+        for line in COMMAND_HELP {
+            dash.logs.push("CMD", LogLevel::Info, "foundry", line);
+        }
+        dash.notice = Some("Command list written to Logs.".to_string());
+        return;
+    }
+
+    let command = match parse_command(raw) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            let safe_err =
+                crate::factory::redact::redact(&crate::sanitize::clean(&err), &redaction)
+                    .into_string();
+            dash.logs.push("CMD", LogLevel::Warn, "foundry", &safe_err);
+            dash.notice = Some(safe_err);
+            return;
+        }
+    };
+
+    let action = match command {
+        SlashCommand::Settings => {
+            dash.set_tab(FoundryTab::Settings);
+            return;
+        }
+        SlashCommand::Prs => {
+            dash.set_tab(FoundryTab::Prs);
+            return;
+        }
+        SlashCommand::Status => {
+            let st = &dash.snapshot.state;
+            let active = dash
+                .snapshot
+                .slots
+                .values()
+                .filter(|s| s.status == SlotStatus::Working)
+                .count();
+            let summary = format!(
+                "status={:?} paused={} sprint={} active_slots={} tasks={} ideas={} open_prs={}",
+                st.status,
+                st.paused,
+                st.current_sprint.as_deref().unwrap_or("none"),
+                active,
+                dash.snapshot.tasks.len(),
+                dash.snapshot.ideas.len(),
+                dash.snapshot
+                    .prs
+                    .values()
+                    .filter(|p| p.state == PrState::Open)
+                    .count()
+            );
+            dash.logs.push("CMD", LogLevel::Info, "foundry", &summary);
+            dash.notice = Some(summary);
+            return;
+        }
+        SlashCommand::Idea(text) => Action::Idea(text),
+        SlashCommand::Retry(idea) => Action::Retry(idea),
+        SlashCommand::Revise(note) => Action::Revise(note),
+        SlashCommand::Reject => Action::Reject,
+        SlashCommand::Plan(spec) => Action::Plan(spec),
+        SlashCommand::Build(sprint) => Action::Build(sprint),
+        SlashCommand::Hotfix(desc) => Action::Hotfix(desc),
+        SlashCommand::Wake(dwarf) => Action::Wake(dwarf),
+        SlashCommand::Dismiss(dwarf) => Action::Dismiss(dwarf),
+        SlashCommand::Abort => Action::Abort,
+        SlashCommand::Activity => Action::Activity,
+        SlashCommand::Inspect(slot) => Action::Inspect { slot },
+        SlashCommand::InspectRole(role, number) => {
+            let mut matching: Vec<u32> = dash
+                .snapshot
+                .slots
+                .values()
+                .filter(|s| s.role == Some(role))
+                .map(|s| s.slot_index)
+                .collect();
+            matching.sort();
+            match matching.get(number.saturating_sub(1)) {
+                Some(&slot) => Action::Inspect { slot },
+                None => {
+                    let msg = format!("No {role:?} #{number} found.");
+                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.notice = Some(msg);
+                    return;
+                }
+            }
+        }
+        SlashCommand::Merge {
+            provider,
+            number,
+            force,
+        } => {
+            let scoped: Vec<_> = dash
+                .snapshot
+                .prs
+                .values()
+                .filter(|p| {
+                    p.pr_number == number
+                        && provider.is_none_or(|want| p.provider == want)
+                        && p.state == PrState::Open
+                        && (dash.repo_scope == "ALL"
+                            || p.repo_id.as_deref() == Some(dash.repo_scope.as_str()))
+                })
+                .collect();
+            let pr = match scoped.as_slice() {
+                [] => {
+                    let msg = format!("Open PR/MR #{number} not found.");
+                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.notice = Some(msg);
+                    return;
+                }
+                [single] => *single,
+                many => {
+                    let repos: Vec<_> = many
+                        .iter()
+                        .map(|p| p.repo_id.as_deref().unwrap_or("default"))
+                        .collect();
+                    let msg = format!(
+                        "Ambiguous PR/MR #{number} across repos ({}); switch repo scope first.",
+                        repos.join(", ")
+                    );
+                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.notice = Some(msg);
+                    return;
+                }
+            };
+            let pr_id = pr.id.clone();
+            let pr_number = pr.pr_number;
+            dash.set_tab(FoundryTab::Prs);
+            dash.selected = InspectorTarget::Pr(pr_id.clone());
+            if force {
+                // Keep force-merge behind explicit user confirmation rather than running from a command line.
+                let msg = format!(
+                    "Force merge for #{pr_number} requires explicit confirmation in PRS or via confirmed MCP tool."
+                );
+                dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                dash.notice = Some(msg);
+                return;
+            }
+            Action::CheckMerge {
+                pr_id,
+                force: false,
+            }
+        }
+    };
+
+    dash.command_pane.begin_command();
+    let executor = executor.clone();
+    tokio::spawn(async move {
+        struct DoneGuard {
+            tx: tokio::sync::mpsc::Sender<(LogLevel, String, bool)>,
+            sent: bool,
+        }
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                if !self.sent {
+                    let _ = self.tx.try_send((
+                        LogLevel::Error,
+                        "Command terminated unexpectedly.".to_string(),
+                        true,
+                    ));
+                }
+            }
+        }
+        let mut guard = DoneGuard {
+            tx: cmd_tx,
+            sent: false,
+        };
+        let replies = executor.execute(action).await;
+        if replies.is_empty() {
+            guard.sent = true;
+            let _ = guard
+                .tx
+                .send((LogLevel::Info, "Command completed.".to_string(), true))
+                .await;
+            return;
+        }
+        let last = replies.len() - 1;
+        for (idx, reply) in replies.into_iter().enumerate() {
+            let (level, line) = format_command_reply(reply);
+            let done = idx == last;
+            if done {
+                guard.sent = true;
+            }
+            let _ = guard.tx.send((level, line, done)).await;
+        }
+    });
+}
+
+#[cfg(unix)]
+fn format_command_reply(reply: Reply) -> (self::logs_panel::LogLevel, String) {
+    use self::logs_panel::LogLevel;
+
+    match reply {
+        Reply::Said(msg) => (LogLevel::Info, msg),
+        Reply::Failed(msg) => (LogLevel::Error, msg),
+        Reply::Log { slot, lines } => {
+            let tail = lines
+                .into_iter()
+                .rev()
+                .take(5)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            (LogLevel::Info, format!("slot-{slot}: {tail}"))
+        }
+        Reply::MergeChecked {
+            pr_id,
+            readiness,
+            note,
+            ..
+        } => (
+            LogLevel::Info,
+            format!(
+                "merge check {pr_id}: {readiness:?}{}",
+                note.map(|n| format!(" ({n})")).unwrap_or_default()
+            ),
+        ),
+        Reply::MergeCheckFailed { pr_id, error } => (
+            LogLevel::Error,
+            format!("merge check failed for {pr_id}: {error}"),
+        ),
+        Reply::ConfirmForceMerge { pr_id, .. } => (
+            LogLevel::Warn,
+            format!("force merge for {pr_id} requires explicit user confirmation."),
+        ),
+        Reply::Activity { agents, host } => (
+            LogLevel::Info,
+            format!(
+                "activity: {} agent(s), {} host event(s)",
+                agents.len(),
+                host.len()
+            ),
+        ),
+        Reply::Settings { .. } => (LogLevel::Info, "Settings loaded.".to_string()),
+        Reply::Antigravity(status) => (LogLevel::Info, status.text),
+        Reply::PrStatuses(map) => (
+            LogLevel::Info,
+            format!("Refreshed {} PR status(es).", map.len()),
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn dashboard_user_actor() -> Actor {
+    Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    }
+}
+
+#[cfg(unix)]
+async fn execute_tui_create_idea<D: FoundryDb>(
+    repo: &Repo<D>,
+    title: String,
+    text: String,
+) -> String {
+    let title = crate::sanitize::clean(&title).trim().to_string();
+    let text = crate::sanitize::clean(&text).trim().to_string();
+    if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
+        return format!("Idea title must be 1..={MAX_IDEA_TITLE} characters.");
+    }
+    if text.chars().count() > MAX_IDEA_TEXT {
+        return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
+    }
+    let _guard = repo.write_guard().await;
+    let ideas = match repo.list::<IdeaRecord>().await {
+        Ok(ideas) => ideas,
+        Err(err) => return format!("Failed to list ideas: {err}"),
+    };
+    let next = ideas
+        .iter()
+        .filter_map(|i| i.id.strip_prefix("idea-")?.parse::<u32>().ok())
+        .max()
+        .map_or(1, |m| m + 1);
+    let actor = dashboard_user_actor();
+    let idea = IdeaRecord {
+        id: format!("idea-{next}"),
+        title: title.clone(),
+        text,
+        status: IdeaStatus::Inbox,
+        feasibility_path: None,
+        verdict: None,
+        effort: None,
+        risks: Vec::new(),
+        options: Vec::new(),
+        chosen_option: None,
+        spec: None,
+        sprint: None,
+        task_ids: Vec::new(),
+        comments: Vec::new(),
+        actor: actor.clone(),
+        created_at: repo.now(),
+    };
+    let id = idea.id.clone();
+    match repo.put(idea).await {
+        Ok(()) => {
+            let _ = repo
+                .audit(actor, "foundry.idea.create", &id, json!({ "title": title }))
+                .await;
+            format!("Created {id}.")
+        }
+        Err(err) => format!("Failed to create idea: {err}"),
+    }
+}
+
+#[cfg(unix)]
+async fn execute_tui_update_idea<D: FoundryDb>(
+    repo: &Repo<D>,
+    id: &str,
+    title: String,
+    text: String,
+) -> String {
+    let title = crate::sanitize::clean(&title).trim().to_string();
+    let text = crate::sanitize::clean(&text).trim().to_string();
+    if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
+        return format!("Idea title must be 1..={MAX_IDEA_TITLE} characters.");
+    }
+    if text.chars().count() > MAX_IDEA_TEXT {
+        return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
+    }
+    match repo
+        .update::<IdeaRecord>(id, |idea| {
+            idea.title = title.clone();
+            idea.text = text.clone();
+        })
+        .await
+    {
+        Ok(Some(_)) => {
+            let _ = repo
+                .audit(
+                    dashboard_user_actor(),
+                    "foundry.idea.update",
+                    id,
+                    json!({ "via": "inbox" }),
+                )
+                .await;
+            format!("Updated {id}.")
+        }
+        Ok(None) => format!("Idea {id} not found."),
+        Err(err) => format!("Failed to update {id}: {err}"),
+    }
+}
+
+#[cfg(unix)]
+async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: String) -> String {
+    let text = crate::sanitize::clean(&text).trim().to_string();
+    if text.is_empty() || text.chars().count() > MAX_COMMENT_TEXT {
+        return format!("Comment must be 1..={MAX_COMMENT_TEXT} characters.");
+    }
+    let actor = dashboard_user_actor();
+    let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
+    let comment = IdeaComment {
+        id: comment_id.clone(),
+        author: actor.clone(),
+        text,
+        created_at: repo.now(),
+    };
+    let mut limit_reached = false;
+    match repo
+        .update::<IdeaRecord>(id, |idea| {
+            if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
+                limit_reached = true;
+                return;
+            }
+            idea.comments.push(comment.clone());
+        })
+        .await
+    {
+        Ok(Some(_)) if limit_reached => {
+            format!("Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit.")
+        }
+        Ok(Some(_)) => {
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.idea.comment",
+                    id,
+                    json!({ "comment_id": comment_id }),
+                )
+                .await;
+            format!("Comment added to {id}.")
+        }
+        Ok(None) => format!("Idea {id} not found."),
+        Err(err) => format!("Failed to comment on {id}: {err}"),
+    }
+}
+
+#[cfg(unix)]
+async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> String {
+    match repo.get::<IdeaRecord>(id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return format!("Idea {id} not found."),
+        Err(err) => return format!("Failed to delete {id}: {err}"),
+    }
+    match repo.delete::<IdeaRecord>(id).await {
+        Ok(()) => {
+            let _ = repo
+                .audit(dashboard_user_actor(), "foundry.idea.delete", id, json!({}))
+                .await;
+            format!("Deleted {id}.")
+        }
+        Err(err) => format!("Failed to delete {id}: {err}"),
+    }
 }
 
 struct ForgeLiveGateAdapter<D: FoundryDb> {

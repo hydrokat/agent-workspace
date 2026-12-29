@@ -1,5 +1,6 @@
 //! Secondary Foundry TUI views: Queries, Sprints, Specs, Tasks, PRs, and Settings.
 
+pub mod inbox;
 pub mod prs;
 pub mod queries;
 pub mod settings_tab;

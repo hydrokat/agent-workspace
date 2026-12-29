@@ -175,6 +175,31 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     .await;
     assert_eq!(payload(&dispatched)["dispatched"][0]["room"], "BASTION");
 
+    let idea_dispatch = call_tool(
+        &repo,
+        orch(),
+        Some(&ws),
+        "foundry_agent_dispatch",
+        json!({ "target": "forge-01", "room": "ARCHIVES", "task_id": "idea-3" }),
+    )
+    .await;
+    assert_eq!(idea_dispatch["result"]["isError"], true, "{idea_dispatch}");
+    assert_eq!(payload(&idea_dispatch)["error"], "not_a_task");
+
+    let bogus_dispatch = call_tool(
+        &repo,
+        orch(),
+        Some(&ws),
+        "foundry_agent_dispatch",
+        json!({ "target": "forge-01", "room": "FORGE", "task_id": "missing-task" }),
+    )
+    .await;
+    assert_eq!(
+        bogus_dispatch["result"]["isError"], true,
+        "{bogus_dispatch}"
+    );
+    assert_eq!(payload(&bogus_dispatch)["error"], "not_a_task");
+
     let idea = call_tool(
         &repo,
         orch(),
@@ -193,6 +218,36 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     )
     .await;
     assert_eq!(payload(&updated_idea)["idea"]["sprint"], "s-034");
+
+    let commented = call_tool(
+        &repo,
+        orch(),
+        Some(&ws),
+        "foundry_idea_comment",
+        json!({ "id": idea_id, "text": "Looks solid \u{1b}[31mnow\u{1b}[0m" }),
+    )
+    .await;
+    assert_eq!(commented["result"]["isError"], false, "{commented}");
+    let comments = payload(&commented)["idea"]["comments"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0]["author"]["id"], "orchestrator:s-1");
+    assert_eq!(comments[0]["text"], "Looks solid now");
+
+    let forged_author = call_tool(
+        &repo,
+        worker(),
+        Some(&ws),
+        "foundry_idea_comment",
+        json!({ "id": idea_id, "text": "spoof", "author": "user" }),
+    )
+    .await;
+    assert!(
+        forged_author["error"].is_object(),
+        "forged author param must be rejected: {forged_author}"
+    );
 
     let q = call_tool(
         &repo,

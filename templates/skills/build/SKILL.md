@@ -23,11 +23,16 @@ Execute the sprint associated with an approved Foundry idea (or the currently ac
 2. **Validate readiness**:
    - Confirm linked specs pass `spec_lint` and executable tasks exist (`foundry_task_list`).
    - Check `spec_waves` for parallel wave ordering and non-overlapping paths.
-3. **Dispatch wave by wave**:
+3. **Manage implementing agents wave by wave (through Foundry MCP)**:
    - Focus the Foundry TUI on the active sprint (`foundry_tui_state_update`).
-   - For each ready task in the current wave, dispatch an idle or auto-despawned agent with the right role (`foundry_agent_dispatch`), or spawn one when there is none (`foundry_agent_spawn`), with the right repo, room, and model.
-   - On `max_workers_reached`, leave the task queued and wait for an agent to finish. Never stop a working agent to make room.
-   - Record progress and handoffs via `foundry_activity_create` and `foundry_task_update`.
+   - For each ready `TaskRecord` in the current wave (up to `max_workers`), inspect `foundry_agent_list` and:
+     - Reuse an idle or auto-despawned matching-role agent via `foundry_agent_dispatch` (with `task_id`, `repo_id`, and `room`). Never pass an `idea-*` ID to `foundry_agent_dispatch`.
+     - Otherwise spawn a new implementing agent via `foundry_agent_spawn` (omitting `dwarf_name` for automatic Dwarven naming, specifying `cli`, `model`, `role`, `room`, `repo_id`, and `task_id`).
+   - On `max_workers_reached`, leave the task queued and wait for an agent to finish. Never despawn or reassign a `WORKING` agent to make room.
+   - Monitor running agents via `foundry_agent_list`, `foundry_agent_logs`, and `foundry_task_list`.
+   - When a wave or the sprint finishes, explicitly despawn unneeded idle implementing agents via `foundry_agent_despawn` with a clear `reason` (e.g., `"wave complete"` or `"build complete"`). Never despawn slot `0` or an agent still marked `WORKING` (`foundry_agent_despawn` refuses busy agents with `error: "busy"`).
+   - Record progress and handoffs via `foundry_activity_append` and `foundry_task_update`.
+   - With `auto_assign = false` in Settings, the supervisor runs only agents you spawned/dispatched through Foundry.
 4. **Handle queries and PRs**:
    - Surface pending user decisions (`foundry_query_list`) immediately and pause only affected tasks while continuing independent work.
    - When tasks produce PRs, track CI/review state via `foundry_pr_list` / `foundry_pr_read`. Merge only PRs passing all gates (or coordinated merge sets via `foundry_pr_merge_set`).

@@ -10,8 +10,9 @@ use crate::ui::hits::{Hit, HitMap};
 
 pub const HIT_MENU_ITEM_BASE: usize = 11_300;
 
-pub const MENU_ITEMS: [FoundryTab; 7] = [
+pub const MENU_ITEMS: [FoundryTab; 8] = [
     FoundryTab::Fortress,
+    FoundryTab::Inbox,
     FoundryTab::Queries,
     FoundryTab::Sprints,
     FoundryTab::Specs,
@@ -30,6 +31,7 @@ pub enum MenuAction {
 #[derive(Debug, Clone)]
 pub struct MenuModal {
     selected: usize,
+    inbox_count: usize,
     pending_queries: usize,
     processing_queries: usize,
     open_prs: usize,
@@ -43,12 +45,23 @@ impl MenuModal {
         processing_queries: usize,
         open_prs: usize,
     ) -> Self {
+        Self::with_inbox(active_tab, 0, pending_queries, processing_queries, open_prs)
+    }
+
+    pub fn with_inbox(
+        active_tab: FoundryTab,
+        inbox_count: usize,
+        pending_queries: usize,
+        processing_queries: usize,
+        open_prs: usize,
+    ) -> Self {
         let selected = MENU_ITEMS
             .iter()
             .position(|t| *t == active_tab)
             .unwrap_or(0);
         Self {
             selected,
+            inbox_count,
             pending_queries,
             processing_queries,
             open_prs,
@@ -73,7 +86,8 @@ impl MenuModal {
             }
             KeyCode::Enter | KeyCode::Char(' ') => MenuAction::Select(self.selected_tab()),
             KeyCode::Char(',') => MenuAction::Select(FoundryTab::Settings),
-            KeyCode::Char(d @ '1'..='6') => {
+            KeyCode::Char('i') | KeyCode::Char('I') => MenuAction::Select(FoundryTab::Inbox),
+            KeyCode::Char(d @ '1'..='7') => {
                 FoundryTab::from_digit(d).map_or(MenuAction::None, MenuAction::Select)
             }
             _ => MenuAction::None,
@@ -138,6 +152,7 @@ impl MenuModal {
             let cursor = if is_sel { ">" } else { " " };
             let hotkey = match tab {
                 FoundryTab::Fortress => "1",
+                FoundryTab::Inbox => "I",
                 FoundryTab::Queries => "2",
                 FoundryTab::Sprints => "3",
                 FoundryTab::Specs => "4",
@@ -146,12 +161,14 @@ impl MenuModal {
                 FoundryTab::Settings => ",",
             };
             let badge = match tab {
+                FoundryTab::Inbox if self.inbox_count > 0 => format!("({})", self.inbox_count),
                 FoundryTab::Queries if query_total > 0 => format!("({query_total})"),
                 FoundryTab::Prs if self.open_prs > 0 => format!("({} open)", self.open_prs),
                 _ => String::new(),
             };
             let desc = match tab {
                 FoundryTab::Fortress => "6-Room Multi-Repo Floor",
+                FoundryTab::Inbox => "Ideas & Feasibility",
                 FoundryTab::Queries => "Agent Queries",
                 FoundryTab::Sprints => "Multi-Repo Sprints",
                 FoundryTab::Specs => "Engineering Specs",
@@ -214,10 +231,16 @@ mod tests {
         let mut modal = MenuModal::new(FoundryTab::Fortress, 2, 1, 3);
         assert_eq!(modal.selected_tab(), FoundryTab::Fortress);
         assert_eq!(modal.handle_key(key(KeyCode::Down)), MenuAction::None);
+        assert_eq!(modal.selected_tab(), FoundryTab::Inbox);
+        assert_eq!(modal.handle_key(key(KeyCode::Down)), MenuAction::None);
         assert_eq!(modal.selected_tab(), FoundryTab::Queries);
         assert_eq!(
             modal.handle_key(key(KeyCode::Enter)),
             MenuAction::Select(FoundryTab::Queries)
+        );
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Char('i'))),
+            MenuAction::Select(FoundryTab::Inbox)
         );
         assert_eq!(
             modal.handle_key(key(KeyCode::Char('6'))),

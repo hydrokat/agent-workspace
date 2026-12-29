@@ -17,6 +17,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::app::Snapshot;
+use super::command_pane::{CommandPane, CommandSubmit, HIT_COMMAND_PANE, render_command_pane};
 use super::footer::{BudgetConfig, quota_breakdown};
 use super::fortress::floor6::{
     Floor6Animator, Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6,
@@ -35,6 +36,10 @@ use super::topbar::{
     FoundryTab, HIT_MENU_BUTTON, HIT_REPO_SCOPE, HIT_RUN_PAUSE, HIT_SETTINGS, HIT_TAB_BASE,
     TOPBAR_ROWS, TopbarState, render_topbar,
 };
+use super::views::inbox::{
+    HIT_INBOX_COMMENT, HIT_INBOX_DELETE, HIT_INBOX_EDIT, HIT_INBOX_NEW, HIT_INBOX_RETRY,
+    IdeaFilter, InboxInputMode, InboxViewState, filtered_ideas, inbox_badge_count, render_inbox,
+};
 use super::views::prs::{HIT_PR_LINK_BASE, filtered_prs, render_prs};
 use super::views::queries::{QueriesViewState, QueryFilter, filtered_queries, render_queries};
 use super::views::settings_tab::{SETTINGS_ROWS, SettingsTabState, render_settings_tab};
@@ -44,11 +49,13 @@ use super::views::tasks::{TasksViewState, filtered_tasks, render_tasks};
 use super::views::{
     HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE,
 };
+use crate::factory::redact::RedactContext;
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
 use crate::foundry::store::models::{FoundryTuiState, QuestionStatus, TaskStatus};
 use crate::foundry::store::repo::system_clock;
+use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 
 pub const DASHBOARD_RIGHT_SHARE: u16 = 28;
@@ -59,11 +66,18 @@ pub enum FocusZone {
     Topbar,
     Viewport,
     Logs,
+    Command,
     Right,
 }
 
 impl FocusZone {
-    pub const RING: [FocusZone; 4] = [Self::Topbar, Self::Viewport, Self::Logs, Self::Right];
+    pub const RING: [FocusZone; 5] = [
+        Self::Topbar,
+        Self::Viewport,
+        Self::Logs,
+        Self::Command,
+        Self::Right,
+    ];
 
     pub fn next(self) -> Self {
         let idx = Self::RING.iter().position(|z| *z == self).unwrap_or(0);
@@ -123,6 +137,26 @@ pub enum DashboardEffect {
     SaveSession,
     UpdateFoundry,
     ResetFactory,
+    RunCommand(String),
+    CreateIdea {
+        title: String,
+        text: String,
+    },
+    UpdateIdea {
+        id: String,
+        title: String,
+        text: String,
+    },
+    CommentIdea {
+        id: String,
+        text: String,
+    },
+    RetryIdea {
+        id: String,
+    },
+    DeleteIdea {
+        id: String,
+    },
 }
 
 impl std::fmt::Debug for DashboardEffect {
@@ -172,6 +206,12 @@ impl std::fmt::Debug for DashboardEffect {
             Self::SaveSession => f.write_str("SaveSession"),
             Self::UpdateFoundry => f.write_str("UpdateFoundry"),
             Self::ResetFactory => f.write_str("ResetFactory"),
+            Self::RunCommand(_) => f.write_str("RunCommand(<redacted>)"),
+            Self::CreateIdea { .. } => f.write_str("CreateIdea(<redacted>)"),
+            Self::UpdateIdea { id, .. } => f.debug_struct("UpdateIdea").field("id", id).finish(),
+            Self::CommentIdea { id, .. } => f.debug_struct("CommentIdea").field("id", id).finish(),
+            Self::RetryIdea { id } => f.debug_struct("RetryIdea").field("id", id).finish(),
+            Self::DeleteIdea { id } => f.debug_struct("DeleteIdea").field("id", id).finish(),
         }
     }
 }
@@ -198,6 +238,11 @@ pub struct FoundryDashboard {
     pub room_filter: Option<String>,
     pub status_filter: Option<TaskStatus>,
     pub logs: LogRing,
+    pub command_pane: CommandPane,
+    pub idea_filter: IdeaFilter,
+    pub inbox_input_mode: Option<InboxInputMode>,
+    pub inbox_title_input: String,
+    pub inbox_text_input: String,
     pub typing_reply: bool,
     pub reply_input: String,
     pub creating_task: bool,
@@ -209,6 +254,7 @@ pub struct FoundryDashboard {
     pub gemini_key_status: String,
     pub agy_status: String,
     pub confirm_pending: Option<&'static str>,
+    pub confirm_target_id: Option<String>,
     pub confirm_input: String,
     pub notice: Option<String>,
     pub pr_diff_preview: Option<String>,
@@ -245,6 +291,11 @@ impl FoundryDashboard {
             room_filter: None,
             status_filter: None,
             logs: LogRing::default(),
+            command_pane: CommandPane::default(),
+            idea_filter: IdeaFilter::All,
+            inbox_input_mode: None,
+            inbox_title_input: String::new(),
+            inbox_text_input: String::new(),
             typing_reply: false,
             reply_input: String::new(),
             creating_task: false,
@@ -256,6 +307,7 @@ impl FoundryDashboard {
             gemini_key_status: "no key".into(),
             agy_status: "not signed in".into(),
             confirm_pending: None,
+            confirm_target_id: None,
             confirm_input: String::new(),
             notice: None,
             pr_diff_preview: None,
@@ -412,6 +464,7 @@ impl FoundryDashboard {
                 "sprint" => InspectorTarget::Sprint(sel_id.clone()),
                 "spec" => InspectorTarget::Spec(sel_id.clone()),
                 "task" => InspectorTarget::Task(sel_id.clone()),
+                "idea" => InspectorTarget::Idea(sel_id.clone()),
                 "query" => InspectorTarget::Query(sel_id.clone()),
                 "pr" => InspectorTarget::Pr(sel_id.clone()),
                 "agent" => sel_id.parse::<u32>().ok().map_or_else(
@@ -431,6 +484,7 @@ impl FoundryDashboard {
             InspectorTarget::Sprint(id) => (Some("sprint".to_string()), Some(id.clone())),
             InspectorTarget::Spec(id) => (Some("spec".to_string()), Some(id.clone())),
             InspectorTarget::Task(id) => (Some("task".to_string()), Some(id.clone())),
+            InspectorTarget::Idea(id) => (Some("idea".to_string()), Some(id.clone())),
             InspectorTarget::Query(id) => (Some("query".to_string()), Some(id.clone())),
             InspectorTarget::Pr(id) => (Some("pr".to_string()), Some(id.clone())),
             InspectorTarget::Settings => (None, None),
@@ -455,7 +509,9 @@ impl FoundryDashboard {
     }
 
     pub fn is_text_input_active(&self) -> bool {
-        self.typing_reply
+        self.focus == FocusZone::Command
+            || self.inbox_input_mode.is_some()
+            || self.typing_reply
             || self.creating_task
             || self.adding_repo
             || self.typing_gemini_key
@@ -481,6 +537,9 @@ impl FoundryDashboard {
         }
         self.active_tab = tab;
         self.list_index = 0;
+        self.inbox_input_mode = None;
+        self.inbox_title_input.clear();
+        self.inbox_text_input.clear();
         self.typing_reply = false;
         self.creating_task = false;
         self.adding_repo = false;
@@ -488,7 +547,10 @@ impl FoundryDashboard {
         self.gemini_key_input.clear();
         if tab == FoundryTab::Settings {
             self.selected = InspectorTarget::Settings;
+        } else {
+            self.sync_selection_from_index();
         }
+        self.confirm_target_id = None;
         DashboardEffect::PersistTuiState(self.current_tui_state())
     }
 
@@ -551,6 +613,16 @@ impl FoundryDashboard {
                 self.toggle_menu_modal();
                 DashboardEffect::None
             }
+            KeyCode::Char('/') => {
+                self.focus = FocusZone::Command;
+                self.command_pane.seed('/');
+                DashboardEffect::None
+            }
+            KeyCode::Char('i') | KeyCode::Char('I') => {
+                let eff = self.set_tab(FoundryTab::Inbox);
+                self.sync_selection_from_index();
+                eff
+            }
             KeyCode::Char('t') | KeyCode::Char('T') => {
                 self.toggle_quota_modal();
                 DashboardEffect::None
@@ -589,11 +661,13 @@ impl FoundryDashboard {
                     self.typing_reply = true;
                     self.reply_input.clear();
                     DashboardEffect::None
+                } else if self.active_tab == FoundryTab::Inbox {
+                    self.retry_selected_idea()
                 } else {
                     self.cycle_repo_scope()
                 }
             }
-            KeyCode::Char(d @ '1'..='6') => {
+            KeyCode::Char(d @ '1'..='7') => {
                 if self.active_tab == FoundryTab::Queries
                     && matches!(d, '1'..='3')
                     && let Some(q) =
@@ -607,7 +681,9 @@ impl FoundryDashboard {
                     };
                 }
                 if let Some(tab) = FoundryTab::from_digit(d) {
-                    self.set_tab(tab)
+                    let eff = self.set_tab(tab);
+                    self.sync_selection_from_index();
+                    eff
                 } else {
                     DashboardEffect::None
                 }
@@ -637,6 +713,28 @@ impl FoundryDashboard {
                     .unwrap_or(0);
                 self.query_filter = QueryFilter::ALL[(idx + 1) % QueryFilter::ALL.len()];
                 self.list_index = 0;
+                DashboardEffect::None
+            }
+            KeyCode::Char('f') if self.active_tab == FoundryTab::Inbox => {
+                self.idea_filter = self.idea_filter.next();
+                self.list_index = 0;
+                self.sync_selection_from_index();
+                DashboardEffect::None
+            }
+            KeyCode::Char('n') if self.active_tab == FoundryTab::Inbox => {
+                self.start_new_idea();
+                DashboardEffect::None
+            }
+            KeyCode::Char('e') if self.active_tab == FoundryTab::Inbox => {
+                self.start_edit_idea();
+                DashboardEffect::None
+            }
+            KeyCode::Char('c') if self.active_tab == FoundryTab::Inbox => {
+                self.start_comment_idea();
+                DashboardEffect::None
+            }
+            KeyCode::Char('d') if self.active_tab == FoundryTab::Inbox => {
+                self.request_delete_idea();
                 DashboardEffect::None
             }
             KeyCode::Char('n') if self.active_tab == FoundryTab::Tasks => {
@@ -688,6 +786,186 @@ impl FoundryDashboard {
     }
 
     fn handle_text_input_key(&mut self, key: KeyEvent) -> Option<DashboardEffect> {
+        if self.focus == FocusZone::Command && self.confirm_pending.is_none() {
+            return Some(match key.code {
+                KeyCode::Esc => {
+                    self.focus = FocusZone::Viewport;
+                    DashboardEffect::None
+                }
+                KeyCode::Tab => {
+                    self.focus = self.focus.next();
+                    DashboardEffect::None
+                }
+                KeyCode::BackTab => {
+                    self.focus = self.focus.prev();
+                    DashboardEffect::None
+                }
+                KeyCode::Up => {
+                    self.command_pane.history_prev();
+                    DashboardEffect::None
+                }
+                KeyCode::Down => {
+                    self.command_pane.history_next();
+                    DashboardEffect::None
+                }
+                KeyCode::Backspace => {
+                    self.command_pane.pop_char();
+                    DashboardEffect::None
+                }
+                KeyCode::Enter => {
+                    let redaction = RedactContext::from_env();
+                    match self.command_pane.submit(&redaction) {
+                        CommandSubmit::Empty => DashboardEffect::None,
+                        CommandSubmit::Help => DashboardEffect::RunCommand("/help".to_string()),
+                        CommandSubmit::Parsed { raw, .. } => DashboardEffect::RunCommand(raw),
+                        CommandSubmit::Error { raw, message } => {
+                            self.logs.push(
+                                "CMD",
+                                LogLevel::Warn,
+                                "user",
+                                &format!("{raw} -> {message}"),
+                            );
+                            self.notice = Some(message);
+                            DashboardEffect::None
+                        }
+                    }
+                }
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.command_pane.push_char(c);
+                    DashboardEffect::None
+                }
+                _ => DashboardEffect::None,
+            });
+        }
+        if let Some(mode) = self.inbox_input_mode.clone() {
+            return Some(match key.code {
+                KeyCode::Esc => {
+                    self.inbox_input_mode = None;
+                    self.inbox_title_input.clear();
+                    self.inbox_text_input.clear();
+                    self.notice = Some("Cancelled.".into());
+                    DashboardEffect::None
+                }
+                KeyCode::Backspace => {
+                    match mode {
+                        InboxInputMode::NewTitle | InboxInputMode::EditTitle(_) => {
+                            self.inbox_title_input.pop();
+                        }
+                        InboxInputMode::NewText
+                        | InboxInputMode::EditText(_)
+                        | InboxInputMode::Comment(_) => {
+                            self.inbox_text_input.pop();
+                        }
+                    }
+                    DashboardEffect::None
+                }
+                KeyCode::Enter => match mode {
+                    InboxInputMode::NewTitle => {
+                        if self.inbox_title_input.trim().is_empty() {
+                            self.notice = Some("Idea title cannot be empty.".into());
+                        } else {
+                            self.inbox_input_mode = Some(InboxInputMode::NewText);
+                        }
+                        DashboardEffect::None
+                    }
+                    InboxInputMode::NewText => {
+                        let title = clean(&self.inbox_title_input).trim().to_string();
+                        let text = clean(&self.inbox_text_input).trim().to_string();
+                        self.inbox_input_mode = None;
+                        self.inbox_title_input.clear();
+                        self.inbox_text_input.clear();
+                        if title.is_empty() {
+                            self.notice = Some("Idea title cannot be empty.".into());
+                            DashboardEffect::None
+                        } else {
+                            let body = if text.is_empty() { title.clone() } else { text };
+                            DashboardEffect::CreateIdea { title, text: body }
+                        }
+                    }
+                    InboxInputMode::EditTitle(id) => {
+                        if self.inbox_title_input.trim().is_empty() {
+                            self.notice = Some("Idea title cannot be empty.".into());
+                        } else {
+                            self.inbox_input_mode = Some(InboxInputMode::EditText(id));
+                        }
+                        DashboardEffect::None
+                    }
+                    InboxInputMode::EditText(id) => {
+                        let title = clean(&self.inbox_title_input).trim().to_string();
+                        let text = clean(&self.inbox_text_input).trim().to_string();
+                        self.inbox_input_mode = None;
+                        self.inbox_title_input.clear();
+                        self.inbox_text_input.clear();
+                        if let Some(idea) = self.snapshot.ideas.get(&id)
+                            && !title.is_empty()
+                        {
+                            DashboardEffect::UpdateIdea {
+                                id,
+                                title,
+                                text: if text.is_empty() {
+                                    idea.text.clone()
+                                } else {
+                                    text
+                                },
+                            }
+                        } else {
+                            self.notice = Some(format!("Idea {id} is no longer available."));
+                            DashboardEffect::None
+                        }
+                    }
+                    InboxInputMode::Comment(id) => {
+                        let text = clean(&self.inbox_text_input).trim().to_string();
+                        self.inbox_input_mode = None;
+                        self.inbox_text_input.clear();
+                        if text.is_empty() {
+                            self.notice = Some("Comment cannot be empty.".into());
+                            DashboardEffect::None
+                        } else if self.snapshot.ideas.contains_key(&id) {
+                            DashboardEffect::CommentIdea { id, text }
+                        } else {
+                            self.notice = Some(format!("Idea {id} is no longer available."));
+                            DashboardEffect::None
+                        }
+                    }
+                },
+                KeyCode::Char(c)
+                    if !c.is_control()
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    match mode {
+                        InboxInputMode::NewTitle | InboxInputMode::EditTitle(_) => {
+                            if self.inbox_title_input.chars().count()
+                                < crate::foundry::store::models::MAX_IDEA_TITLE
+                            {
+                                self.inbox_title_input.push(c);
+                            }
+                        }
+                        InboxInputMode::NewText | InboxInputMode::EditText(_) => {
+                            if self.inbox_text_input.chars().count()
+                                < crate::foundry::store::models::MAX_IDEA_TEXT
+                            {
+                                self.inbox_text_input.push(c);
+                            }
+                        }
+                        InboxInputMode::Comment(_) => {
+                            if self.inbox_text_input.chars().count()
+                                < crate::foundry::store::models::MAX_COMMENT_TEXT
+                            {
+                                self.inbox_text_input.push(c);
+                            }
+                        }
+                    }
+                    DashboardEffect::None
+                }
+                _ => DashboardEffect::None,
+            });
+        }
         if self.typing_gemini_key {
             match key.code {
                 KeyCode::Esc => {
@@ -720,6 +998,7 @@ impl FoundryDashboard {
             match key.code {
                 KeyCode::Esc => {
                     self.confirm_pending = None;
+                    self.confirm_target_id = None;
                     self.confirm_input.clear();
                     self.notice = Some("Cancelled.".into());
                     return Some(DashboardEffect::None);
@@ -731,6 +1010,7 @@ impl FoundryDashboard {
                 KeyCode::Enter => {
                     if self.confirm_input.trim() == "CONFIRM" {
                         self.confirm_pending = None;
+                        let target_id = self.confirm_target_id.take();
                         self.confirm_input.clear();
                         if target == "reset_factory" {
                             self.logs.clear();
@@ -738,6 +1018,15 @@ impl FoundryDashboard {
                         }
                         if target == "update_foundry" {
                             return Some(DashboardEffect::UpdateFoundry);
+                        }
+                        if target == "delete_idea" {
+                            if let Some(id) = target_id
+                                && self.snapshot.ideas.contains_key(&id)
+                            {
+                                return Some(DashboardEffect::DeleteIdea { id });
+                            }
+                            self.notice = Some("Idea is no longer available.".into());
+                            return Some(DashboardEffect::None);
                         }
                         return Some(DashboardEffect::ConfirmSetting { target });
                     }
@@ -870,8 +1159,9 @@ impl FoundryDashboard {
             .values()
             .filter(|pr| pr.state == crate::foundry::store::models::PrState::Open)
             .count();
-        self.menu_modal = Some(MenuModal::new(
+        self.menu_modal = Some(MenuModal::with_inbox(
             self.active_tab,
+            inbox_badge_count(&self.snapshot),
             pending_queries,
             processing_queries,
             open_prs,
@@ -909,6 +1199,9 @@ impl FoundryDashboard {
                 }
             };
         }
+        if self.confirm_pending.is_some() {
+            return DashboardEffect::None;
+        }
         let MouseEventKind::Down(MouseButton::Left) = mouse.kind else {
             return DashboardEffect::None;
         };
@@ -933,6 +1226,27 @@ impl FoundryDashboard {
             HIT_TELEM_SPRINT => self.set_tab(FoundryTab::Sprints),
             HIT_TELEM_SPEC => self.set_tab(FoundryTab::Specs),
             HIT_TELEM_TASK => self.set_tab(FoundryTab::Tasks),
+            HIT_COMMAND_PANE => {
+                self.focus = FocusZone::Command;
+                DashboardEffect::None
+            }
+            HIT_INBOX_NEW => {
+                self.start_new_idea();
+                DashboardEffect::None
+            }
+            HIT_INBOX_EDIT => {
+                self.start_edit_idea();
+                DashboardEffect::None
+            }
+            HIT_INBOX_COMMENT => {
+                self.start_comment_idea();
+                DashboardEffect::None
+            }
+            HIT_INBOX_RETRY => self.retry_selected_idea(),
+            HIT_INBOX_DELETE => {
+                self.request_delete_idea();
+                DashboardEffect::None
+            }
             10_000..=10_005 => {
                 self.logs.set_filter(LogLevel::FILTERS[id - 10_000]);
                 DashboardEffect::None
@@ -1003,6 +1317,14 @@ impl FoundryDashboard {
 
     fn handle_view_filter_click(&mut self, idx: usize) -> DashboardEffect {
         match self.active_tab {
+            FoundryTab::Inbox => {
+                if let Some(&f) = IdeaFilter::ALL.get(idx) {
+                    self.idea_filter = f;
+                    self.list_index = 0;
+                    self.sync_selection_from_index();
+                }
+                DashboardEffect::None
+            }
             FoundryTab::Queries => {
                 if let Some(&f) = QueryFilter::ALL.get(idx) {
                     self.query_filter = f;
@@ -1107,6 +1429,7 @@ impl FoundryDashboard {
                 }
                 DashboardEffect::None
             }
+            InspectorTarget::Idea(id) => DashboardEffect::RetryIdea { id: id.clone() },
             InspectorTarget::Pr(id) => DashboardEffect::ApprovePr { pr_id: id.clone() },
             _ => DashboardEffect::None,
         }
@@ -1147,6 +1470,18 @@ impl FoundryDashboard {
                 let room = FoundryRoom::ALL[self.list_index % FoundryRoom::ALL.len()];
                 self.selected = InspectorTarget::Room(room.id().to_string());
             }
+            FoundryTab::Inbox => {
+                let items = filtered_ideas(&self.snapshot, self.idea_filter);
+                if items.is_empty() {
+                    self.list_index = 0;
+                    if matches!(self.selected, InspectorTarget::Idea(_)) {
+                        self.selected = InspectorTarget::Room("ARCHIVES".to_string());
+                    }
+                } else {
+                    self.list_index = self.list_index.min(items.len() - 1);
+                    self.selected = InspectorTarget::Idea(items[self.list_index].id.clone());
+                }
+            }
             FoundryTab::Queries => {
                 if let Some(q) =
                     filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
@@ -1179,6 +1514,52 @@ impl FoundryDashboard {
                 self.list_index = self.list_index.min(SETTINGS_ROWS - 1);
             }
             _ => {}
+        }
+    }
+
+    fn start_new_idea(&mut self) {
+        self.inbox_input_mode = Some(InboxInputMode::NewTitle);
+        self.inbox_title_input.clear();
+        self.inbox_text_input.clear();
+    }
+
+    fn start_edit_idea(&mut self) {
+        if let Some(idea) = filtered_ideas(&self.snapshot, self.idea_filter).get(self.list_index) {
+            self.inbox_title_input = clean(&idea.title);
+            self.inbox_text_input = clean(&idea.text);
+            self.inbox_input_mode = Some(InboxInputMode::EditTitle(idea.id.clone()));
+        } else {
+            self.notice = Some("Select an idea to edit.".into());
+        }
+    }
+
+    fn start_comment_idea(&mut self) {
+        if let Some(idea) = filtered_ideas(&self.snapshot, self.idea_filter).get(self.list_index) {
+            self.inbox_text_input.clear();
+            self.inbox_input_mode = Some(InboxInputMode::Comment(idea.id.clone()));
+        } else {
+            self.notice = Some("Select an idea to comment on.".into());
+        }
+    }
+
+    fn retry_selected_idea(&mut self) -> DashboardEffect {
+        if let Some(idea) = filtered_ideas(&self.snapshot, self.idea_filter).get(self.list_index) {
+            DashboardEffect::RetryIdea {
+                id: idea.id.clone(),
+            }
+        } else {
+            self.notice = Some("Select an idea to retry.".into());
+            DashboardEffect::None
+        }
+    }
+
+    fn request_delete_idea(&mut self) {
+        if let Some(idea) = filtered_ideas(&self.snapshot, self.idea_filter).get(self.list_index) {
+            self.confirm_pending = Some("delete_idea");
+            self.confirm_target_id = Some(idea.id.clone());
+            self.confirm_input.clear();
+        } else {
+            self.notice = Some("Select an idea to delete.".into());
         }
     }
 
@@ -1354,16 +1735,20 @@ impl FoundryDashboard {
         };
         let center_w = body.width.saturating_sub(right_w);
         let center = Rect::new(body.x, body.y, center_w, body.height);
-        let logs_h = ((u32::from(center.height) * 30) / 100)
-            .max(4)
-            .min(u32::from(center.height.saturating_sub(4))) as u16;
+        let cmd_h =
+            if center.height >= 18 { 3u16 } else { 2u16 }.min(center.height.saturating_sub(4));
+        let above_cmd = center.height.saturating_sub(cmd_h);
+        let logs_h = ((u32::from(above_cmd) * 30) / 100)
+            .max(3)
+            .min(u32::from(above_cmd.saturating_sub(4))) as u16;
         let viewport = Rect::new(
             center.x,
             center.y,
             center.width,
-            center.height.saturating_sub(logs_h),
+            above_cmd.saturating_sub(logs_h),
         );
         let logs_area = Rect::new(center.x, viewport.bottom(), center.width, logs_h);
+        let cmd_area = Rect::new(center.x, logs_area.bottom(), center.width, cmd_h);
 
         match self.active_tab {
             FoundryTab::Fortress => {
@@ -1394,6 +1779,26 @@ impl FoundryDashboard {
                         focused: self.focus == FocusZone::Viewport,
                         ascii: std::env::var("TANDEM_ASCII").is_ok_and(|v| v == "1"),
                         now: system_clock(),
+                    },
+                    &mut self.hits,
+                );
+            }
+            FoundryTab::Inbox => {
+                render_inbox(
+                    viewport,
+                    buf,
+                    &InboxViewState {
+                        snapshot: &self.snapshot,
+                        filter: self.idea_filter,
+                        selected: self.list_index,
+                        input_mode: self.inbox_input_mode.as_ref(),
+                        title_input: &self.inbox_title_input,
+                        text_input: &self.inbox_text_input,
+                        confirm_delete: self.confirm_pending == Some("delete_idea"),
+                        confirm_target: self.confirm_target_id.as_deref(),
+                        confirm_input: &self.confirm_input,
+                        show_inline_detail: !show_right,
+                        palette: &palette,
                     },
                     &mut self.hits,
                 );
@@ -1500,6 +1905,15 @@ impl FoundryDashboard {
             &self.repo_scope,
             &palette,
             self.focus == FocusZone::Logs,
+            &mut self.hits,
+        );
+
+        render_command_pane(
+            cmd_area,
+            buf,
+            &self.command_pane,
+            self.focus == FocusZone::Command,
+            &palette,
             &mut self.hits,
         );
 

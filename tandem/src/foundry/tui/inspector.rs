@@ -117,6 +117,7 @@ pub fn render_inspector(
         InspectorTarget::Sprint(_) => "SPRINT",
         InspectorTarget::Spec(_) => "SPEC",
         InspectorTarget::Task(_) => "TASK",
+        InspectorTarget::Idea(_) => "IDEA",
         InspectorTarget::Query(_) => "QUERY",
         InspectorTarget::Pr(_) => "PR",
         InspectorTarget::Settings => "CONFIG",
@@ -381,6 +382,110 @@ pub fn render_inspector(
                 );
             } else {
                 draw_text(area, &mut y, buf, "Task not found.", palette.slate, palette);
+            }
+        }
+        InspectorTarget::Idea(id) => {
+            if let Some(idea) = snapshot.ideas.get(id) {
+                let ctx = RedactContext::from_env();
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Idea",
+                    &crate::foundry::orchestrator::intake::label(&idea.id),
+                    palette,
+                );
+                let safe_title = redact(&clean(&idea.title), &ctx).into_string();
+                kv(area, &mut y, buf, "Title", &safe_title, palette);
+                kv(
+                    area,
+                    &mut y,
+                    buf,
+                    "Status",
+                    &format!("{:?}", idea.status),
+                    palette,
+                );
+                if let Some(verdict) = &idea.verdict {
+                    let v = redact(&clean(verdict), &ctx).into_string();
+                    kv(area, &mut y, buf, "Verdict", &v, palette);
+                }
+                if let Some(effort) = &idea.effort {
+                    let e = redact(&clean(effort), &ctx).into_string();
+                    kv(area, &mut y, buf, "Effort", &e, palette);
+                }
+                if let Some(sprint) = &idea.sprint {
+                    kv(area, &mut y, buf, "Sprint", &clean(sprint), palette);
+                }
+                if let Some(spec) = &idea.spec {
+                    kv(area, &mut y, buf, "Spec", &clean(spec), palette);
+                }
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[RETRY ASSESSMENT]",
+                        color: palette.amber,
+                        hit_id: HIT_INSP_PRIMARY,
+                    },
+                    palette,
+                    hits,
+                );
+                let safe_text = redact(&clean(&idea.text), &ctx).into_string();
+                draw_text(area, &mut y, buf, &safe_text, palette.white, palette);
+                if !idea.risks.is_empty() && y < area.bottom() {
+                    let risks = idea
+                        .risks
+                        .iter()
+                        .map(|r| redact(&clean(r), &ctx).into_string())
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    draw_text(
+                        area,
+                        &mut y,
+                        buf,
+                        &format!("Risks: {risks}"),
+                        palette.amber,
+                        palette,
+                    );
+                }
+                if !idea.options.is_empty() && y < area.bottom() {
+                    draw_text(
+                        area,
+                        &mut y,
+                        buf,
+                        &format!("Options: {}", idea.options.len()),
+                        palette.cyan,
+                        palette,
+                    );
+                }
+                if y < area.bottom() {
+                    kv(
+                        area,
+                        &mut y,
+                        buf,
+                        "Comments",
+                        &idea.comments.len().to_string(),
+                        palette,
+                    );
+                    for comment in idea.comments.iter().rev().take(6) {
+                        if y >= area.bottom() {
+                            break;
+                        }
+                        let author = redact(&clean(&comment.author.id), &ctx).into_string();
+                        let ctext = redact(&clean(&comment.text), &ctx).into_string();
+                        draw_text(
+                            area,
+                            &mut y,
+                            buf,
+                            &format!("{author}: {ctext}"),
+                            palette.slate,
+                            palette,
+                        );
+                    }
+                }
+            } else {
+                draw_text(area, &mut y, buf, "Idea not found.", palette.slate, palette);
             }
         }
         InspectorTarget::Query(id) => {

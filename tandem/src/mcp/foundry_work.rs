@@ -11,11 +11,13 @@ use super::tools::{err_json, ok_json, parse_args};
 use crate::factory::redact::RedactContext;
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::models::{
-    Actor, AuditRecord, IdeaRecord, IdeaStatus, QuestionKind, QuestionRecord, QuestionStatus,
-    RepoRecord, TaskRecord, TaskStatus,
+    Actor, AuditRecord, IdeaComment, IdeaRecord, IdeaStatus, MAX_COMMENT_TEXT,
+    MAX_COMMENTS_PER_IDEA, MAX_IDEA_TEXT, MAX_IDEA_TITLE, QuestionKind, QuestionRecord,
+    QuestionStatus, RepoRecord, TaskRecord, TaskStatus,
 };
 use crate::foundry::store::repo::Repo;
 use crate::prs::repos::{discover, link_codebase_repo};
+use crate::sanitize::clean;
 
 const MAX_LIST_LIMIT: usize = 200;
 
@@ -28,6 +30,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({ "name": "foundry_idea_read", "description": "Read a Foundry idea by id.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ro }),
         json!({ "name": "foundry_idea_create", "description": "Create a Foundry idea.", "inputSchema": { "type": "object", "properties": { "title": { "type": "string" }, "text": { "type": "string" } }, "required": ["title", "text"], "additionalProperties": false }, "annotations": wr }),
         json!({ "name": "foundry_idea_update", "description": "Update a Foundry idea (title, text, status, verdict, effort, risks, options, sprint, spec, task_ids).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "text": { "type": "string" }, "status": { "type": "string" }, "verdict": { "type": "string" }, "effort": { "type": "string" }, "risks": { "type": "array", "items": { "type": "string" } }, "options": { "type": "array", "items": { "type": "string" } }, "sprint": { "type": "string" }, "spec": { "type": "string" }, "task_ids": { "type": "array", "items": { "type": "string" } } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
+        json!({ "name": "foundry_idea_comment", "description": "Append a comment to a Foundry idea (author comes from the authenticated MCP session).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "text": { "type": "string" } }, "required": ["id", "text"], "additionalProperties": false }, "annotations": wr }),
         json!({ "name": "foundry_idea_delete", "description": "Delete a Foundry idea.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ds }),
         json!({ "name": "foundry_task_list", "description": "List Foundry tasks with optional repo/room/spec/sprint/status filters.", "inputSchema": { "type": "object", "properties": { "repo_id": { "type": "string" }, "room_id": { "type": "string" }, "spec": { "type": "string" }, "sprint": { "type": "string" }, "status": { "type": "string" } }, "additionalProperties": false }, "annotations": ro }),
         json!({ "name": "foundry_task_create", "description": "Create a Foundry task.", "inputSchema": { "type": "object", "properties": { "title": { "type": "string" }, "code": { "type": "string" }, "spec": { "type": "string" }, "sprint": { "type": "string" }, "repo_id": { "type": "string" }, "room_id": { "type": "string" }, "assignee": { "type": "string" } }, "required": ["title"], "additionalProperties": false }, "annotations": wr }),
@@ -79,6 +82,12 @@ struct IdeaUpdateArgs {
     sprint: Option<String>,
     spec: Option<String>,
     task_ids: Option<Vec<String>>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdeaCommentArgs {
+    id: String,
+    text: String,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,16 +243,31 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_idea_create" => {
             let args: IdeaCreateArgs = parse_args(raw_args)?;
+            let _guard = repo.write_guard().await;
             let ideas = repo.list::<IdeaRecord>().await.map_err(internal)?;
             let next = ideas
                 .iter()
                 .filter_map(|i| i.id.strip_prefix("idea-")?.parse::<u32>().ok())
                 .max()
                 .map_or(1, |m| m + 1);
+            let title = clean(&args.title).trim().to_string();
+            let text = clean(&args.text).trim().to_string();
+            if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    format!("idea title must be 1..={MAX_IDEA_TITLE} characters"),
+                ));
+            }
+            if text.chars().count() > MAX_IDEA_TEXT {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    format!("idea text exceeds {MAX_IDEA_TEXT} characters"),
+                ));
+            }
             let idea = IdeaRecord {
                 id: format!("idea-{next}"),
-                title: args.title,
-                text: args.text,
+                title,
+                text,
                 status: IdeaStatus::Inbox,
                 feasibility_path: None,
                 verdict: None,
@@ -254,6 +278,7 @@ pub async fn call_tool<D: FoundryDb>(
                 spec: None,
                 sprint: None,
                 task_ids: Vec::new(),
+                comments: Vec::new(),
                 actor: actor.clone(),
                 created_at: repo.now(),
             };
@@ -270,43 +295,77 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_idea_update" => {
             let args: IdeaUpdateArgs = parse_args(raw_args)?;
-            let Some(mut idea) = repo.get::<IdeaRecord>(&args.id).await.map_err(internal)? else {
+            let new_title = match args.title {
+                Some(v) => {
+                    let title = clean(&v).trim().to_string();
+                    if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
+                        return Err((
+                            ERR_INVALID_PARAMS,
+                            format!("idea title must be 1..={MAX_IDEA_TITLE} characters"),
+                        ));
+                    }
+                    Some(title)
+                }
+                None => None,
+            };
+            let new_text = match args.text {
+                Some(v) => {
+                    let text = clean(&v).trim().to_string();
+                    if text.chars().count() > MAX_IDEA_TEXT {
+                        return Err((
+                            ERR_INVALID_PARAMS,
+                            format!("idea text exceeds {MAX_IDEA_TEXT} characters"),
+                        ));
+                    }
+                    Some(text)
+                }
+                None => None,
+            };
+            let new_status = match args.status {
+                Some(v) => Some(parse_idea_status(&v)?),
+                None => None,
+            };
+            let update_res = repo
+                .update::<IdeaRecord>(&args.id, |idea| {
+                    if let Some(ref v) = new_title {
+                        idea.title = v.clone();
+                    }
+                    if let Some(ref v) = new_text {
+                        idea.text = v.clone();
+                    }
+                    if let Some(v) = new_status {
+                        idea.status = v;
+                    }
+                    if let Some(ref v) = args.verdict {
+                        idea.verdict = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.effort {
+                        idea.effort = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.risks {
+                        idea.risks = v.clone();
+                    }
+                    if let Some(ref v) = args.options {
+                        idea.options = v.clone();
+                    }
+                    if let Some(ref v) = args.sprint {
+                        idea.sprint = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.spec {
+                        idea.spec = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.task_ids {
+                        idea.task_ids = v.clone();
+                    }
+                })
+                .await
+                .map_err(internal)?;
+            let Some(idea) = update_res else {
                 return Ok(err_json(
                     json!({ "error": "not_found", "id": args.id }),
                     redaction,
                 ));
             };
-            if let Some(v) = args.title {
-                idea.title = v;
-            }
-            if let Some(v) = args.text {
-                idea.text = v;
-            }
-            if let Some(v) = args.status {
-                idea.status = parse_idea_status(&v)?;
-            }
-            if let Some(v) = args.verdict {
-                idea.verdict = Some(v);
-            }
-            if let Some(v) = args.effort {
-                idea.effort = Some(v);
-            }
-            if let Some(v) = args.risks {
-                idea.risks = v;
-            }
-            if let Some(v) = args.options {
-                idea.options = v;
-            }
-            if let Some(v) = args.sprint {
-                idea.sprint = Some(v);
-            }
-            if let Some(v) = args.spec {
-                idea.spec = Some(v);
-            }
-            if let Some(v) = args.task_ids {
-                idea.task_ids = v;
-            }
-            repo.put(idea.clone()).await.map_err(internal)?;
             let _ = repo
                 .audit(
                     actor,
@@ -316,6 +375,62 @@ pub async fn call_tool<D: FoundryDb>(
                 )
                 .await;
             Ok(ok_json(json!({ "idea": with_id(&idea) }), redaction))
+        }
+        "foundry_idea_comment" => {
+            let args: IdeaCommentArgs = parse_args(raw_args)?;
+            let text = clean(&args.text).trim().to_string();
+            if text.is_empty() || text.chars().count() > MAX_COMMENT_TEXT {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    format!("comment text must be 1..={MAX_COMMENT_TEXT} characters"),
+                ));
+            }
+            let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
+            let comment = IdeaComment {
+                id: comment_id.clone(),
+                author: actor.clone(),
+                text,
+                created_at: repo.now(),
+            };
+            let mut limit_reached = false;
+            let update_res = repo
+                .update::<IdeaRecord>(&args.id, |idea| {
+                    if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
+                        limit_reached = true;
+                        return;
+                    }
+                    idea.comments.push(comment.clone());
+                })
+                .await
+                .map_err(internal)?;
+            let Some(idea) = update_res else {
+                return Ok(err_json(
+                    json!({ "error": "not_found", "id": args.id }),
+                    redaction,
+                ));
+            };
+            if limit_reached {
+                return Ok(err_json(
+                    json!({
+                        "error": "comment_limit_reached",
+                        "id": args.id,
+                        "max_comments": MAX_COMMENTS_PER_IDEA,
+                    }),
+                    redaction,
+                ));
+            }
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.idea.comment",
+                    &idea.id,
+                    json!({ "comment_id": comment_id }),
+                )
+                .await;
+            Ok(ok_json(
+                json!({ "idea": with_id(&idea), "comment_id": comment_id }),
+                redaction,
+            ))
         }
         "foundry_idea_delete" => {
             let args: IdArgs = parse_args(raw_args)?;

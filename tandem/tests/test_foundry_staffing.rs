@@ -60,16 +60,20 @@ impl Fixture {
         rows.iter().filter(|row| row.action == action).count()
     }
 
-    async fn call(&self, tool: &str, args: Value) -> Value {
-        let actor = Actor {
-            kind: ActorKind::Agent,
-            id: "orchestrator".into(),
-        };
+    async fn call_as(&self, actor: Actor, tool: &str, args: Value) -> Value {
         let reply =
             foundry_agents::call_tool(tool, args, &self.repo, actor, &RedactContext::default())
                 .await
                 .unwrap();
         serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    async fn call(&self, tool: &str, args: Value) -> Value {
+        let actor = Actor {
+            kind: ActorKind::Agent,
+            id: "orchestrator".into(),
+        };
+        self.call_as(actor, tool, args).await
     }
 }
 
@@ -478,6 +482,10 @@ async fn the_spawn_tool_points_at_an_agent_that_can_do_the_work_instead() {
 async fn dispatching_a_task_wakes_the_agent_for_the_supervisor() {
     let fx = Fixture::new(1, vec![idle(1, "coder"), idle(2, "coder")]).await;
     fx.repo.put(task(TaskStatus::Queued)).await.unwrap();
+    let mut second = task(TaskStatus::Queued);
+    second.id = "p-001-demo/t-002".into();
+    second.code = "t-002".into();
+    fx.repo.put(second).await.unwrap();
     let sent = fx
         .call(
             "foundry_agent_dispatch",
@@ -521,4 +529,78 @@ async fn despawning_by_hand_is_a_dismissal() {
     fx.call("foundry_agent_despawn", json!({ "target": "slot-1" }))
         .await;
     assert_eq!(fx.slot(1).await.despawned_at, None);
+}
+
+#[tokio::test]
+async fn despawn_guards_working_slots_and_restricts_force_to_user() {
+    let fx = Fixture::new(5, vec![busy(1, "coder")]).await;
+
+    let missing = fx
+        .call("foundry_agent_despawn", json!({ "target": "slot-99" }))
+        .await;
+    assert_eq!(missing["error"], "not_found");
+
+    let refused = fx
+        .call("foundry_agent_despawn", json!({ "target": "slot-1" }))
+        .await;
+    assert_eq!(refused["error"], "busy");
+    assert_eq!(fx.slot(1).await.status, SlotStatus::Working);
+
+    let agent_force = fx
+        .call(
+            "foundry_agent_despawn",
+            json!({ "target": "slot-1", "force": true }),
+        )
+        .await;
+    assert_eq!(agent_force["error"], "user_confirmation_required");
+    assert_eq!(fx.slot(1).await.status, SlotStatus::Working);
+    assert_eq!(fx.audited("foundry.agent.despawn_denied").await, 3);
+
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".into(),
+    };
+    let forced = fx
+        .call_as(
+            user,
+            "foundry_agent_despawn",
+            json!({ "target": "slot-1", "force": true, "reason": "stop" }),
+        )
+        .await;
+    assert_eq!(forced["agent"]["status"], "TERMINATED_QUARTERS", "{forced}");
+    assert_eq!(fx.slot(1).await.status, SlotStatus::TerminatedQuarters);
+    assert_eq!(fx.audited("foundry.agent.despawn").await, 1);
+}
+
+#[tokio::test]
+async fn despawn_guards_waking_and_paused_hotfix_and_dispatch_rejects_non_queued() {
+    let fx = Fixture::new(
+        5,
+        vec![
+            slot(1, "coder", SlotStatus::WakingUp, Some(TASK)),
+            slot(2, "coder", SlotStatus::PausedHotfix, Some(TASK)),
+            idle(3, "coder"),
+        ],
+    )
+    .await;
+    fx.repo.put(task(TaskStatus::Coding)).await.unwrap();
+
+    let waking = fx
+        .call("foundry_agent_despawn", json!({ "target": "slot-1" }))
+        .await;
+    assert_eq!(waking["error"], "busy", "{waking}");
+
+    let paused = fx
+        .call("foundry_agent_despawn", json!({ "target": "slot-2" }))
+        .await;
+    assert_eq!(paused["error"], "busy", "{paused}");
+
+    let non_queued = fx
+        .call(
+            "foundry_agent_dispatch",
+            json!({ "target": "slot-3", "room": "FORGE", "task_id": TASK }),
+        )
+        .await;
+    assert_eq!(non_queued["error"], "task_not_queued", "{non_queued}");
+    assert_eq!(fx.slot(3).await.status, SlotStatus::IdlePub);
 }
