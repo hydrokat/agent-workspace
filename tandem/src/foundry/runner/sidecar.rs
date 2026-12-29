@@ -787,9 +787,44 @@ impl<D: FoundryDb> Driver<D> {
 
     /// Fails an `agy` run that changed something it must leave alone.
     async fn check_watched(&mut self) {
-        let Some(watched) = self.watched.take() else {
+        let Some(mut watched) = self.watched.take() else {
             return;
         };
+        if matches!(&*self.launch, Launch::Agy(_))
+            && !watched.guard.trees.is_empty()
+            && let Ok(current) =
+                super::installed::watched_trees(&self.repo, &self.config.factory_dir, &self.req)
+                    .await
+        {
+            let current_set: HashSet<PathBuf> = current.into_iter().collect();
+            let reviewer_cwd = (self.req.role == SlotRole::Reviewer).then_some(&self.req.cwd);
+            let old_trees = watched.guard.trees;
+            let mut kept_trees = Vec::new();
+            let mut dropped_trees = Vec::new();
+            for tree in old_trees {
+                if current_set.contains(&tree) || reviewer_cwd == Some(&tree) {
+                    kept_trees.push(tree);
+                } else {
+                    dropped_trees.push(tree);
+                }
+            }
+            if !dropped_trees.is_empty() {
+                let kept_names: HashSet<String> = kept_trees
+                    .iter()
+                    .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .collect();
+                let dropped_prefixes: Vec<String> = dropped_trees
+                    .iter()
+                    .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .filter(|name| !kept_names.contains(name))
+                    .map(|name| format!("{name}/"))
+                    .collect();
+                watched
+                    .before
+                    .retain(|key, _| !dropped_prefixes.iter().any(|p| key.starts_with(p)));
+            }
+            watched.guard.trees = kept_trees;
+        }
         let changed = match look(&watched.guard).await {
             Ok(after) => changed_outside(&watched.before, &after, &[]),
             Err(why) => vec![format!("could not look: {why}")],

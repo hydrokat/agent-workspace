@@ -515,7 +515,10 @@ impl Rig {
             .filter(|a| {
                 matches!(
                     a.action.as_str(),
-                    "delivery.escalated" | "run.outside_worktree" | "run.route"
+                    "delivery.escalated"
+                        | "run.outside_worktree"
+                        | "run.route"
+                        | "supervisor.run_failed"
                 )
             })
             .map(|a| format!("{}({}): {}", a.action, a.subject, a.details))

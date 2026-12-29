@@ -10,7 +10,9 @@ use tokio::sync::mpsc;
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::foundry::config::{FactoryConfig, Seed};
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus, TaskRecord, TaskStatus};
+use crate::foundry::store::models::{
+    AgentSlot, FactoryStatus, PullRequestRecord, SlotRole, SlotStatus, TaskRecord, TaskStatus,
+};
 use crate::foundry::store::repo::Repo;
 
 use super::agy::{self, AgyLaunch};
@@ -222,61 +224,106 @@ impl<D: FoundryDb> AgyRunner<D> {
     /// The folders that must not change: a reviewer's own checkout, and the other
     /// idle worktrees while no other agent or delivery step works in them.
     async fn trees(&self, req: &AgentRunRequest) -> Result<Vec<PathBuf>, RunnerError> {
-        let mut trees = Vec::new();
-        if req.role == SlotRole::Reviewer {
-            trees.push(req.cwd.clone());
-        }
-        let slots: Vec<AgentSlot> = self.repo.list().await?;
-        let others_work = slots
-            .iter()
-            .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
-        if !others_work {
-            let tasks: Vec<TaskRecord> = self.repo.list().await?;
-            let other_reviewing = tasks.iter().any(|t| {
-                t.status == TaskStatus::InReview && Some(t.id.as_str()) != req.task.as_deref()
-            });
-            // Delivery may run checks or checkpoint a coding worktree after its coder slot
-            // returns to idle, and creates/removes review checkouts outside any slot claim.
-            let active_coding: HashSet<PathBuf> = tasks
-                .iter()
-                .filter(|t| {
-                    matches!(t.status, TaskStatus::Coding | TaskStatus::Remediating)
-                        && Some(t.id.as_str()) != req.task.as_deref()
-                })
-                .filter_map(|t| t.worktree_path.as_deref())
-                .filter_map(|p| std::fs::canonicalize(p).ok())
-                .collect();
-            let wt_root = real(&self.factory_dir)?.join("worktrees");
-            let review_dir = wt_root.join("review");
-            for dir in [wt_root.clone(), wt_root.join("coding"), review_dir.clone()] {
-                if other_reviewing && dir == review_dir {
-                    continue;
-                }
-                let Ok(meta) = std::fs::symlink_metadata(&dir) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    continue;
-                }
-                let folders = std::fs::read_dir(&dir);
-                trees.extend(
-                    folders
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .map(|entry| entry.path())
-                        .filter(|path| {
-                            !std::fs::symlink_metadata(path)
-                                .is_ok_and(|m| m.file_type().is_symlink())
-                                && *path != req.cwd
-                                && path.join(".git").is_file()
-                                && !active_coding.contains(path)
-                        }),
-                );
-            }
-        }
-        Ok(trees)
+        watched_trees(&self.repo, &self.factory_dir, req).await
     }
+}
+
+/// Computes the sibling worktrees `agy` must leave unchanged right now. Reused at
+/// both spawn time and check time so worktrees that enter delivery mid-run do not
+/// trigger false `outside_worktree` failures.
+pub(super) async fn watched_trees<D: FoundryDb>(
+    repo: &Repo<D>,
+    factory_dir: &Path,
+    req: &AgentRunRequest,
+) -> Result<Vec<PathBuf>, RunnerError> {
+    let mut trees = Vec::new();
+    if req.role == SlotRole::Reviewer {
+        trees.push(req.cwd.clone());
+    }
+    let slots: Vec<AgentSlot> = repo.list().await?;
+    let others_work = slots
+        .iter()
+        .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
+    let preempting = repo.factory_state().await?.status == FactoryStatus::HotfixPreempt;
+    if !others_work && !preempting {
+        let tasks: Vec<TaskRecord> = repo.list().await?;
+        let pulls: Vec<PullRequestRecord> = repo.list().await?;
+        let wt_root = real(factory_dir)?.join("worktrees");
+        let coding_dir = wt_root.join("coding");
+        let review_dir = wt_root.join("review");
+        let active_tasks: HashSet<&str> = tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    TaskStatus::Coding
+                        | TaskStatus::PrOpen
+                        | TaskStatus::InReview
+                        | TaskStatus::WaitingCi
+                        | TaskStatus::Remediating
+                ) && Some(t.id.as_str()) != req.task.as_deref()
+            })
+            .map(|t| t.id.as_str())
+            .collect();
+        // Delivery mutates active coding worktrees (checks, checkpoints) and creates or
+        // removes each active task's review checkout outside any worker slot claim.
+        let active_coding: HashSet<PathBuf> = tasks
+            .iter()
+            .filter(|t| active_tasks.contains(t.id.as_str()))
+            .filter_map(|t| t.worktree_path.as_deref())
+            .filter_map(|p| {
+                let path = Path::new(p);
+                if !path.is_absolute() {
+                    return None;
+                }
+                let meta = std::fs::symlink_metadata(path).ok()?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return None;
+                }
+                let canon = std::fs::canonicalize(path).ok()?;
+                let parent = canon.parent();
+                (parent == Some(wt_root.as_path()) || parent == Some(coding_dir.as_path()))
+                    .then_some(canon)
+            })
+            .collect();
+        let active_reviews: HashSet<PathBuf> = pulls
+            .iter()
+            .filter(|pr| {
+                pr.task
+                    .as_deref()
+                    .is_some_and(|task_id| active_tasks.contains(task_id))
+            })
+            .map(|pr| review_dir.join(format!("pr-{}", pr.pr_number)))
+            .collect();
+        for dir in [wt_root.clone(), coding_dir.clone(), review_dir.clone()] {
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let is_review = dir == review_dir;
+            let folders = std::fs::read_dir(&dir);
+            trees.extend(
+                folders
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                            && *path != req.cwd
+                            && path.join(".git").is_file()
+                            && if is_review {
+                                !active_reviews.contains(path)
+                            } else {
+                                !active_coding.contains(path)
+                            }
+                    }),
+            );
+        }
+    }
+    Ok(trees)
 }
 
 /// The caller's side of a run that may move from the SDK to `agy`.
