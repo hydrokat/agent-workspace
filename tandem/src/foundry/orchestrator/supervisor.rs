@@ -412,6 +412,27 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             .collect();
         if !despawned.is_empty() {
             self.workers.checkpoint_slots(&despawned).await;
+            let active_tasks: std::collections::HashSet<&str> = slots
+                .iter()
+                .filter(|s| s.status != SlotStatus::TerminatedQuarters)
+                .filter_map(|s| s.current_task.as_deref())
+                .collect();
+            for slot in slots.iter().filter(|s| despawned.contains(&s.slot_index)) {
+                let Some(task_id) = slot.last_task.as_deref() else {
+                    continue;
+                };
+                if active_tasks.contains(task_id) {
+                    continue;
+                }
+                let _ = self
+                    .repo
+                    .update::<TaskRecord>(task_id, |t| {
+                        if t.status == TaskStatus::Coding {
+                            t.status = TaskStatus::Queued;
+                        }
+                    })
+                    .await;
+            }
         }
         let preempted =
             state.status == FactoryStatus::HotfixPreempt && *running != state.current_sprint;
@@ -421,7 +442,14 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         if state.paused {
             return Ok(());
         }
-        self.dispatch_spawned_slots(&slots, runs, running).await?;
+        self.dispatch_spawned_slots(
+            &slots,
+            state.status,
+            state.current_sprint.as_deref(),
+            runs,
+            running,
+        )
+        .await?;
         if !self.config.auto_assign || runs.len() >= self.config.coders {
             return Ok(());
         }
@@ -447,20 +475,33 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             let Some(slot) = claim_coder_slot(&self.repo, &task_id).await? else {
                 break;
             };
-            let cut = match self.cut(&sprint, &task).await {
-                Ok(worktree) => self
-                    .rebase_after_hotfix(&task_id, &worktree)
-                    .await
-                    .map(|brief| (worktree, brief)),
-                Err(error) => Err(error),
-            };
-            match cut {
-                Ok((worktree, brief)) => {
-                    *running = Some(sprint.clone());
-                    self.start(runs, task_id, slot, worktree, brief);
-                }
-                Err(error) => self.refuse(&task_id, slot, error).await?,
+            self.launch_task(&sprint, &task, slot, runs, running)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn launch_task(
+        &self,
+        sprint: &str,
+        task: &TaskRecord,
+        slot: u32,
+        runs: &mut Runs,
+        running: &mut Option<String>,
+    ) -> Result<(), OrchestratorError> {
+        let cut = match self.cut(sprint, task).await {
+            Ok(worktree) => self
+                .rebase_after_hotfix(&task.id, &worktree)
+                .await
+                .map(|brief| (worktree, brief)),
+            Err(error) => Err(error),
+        };
+        match cut {
+            Ok((worktree, brief)) => {
+                *running = Some(sprint.to_string());
+                self.start(runs, task.id.clone(), slot, worktree, brief);
             }
+            Err(error) => self.refuse(&task.id, slot, error).await?,
         }
         Ok(())
     }
@@ -468,10 +509,39 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
     async fn dispatch_spawned_slots(
         &self,
         slots: &[AgentSlot],
+        state_status: FactoryStatus,
+        current_sprint: Option<&str>,
         runs: &mut Runs,
         running: &mut Option<String>,
     ) -> Result<(), OrchestratorError> {
-        let cap = (self.config.max_workers as usize).max(1);
+        if !matches!(
+            state_status,
+            FactoryStatus::ExecutingSprint | FactoryStatus::HotfixPreempt
+        ) {
+            return Ok(());
+        }
+        let cap = self
+            .config
+            .coders
+            .min((self.config.max_workers as usize).max(1));
+        if runs.len() >= cap {
+            return Ok(());
+        }
+        let all_tasks: Vec<TaskRecord> = self.repo.list().await.map_err(storage)?;
+        let mut active_paths: Vec<Vec<String>> = all_tasks
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    TaskStatus::Coding
+                        | TaskStatus::PrOpen
+                        | TaskStatus::InReview
+                        | TaskStatus::Remediating
+                        | TaskStatus::WaitingCi
+                )
+            })
+            .map(|t| t.owned_paths.clone())
+            .collect();
         for slot in slots {
             if runs.len() >= cap {
                 break;
@@ -493,7 +563,28 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             if task.status != TaskStatus::Queued {
                 continue;
             }
-            let sprint = task.sprint.clone().unwrap_or_else(|| "adhoc".to_string());
+            if state_status == FactoryStatus::HotfixPreempt
+                && task.sprint.as_deref() != current_sprint
+            {
+                continue;
+            }
+            let overlaps = active_paths.iter().any(|existing| {
+                existing.is_empty()
+                    || task.owned_paths.is_empty()
+                    || existing.iter().any(|a| {
+                        task.owned_paths
+                            .iter()
+                            .any(|b| super::scheduler::paths_overlap(a, b))
+                    })
+            });
+            if overlaps {
+                continue;
+            }
+            let sprint = task
+                .sprint
+                .clone()
+                .or_else(|| current_sprint.map(ToString::to_string))
+                .unwrap_or_else(|| "adhoc".to_string());
             let mut claimed = false;
             self.repo
                 .update::<AgentSlot>(&slot.id, |s| {
@@ -507,14 +598,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             if !claimed {
                 continue;
             }
-            let cut = self.cut(&sprint, &task).await;
-            match cut {
-                Ok(worktree) => {
-                    *running = Some(sprint);
-                    self.start(runs, task_id, slot.slot_index, worktree, None);
-                }
-                Err(error) => self.refuse(&task_id, slot.slot_index, error).await?,
-            }
+            active_paths.push(task.owned_paths.clone());
+            self.launch_task(&sprint, &task, slot.slot_index, runs, running)
+                .await?;
         }
         Ok(())
     }

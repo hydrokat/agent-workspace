@@ -176,6 +176,8 @@ async fn mcp_spawn_starts_real_worker_respects_pause_and_despawn_clears() {
     let db = Arc::new(FakeFoundryDb::new());
     let repo = Repo::new(db);
     let mut state = repo.factory_state().await.unwrap();
+    state.status = FactoryStatus::ExecutingSprint;
+    state.current_sprint = Some("s-001".into());
     state.max_workers = 2;
     state.paused = true;
     repo.put(state).await.unwrap();

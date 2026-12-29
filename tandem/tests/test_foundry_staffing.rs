@@ -571,3 +571,36 @@ async fn despawn_guards_working_slots_and_restricts_force_to_user() {
     assert_eq!(fx.slot(1).await.status, SlotStatus::TerminatedQuarters);
     assert_eq!(fx.audited("foundry.agent.despawn").await, 1);
 }
+
+#[tokio::test]
+async fn despawn_guards_waking_and_paused_hotfix_and_dispatch_rejects_non_queued() {
+    let fx = Fixture::new(
+        5,
+        vec![
+            slot(1, "coder", SlotStatus::WakingUp, Some(TASK)),
+            slot(2, "coder", SlotStatus::PausedHotfix, Some(TASK)),
+            idle(3, "coder"),
+        ],
+    )
+    .await;
+    fx.repo.put(task(TaskStatus::Coding)).await.unwrap();
+
+    let waking = fx
+        .call("foundry_agent_despawn", json!({ "target": "slot-1" }))
+        .await;
+    assert_eq!(waking["error"], "busy", "{waking}");
+
+    let paused = fx
+        .call("foundry_agent_despawn", json!({ "target": "slot-2" }))
+        .await;
+    assert_eq!(paused["error"], "busy", "{paused}");
+
+    let non_queued = fx
+        .call(
+            "foundry_agent_dispatch",
+            json!({ "target": "slot-3", "room": "FORGE", "task_id": TASK }),
+        )
+        .await;
+    assert_eq!(non_queued["error"], "task_not_queued", "{non_queued}");
+    assert_eq!(fx.slot(3).await.status, SlotStatus::IdlePub);
+}

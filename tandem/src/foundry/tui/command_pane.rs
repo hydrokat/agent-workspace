@@ -20,7 +20,7 @@ pub const MAX_CMD_HISTORY: usize = 50;
 pub const COMMAND_HELP: [&str; 10] = [
     "/idea <text> | /retry <I#n> | /plan [spec] | /revise <note> | /reject",
     "/build [sprint] | /hotfix <what> | /abort",
-    "/merge <#pr|!mr> | /force-merge <#pr|!mr> (opens confirmation gate)",
+    "/merge <#pr|!mr> (readiness check) | /force-merge <#pr|!mr> (confirm in PRS tab)",
     "/status | /prs | /activity | /settings",
     "/logs <slot|@A1> | /inspect <slot> | /wake <dwarf> | /dismiss <dwarf>",
     "/help — show this command list",
@@ -44,11 +44,22 @@ pub struct CommandPane {
     history: VecDeque<String>,
     history_index: Option<usize>,
     draft: String,
-    pub running: bool,
+    in_flight: usize,
     pub status: Option<String>,
 }
 
 impl CommandPane {
+    pub fn is_running(&self) -> bool {
+        self.in_flight > 0
+    }
+
+    pub fn begin_command(&mut self) {
+        self.in_flight = self.in_flight.saturating_add(1);
+    }
+
+    pub fn end_command(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
     pub fn input(&self) -> &str {
         &self.input
     }
@@ -178,7 +189,7 @@ pub fn render_command_pane(
     for x in area.x..area.right() {
         buf[(x, area.y)].set_symbol(" ").set_style(hdr_bg);
     }
-    let hint = if pane.running {
+    let hint = if pane.is_running() {
         "COMMAND  [running…]"
     } else if focused {
         "COMMAND  [/help  ↑↓ history  Enter run  Esc blur]"

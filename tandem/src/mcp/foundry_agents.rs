@@ -490,13 +490,24 @@ fn dispatch(
             ));
         }
         if let Some(task) = &order.task {
-            if !tasks.contains_key(task) {
+            let Some(status) = tasks.get(task) else {
                 return Err(Denied::refused(
                     task,
                     json!({
                         "error": "not_a_task",
                         "task_id": task,
                         "hint": "foundry_agent_dispatch only launches queued tasks; use /retry I#n or the Inbox tab for ideas"
+                    }),
+                ));
+            };
+            if *status != TaskStatus::Queued {
+                return Err(Denied::refused(
+                    task,
+                    json!({
+                        "error": "task_not_queued",
+                        "task_id": task,
+                        "status": status,
+                        "hint": "only queued tasks can be dispatched"
                     }),
                 ));
             }
@@ -706,13 +717,17 @@ pub async fn call_tool<D: FoundryDb>(
                         Vec::new(),
                     );
                 }
-                if slot.status == SlotStatus::Working && !force {
+                if (matches!(slot.status, SlotStatus::Working | SlotStatus::PausedHotfix)
+                    || (slot.status == SlotStatus::WakingUp && slot.current_task.is_some()))
+                    && !force
+                {
                     return (
                         Err(Denied::refused(
                             &slot.id,
                             json!({
                                 "error": "busy",
                                 "agent": slot.id,
+                                "status": slot.status,
                                 "task_id": slot.current_task,
                                 "hint": "wait until the implementing agent finishes before despawning it"
                             }),

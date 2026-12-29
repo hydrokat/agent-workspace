@@ -69,23 +69,24 @@ impl IdeaFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InboxInputMode {
     NewTitle,
     NewText,
-    EditTitle,
-    EditText,
-    Comment,
+    EditTitle(String),
+    EditText(String),
+    Comment(String),
 }
 
 pub struct InboxViewState<'a> {
     pub snapshot: &'a Snapshot,
     pub filter: IdeaFilter,
     pub selected: usize,
-    pub input_mode: Option<InboxInputMode>,
+    pub input_mode: Option<&'a InboxInputMode>,
     pub title_input: &'a str,
     pub text_input: &'a str,
     pub confirm_delete: bool,
+    pub confirm_target: Option<&'a str>,
     pub confirm_input: &'a str,
     pub show_inline_detail: bool,
     pub palette: &'a Palette,
@@ -270,8 +271,12 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
         return;
     }
     if state.confirm_delete {
+        let target_label = state
+            .confirm_target
+            .map(clean)
+            .unwrap_or_else(|| "selected idea".to_string());
         let msg = format!(
-            "Type CONFIRM to delete selected idea: {}_ (Esc cancels)",
+            "Type CONFIRM to delete {target_label}: {}_ (Esc cancels)",
             clean(state.confirm_input)
         );
         buf.set_stringn(
@@ -299,21 +304,24 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
                 clean(state.text_input)
             )
         }
-        Some(InboxInputMode::EditTitle) => {
+        Some(InboxInputMode::EditTitle(id)) => {
             format!(
-                "> EDIT TITLE: {}_ (Enter next · Esc cancel)",
+                "> EDIT TITLE ({}): {}_ (Enter next · Esc cancel)",
+                clean(id),
                 clean(state.title_input)
             )
         }
-        Some(InboxInputMode::EditText) => {
+        Some(InboxInputMode::EditText(id)) => {
             format!(
-                "> EDIT TEXT: {}_ (Enter save · Esc cancel)",
+                "> EDIT TEXT ({}): {}_ (Enter save · Esc cancel)",
+                clean(id),
                 clean(state.text_input)
             )
         }
-        Some(InboxInputMode::Comment) => {
+        Some(InboxInputMode::Comment(id)) => {
             format!(
-                "> COMMENT: {}_ (Enter post · Esc cancel)",
+                "> COMMENT ({}): {}_ (Enter post · Esc cancel)",
+                clean(id),
                 clean(state.text_input)
             )
         }

@@ -1374,7 +1374,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         let safe = crate::factory::redact::redact(&crate::sanitize::clean(&line), &redaction).into_string();
                         dash.logs.push("CMD", level, "foundry", &safe);
                         if done {
-                            dash.command_pane.running = false;
+                            dash.command_pane.end_command();
                             dash.notice = Some(safe);
                         }
                     }
@@ -1705,7 +1705,7 @@ async fn serve_dashboard(_workspace: &Path, _reduced_motion: bool) -> Result<(),
 async fn execute_dashboard_command<D: FoundryDb + 'static>(
     raw: &str,
     dash: &mut self::dashboard::FoundryDashboard,
-    repo: &Repo<D>,
+    _repo: &Repo<D>,
     executor: &Arc<Executor<D>>,
     cmd_tx: mpsc::Sender<(self::logs_panel::LogLevel, String, bool)>,
 ) {
@@ -1812,44 +1812,87 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
             number,
             force,
         } => {
-            let found = repo.list::<PullRequestRecord>().await.ok().and_then(|prs| {
-                prs.into_iter().find(|p| {
+            let scoped: Vec<_> = dash
+                .snapshot
+                .prs
+                .values()
+                .filter(|p| {
                     p.pr_number == number
                         && provider.is_none_or(|want| p.provider == want)
                         && p.state == PrState::Open
+                        && (dash.repo_scope == "ALL"
+                            || p.repo_id.as_deref() == Some(dash.repo_scope.as_str()))
                 })
-            });
-            let Some(pr) = found else {
-                let msg = format!("Open PR/MR #{number} not found.");
-                dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
-                dash.notice = Some(msg);
-                return;
+                .collect();
+            let pr = match scoped.as_slice() {
+                [] => {
+                    let msg = format!("Open PR/MR #{number} not found.");
+                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.notice = Some(msg);
+                    return;
+                }
+                [single] => *single,
+                many => {
+                    let repos: Vec<_> = many
+                        .iter()
+                        .map(|p| p.repo_id.as_deref().unwrap_or("default"))
+                        .collect();
+                    let msg = format!(
+                        "Ambiguous PR/MR #{number} across repos ({}); switch repo scope first.",
+                        repos.join(", ")
+                    );
+                    dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
+                    dash.notice = Some(msg);
+                    return;
+                }
             };
+            let pr_id = pr.id.clone();
+            let pr_number = pr.pr_number;
             dash.set_tab(FoundryTab::Prs);
-            dash.selected = InspectorTarget::Pr(pr.id.clone());
+            dash.selected = InspectorTarget::Pr(pr_id.clone());
             if force {
                 // Keep force-merge behind explicit user confirmation rather than running from a command line.
                 let msg = format!(
-                    "Force merge for #{} requires explicit confirmation in PRS or via confirmed MCP tool.",
-                    pr.pr_number
+                    "Force merge for #{pr_number} requires explicit confirmation in PRS or via confirmed MCP tool."
                 );
                 dash.logs.push("CMD", LogLevel::Warn, "foundry", &msg);
                 dash.notice = Some(msg);
                 return;
             }
             Action::CheckMerge {
-                pr_id: pr.id,
+                pr_id,
                 force: false,
             }
         }
     };
 
-    dash.command_pane.running = true;
+    dash.command_pane.begin_command();
     let executor = executor.clone();
     tokio::spawn(async move {
+        struct DoneGuard {
+            tx: tokio::sync::mpsc::Sender<(LogLevel, String, bool)>,
+            sent: bool,
+        }
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                if !self.sent {
+                    let _ = self.tx.try_send((
+                        LogLevel::Error,
+                        "Command terminated unexpectedly.".to_string(),
+                        true,
+                    ));
+                }
+            }
+        }
+        let mut guard = DoneGuard {
+            tx: cmd_tx,
+            sent: false,
+        };
         let replies = executor.execute(action).await;
         if replies.is_empty() {
-            let _ = cmd_tx
+            guard.sent = true;
+            let _ = guard
+                .tx
                 .send((LogLevel::Info, "Command completed.".to_string(), true))
                 .await;
             return;
@@ -1857,7 +1900,11 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
         let last = replies.len() - 1;
         for (idx, reply) in replies.into_iter().enumerate() {
             let (level, line) = format_command_reply(reply);
-            let _ = cmd_tx.send((level, line, idx == last)).await;
+            let done = idx == last;
+            if done {
+                guard.sent = true;
+            }
+            let _ = guard.tx.send((level, line, done)).await;
         }
     });
 }
@@ -1940,7 +1987,11 @@ async fn execute_tui_create_idea<D: FoundryDb>(
     if text.chars().count() > MAX_IDEA_TEXT {
         return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
     }
-    let ideas = repo.list::<IdeaRecord>().await.unwrap_or_default();
+    let _guard = repo.write_guard().await;
+    let ideas = match repo.list::<IdeaRecord>().await {
+        Ok(ideas) => ideas,
+        Err(err) => return format!("Failed to list ideas: {err}"),
+    };
     let next = ideas
         .iter()
         .filter_map(|i| i.id.strip_prefix("idea-")?.parse::<u32>().ok())
@@ -1992,13 +2043,14 @@ async fn execute_tui_update_idea<D: FoundryDb>(
     if text.chars().count() > MAX_IDEA_TEXT {
         return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
     }
-    let Ok(Some(mut idea)) = repo.get::<IdeaRecord>(id).await else {
-        return format!("Idea {id} not found.");
-    };
-    idea.title = title;
-    idea.text = text;
-    match repo.put(idea).await {
-        Ok(()) => {
+    match repo
+        .update::<IdeaRecord>(id, |idea| {
+            idea.title = title.clone();
+            idea.text = text.clone();
+        })
+        .await
+    {
+        Ok(Some(_)) => {
             let _ = repo
                 .audit(
                     dashboard_user_actor(),
@@ -2009,6 +2061,7 @@ async fn execute_tui_update_idea<D: FoundryDb>(
                 .await;
             format!("Updated {id}.")
         }
+        Ok(None) => format!("Idea {id} not found."),
         Err(err) => format!("Failed to update {id}: {err}"),
     }
 }
@@ -2019,22 +2072,29 @@ async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: 
     if text.is_empty() || text.chars().count() > MAX_COMMENT_TEXT {
         return format!("Comment must be 1..={MAX_COMMENT_TEXT} characters.");
     }
-    let Ok(Some(mut idea)) = repo.get::<IdeaRecord>(id).await else {
-        return format!("Idea {id} not found.");
-    };
-    if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
-        return format!("Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit.");
-    }
     let actor = dashboard_user_actor();
     let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
-    idea.comments.push(IdeaComment {
+    let comment = IdeaComment {
         id: comment_id.clone(),
         author: actor.clone(),
         text,
         created_at: repo.now(),
-    });
-    match repo.put(idea).await {
-        Ok(()) => {
+    };
+    let mut limit_reached = false;
+    match repo
+        .update::<IdeaRecord>(id, |idea| {
+            if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
+                limit_reached = true;
+                return;
+            }
+            idea.comments.push(comment.clone());
+        })
+        .await
+    {
+        Ok(Some(_)) if limit_reached => {
+            format!("Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit.")
+        }
+        Ok(Some(_)) => {
             let _ = repo
                 .audit(
                     actor,
@@ -2045,12 +2105,18 @@ async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: 
                 .await;
             format!("Comment added to {id}.")
         }
+        Ok(None) => format!("Idea {id} not found."),
         Err(err) => format!("Failed to comment on {id}: {err}"),
     }
 }
 
 #[cfg(unix)]
 async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> String {
+    match repo.get::<IdeaRecord>(id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return format!("Idea {id} not found."),
+        Err(err) => return format!("Failed to delete {id}: {err}"),
+    }
     match repo.delete::<IdeaRecord>(id).await {
         Ok(()) => {
             let _ = repo

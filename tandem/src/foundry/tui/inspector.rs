@@ -419,6 +419,18 @@ pub fn render_inspector(
                 if let Some(spec) = &idea.spec {
                     kv(area, &mut y, buf, "Spec", &clean(spec), palette);
                 }
+                button(
+                    area,
+                    &mut y,
+                    buf,
+                    Button {
+                        label: "[RETRY ASSESSMENT]",
+                        color: palette.amber,
+                        hit_id: HIT_INSP_PRIMARY,
+                    },
+                    palette,
+                    hits,
+                );
                 let safe_text = redact(&clean(&idea.text), &ctx).into_string();
                 draw_text(area, &mut y, buf, &safe_text, palette.white, palette);
                 if !idea.risks.is_empty() && y < area.bottom() {
@@ -460,29 +472,18 @@ pub fn render_inspector(
                         if y >= area.bottom() {
                             break;
                         }
+                        let author = redact(&clean(&comment.author.id), &ctx).into_string();
                         let ctext = redact(&clean(&comment.text), &ctx).into_string();
                         draw_text(
                             area,
                             &mut y,
                             buf,
-                            &format!("{}: {ctext}", clean(&comment.author.id)),
+                            &format!("{author}: {ctext}"),
                             palette.slate,
                             palette,
                         );
                     }
                 }
-                button(
-                    area,
-                    &mut y,
-                    buf,
-                    Button {
-                        label: "[RETRY ASSESSMENT]",
-                        color: palette.amber,
-                        hit_id: HIT_INSP_PRIMARY,
-                    },
-                    palette,
-                    hits,
-                );
             } else {
                 draw_text(area, &mut y, buf, "Idea not found.", palette.slate, palette);
             }

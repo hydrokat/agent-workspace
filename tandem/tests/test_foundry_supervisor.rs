@@ -667,3 +667,62 @@ async fn with_auto_assign_off_only_orchestrator_dispatched_slots_run() {
     assert_eq!(fx.task("t-001").await.status, TaskStatus::Queued);
     running.stop().await;
 }
+
+#[tokio::test]
+async fn dispatched_slots_respect_status_coders_cap_path_overlap_and_force_despawn_requeue() {
+    let fx = fixture().await;
+    fx.repo
+        .update::<TaskRecord>("p-001-demo/t-002", |t| {
+            t.owned_paths = vec!["src/a.rs".into()];
+        })
+        .await
+        .unwrap();
+    fx.repo
+        .update::<AgentSlot>("slot-1", |s| {
+            s.status = SlotStatus::WakingUp;
+            s.current_task = Some("p-001-demo/t-001".into());
+        })
+        .await
+        .unwrap();
+    fx.repo
+        .update::<AgentSlot>("slot-2", |s| {
+            s.status = SlotStatus::WakingUp;
+            s.current_task = Some("p-001-demo/t-002".into());
+        })
+        .await
+        .unwrap();
+    fx.agents.push_hold(vec![]);
+    let running = fx.start_with_options(2, 5, false);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        fx.agents.requests().is_empty(),
+        "must not start while factory status is idle"
+    );
+
+    fx.executing().await;
+    fx.until("first dispatched slot starts", async |fx| {
+        fx.agents.requests().len() == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        fx.agents.requests().len(),
+        1,
+        "overlapping owned_paths must not start concurrently"
+    );
+    assert_eq!(fx.task("t-002").await.status, TaskStatus::Queued);
+
+    fx.repo
+        .update::<AgentSlot>("slot-1", |s| {
+            s.last_task = s.current_task.take();
+            s.status = SlotStatus::TerminatedQuarters;
+        })
+        .await
+        .unwrap();
+    fx.until("force-despawned coding task requeues", async |fx| {
+        fx.task("t-001").await.status == TaskStatus::Queued
+    })
+    .await;
+    running.stop().await;
+}

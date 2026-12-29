@@ -243,6 +243,7 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_idea_create" => {
             let args: IdeaCreateArgs = parse_args(raw_args)?;
+            let _guard = repo.write_guard().await;
             let ideas = repo.list::<IdeaRecord>().await.map_err(internal)?;
             let next = ideas
                 .iter()
@@ -294,57 +295,77 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_idea_update" => {
             let args: IdeaUpdateArgs = parse_args(raw_args)?;
-            let Some(mut idea) = repo.get::<IdeaRecord>(&args.id).await.map_err(internal)? else {
+            let new_title = match args.title {
+                Some(v) => {
+                    let title = clean(&v).trim().to_string();
+                    if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
+                        return Err((
+                            ERR_INVALID_PARAMS,
+                            format!("idea title must be 1..={MAX_IDEA_TITLE} characters"),
+                        ));
+                    }
+                    Some(title)
+                }
+                None => None,
+            };
+            let new_text = match args.text {
+                Some(v) => {
+                    let text = clean(&v).trim().to_string();
+                    if text.chars().count() > MAX_IDEA_TEXT {
+                        return Err((
+                            ERR_INVALID_PARAMS,
+                            format!("idea text exceeds {MAX_IDEA_TEXT} characters"),
+                        ));
+                    }
+                    Some(text)
+                }
+                None => None,
+            };
+            let new_status = match args.status {
+                Some(v) => Some(parse_idea_status(&v)?),
+                None => None,
+            };
+            let update_res = repo
+                .update::<IdeaRecord>(&args.id, |idea| {
+                    if let Some(ref v) = new_title {
+                        idea.title = v.clone();
+                    }
+                    if let Some(ref v) = new_text {
+                        idea.text = v.clone();
+                    }
+                    if let Some(v) = new_status {
+                        idea.status = v;
+                    }
+                    if let Some(ref v) = args.verdict {
+                        idea.verdict = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.effort {
+                        idea.effort = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.risks {
+                        idea.risks = v.clone();
+                    }
+                    if let Some(ref v) = args.options {
+                        idea.options = v.clone();
+                    }
+                    if let Some(ref v) = args.sprint {
+                        idea.sprint = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.spec {
+                        idea.spec = Some(v.clone());
+                    }
+                    if let Some(ref v) = args.task_ids {
+                        idea.task_ids = v.clone();
+                    }
+                })
+                .await
+                .map_err(internal)?;
+            let Some(idea) = update_res else {
                 return Ok(err_json(
                     json!({ "error": "not_found", "id": args.id }),
                     redaction,
                 ));
             };
-            if let Some(v) = args.title {
-                let title = clean(&v).trim().to_string();
-                if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
-                    return Err((
-                        ERR_INVALID_PARAMS,
-                        format!("idea title must be 1..={MAX_IDEA_TITLE} characters"),
-                    ));
-                }
-                idea.title = title;
-            }
-            if let Some(v) = args.text {
-                let text = clean(&v).trim().to_string();
-                if text.chars().count() > MAX_IDEA_TEXT {
-                    return Err((
-                        ERR_INVALID_PARAMS,
-                        format!("idea text exceeds {MAX_IDEA_TEXT} characters"),
-                    ));
-                }
-                idea.text = text;
-            }
-            if let Some(v) = args.status {
-                idea.status = parse_idea_status(&v)?;
-            }
-            if let Some(v) = args.verdict {
-                idea.verdict = Some(v);
-            }
-            if let Some(v) = args.effort {
-                idea.effort = Some(v);
-            }
-            if let Some(v) = args.risks {
-                idea.risks = v;
-            }
-            if let Some(v) = args.options {
-                idea.options = v;
-            }
-            if let Some(v) = args.sprint {
-                idea.sprint = Some(v);
-            }
-            if let Some(v) = args.spec {
-                idea.spec = Some(v);
-            }
-            if let Some(v) = args.task_ids {
-                idea.task_ids = v;
-            }
-            repo.put(idea.clone()).await.map_err(internal)?;
             let _ = repo
                 .audit(
                     actor,
@@ -364,13 +385,31 @@ pub async fn call_tool<D: FoundryDb>(
                     format!("comment text must be 1..={MAX_COMMENT_TEXT} characters"),
                 ));
             }
-            let Some(mut idea) = repo.get::<IdeaRecord>(&args.id).await.map_err(internal)? else {
+            let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
+            let comment = IdeaComment {
+                id: comment_id.clone(),
+                author: actor.clone(),
+                text,
+                created_at: repo.now(),
+            };
+            let mut limit_reached = false;
+            let update_res = repo
+                .update::<IdeaRecord>(&args.id, |idea| {
+                    if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
+                        limit_reached = true;
+                        return;
+                    }
+                    idea.comments.push(comment.clone());
+                })
+                .await
+                .map_err(internal)?;
+            let Some(idea) = update_res else {
                 return Ok(err_json(
                     json!({ "error": "not_found", "id": args.id }),
                     redaction,
                 ));
             };
-            if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
+            if limit_reached {
                 return Ok(err_json(
                     json!({
                         "error": "comment_limit_reached",
@@ -380,15 +419,6 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             }
-            let comment = IdeaComment {
-                id: format!("cmt-{}", uuid::Uuid::new_v4().simple()),
-                author: actor.clone(),
-                text,
-                created_at: repo.now(),
-            };
-            let comment_id = comment.id.clone();
-            idea.comments.push(comment);
-            repo.put(idea.clone()).await.map_err(internal)?;
             let _ = repo
                 .audit(
                     actor,

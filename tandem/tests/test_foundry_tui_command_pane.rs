@@ -132,4 +132,18 @@ fn dashboard_command_pane_focus_rendering_click_and_ctrl_g() {
         dash.handle_key(key(KeyCode::Enter)),
         DashboardEffect::RunCommand("/retry I#3".to_string())
     );
+
+    dash.handle_key(ctrl('u'));
+    dash.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
+    assert!(dash.command_pane.input().is_empty());
+
+    dash.command_pane.begin_command();
+    dash.command_pane.begin_command();
+    assert!(dash.command_pane.is_running());
+    dash.command_pane.end_command();
+    assert!(dash.command_pane.is_running());
+    dash.command_pane.end_command();
+    assert!(!dash.command_pane.is_running());
+    dash.command_pane.end_command();
+    assert!(!dash.command_pane.is_running());
 }
