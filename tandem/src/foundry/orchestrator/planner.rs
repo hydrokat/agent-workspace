@@ -288,6 +288,7 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
     }
 
     async fn claim_slot(&self, mode: &PlannerMode) -> Result<Option<AgentSlot>, PlannerError> {
+        let _writes = self.repo.write_guard().await;
         let slots: Vec<AgentSlot> = self.repo.list().await?;
         let Some(mut slot) = slots
             .into_iter()
@@ -307,13 +308,13 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
         let Some(slot) = slot else {
             return Ok(());
         };
-        let Some(mut slot): Option<AgentSlot> = self.repo.get(&slot.id).await? else {
-            return Ok(());
-        };
-        slot.last_task = slot.current_task.take();
-        slot.status = SlotStatus::IdlePub;
-        slot.activity = "idle".into();
-        self.repo.put(slot).await?;
+        self.repo
+            .update::<AgentSlot>(&slot.id, |slot| {
+                slot.last_task = slot.current_task.take();
+                slot.status = SlotStatus::IdlePub;
+                slot.activity = "idle".into();
+            })
+            .await?;
         Ok(())
     }
 

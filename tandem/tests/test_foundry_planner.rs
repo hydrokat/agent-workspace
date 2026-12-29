@@ -425,10 +425,8 @@ async fn the_planner_role_runs_only_the_spec_scripts_and_writes_only_specs_and_s
     }
 }
 
-#[tokio::test]
-async fn the_planner_slot_is_marked_working_during_the_run() {
-    let ws = workspace();
-    let mut slot = AgentSlot {
+fn planner_slot() -> AgentSlot {
+    AgentSlot {
         role: Some(SlotRole::Planner),
         id: "slot-0".into(),
         slot_index: 0,
@@ -454,7 +452,13 @@ async fn the_planner_slot_is_marked_working_during_the_run() {
         convo_log: Vec::new(),
         idle_since: None,
         despawned_at: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn the_planner_slot_is_marked_working_during_the_run() {
+    let ws = workspace();
+    let mut slot = planner_slot();
     ws.repo.put(slot.clone()).await.unwrap();
     ws.agents.push_hold(vec![]);
     let running = {
@@ -473,4 +477,41 @@ async fn the_planner_slot_is_marked_working_during_the_run() {
     slot = ws.repo.get("slot-0").await.unwrap().unwrap();
     assert_eq!(slot.status, SlotStatus::IdlePub);
     assert_eq!(slot.current_task, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_planner_waits_for_a_roster_change_before_taking_its_slot() {
+    let ws = workspace();
+    ws.repo.put(planner_slot()).await.unwrap();
+    ws.agents.push_hold(vec![]);
+    let (reading, read) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let change = {
+        let repo = ws.repo.clone();
+        tokio::spawn(async move {
+            repo.update::<AgentSlot>("slot-0", move |slot| {
+                reading.send(()).unwrap();
+                finished.recv().unwrap();
+                slot.idle_since = Some(1.0);
+            })
+            .await
+        })
+    };
+    read.recv().unwrap();
+    let running = {
+        let planner = ws.planner.clone();
+        tokio::spawn(async move { planner.run(feasibility("idea")).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    finish.send(()).unwrap();
+    change.await.unwrap().unwrap();
+    while ws.agents.requests().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let slot: AgentSlot = ws.repo.get("slot-0").await.unwrap().unwrap();
+    assert_eq!(slot.status, SlotStatus::Working);
+    assert_eq!(slot.idle_since, None);
+    ws.planner.stop();
+    running.await.unwrap().unwrap();
 }

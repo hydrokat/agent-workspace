@@ -436,7 +436,7 @@ async fn processes_racing_for_the_last_slot_never_pass_the_limit() {
 
 #[tokio::test]
 async fn the_spawn_tool_counts_only_busy_agents_against_the_limit() {
-    let mut roster: Vec<AgentSlot> = (1..7).map(|index| idle(index, "coder")).collect();
+    let mut roster: Vec<AgentSlot> = (1..7).map(|index| idle(index, "reviewer")).collect();
     roster.push(slot(0, "orchestrator", SlotStatus::Working, None));
     let fx = Fixture::new(1, roster).await;
     let args = json!({ "cli": "claude", "role": "coder" });
@@ -445,6 +445,33 @@ async fn the_spawn_tool_counts_only_busy_agents_against_the_limit() {
     let denied = fx.call("foundry_agent_spawn", args).await;
     assert_eq!(denied["error"], "max_workers_reached");
     assert_eq!(denied["active"], 1);
+}
+
+#[tokio::test]
+async fn the_spawn_tool_points_at_an_agent_that_can_do_the_work_instead() {
+    let mut away = slot(2, "reviewer", SlotStatus::TerminatedQuarters, None);
+    away.despawned_at = Some(10.0);
+    let fx = Fixture::new(5, vec![idle(1, "coder"), away]).await;
+    let requests = [
+        (json!({ "cli": "claude", "role": "coder" }), "slot-1"),
+        (
+            json!({ "cli": "claude", "role": "coder", "id": "mine", "task_id": TASK }),
+            "slot-1",
+        ),
+        (json!({ "cli": "claude", "role": "reviewer" }), "slot-2"),
+    ];
+    for (request, agent) in requests {
+        let refused = fx.call("foundry_agent_spawn", request.clone()).await;
+        assert_eq!(refused["error"], "agent_available", "{request}");
+        assert_eq!(refused["agent"], agent, "{request}");
+    }
+    let spawned = fx
+        .call(
+            "foundry_agent_spawn",
+            json!({ "cli": "claude", "role": "integrator" }),
+        )
+        .await;
+    assert_eq!(spawned["agent"]["slot_index"], 3, "{spawned}");
 }
 
 #[tokio::test]

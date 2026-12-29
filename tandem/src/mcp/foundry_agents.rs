@@ -381,22 +381,22 @@ fn spawn(roster: &Roster, request: &SpawnRequest) -> Result<AgentSlot, Denied> {
                 json!({ "error": "already_assigned", "task_id": task }),
             ));
         }
-        let mut free = roster.slots.iter().filter(|slot| request.suits(slot));
-        let reusable = free
-            .clone()
-            .find(|slot| is_idle(slot))
-            .or_else(|| free.find(|slot| can_be_called_back(slot)));
-        if let (None, Some(slot)) = (&request.id, reusable) {
-            return Err(Denied::refused(
-                task,
-                json!({
-                    "error": "agent_available",
-                    "agent": slot.id,
-                    "dwarf_name": slot.dwarf_name,
-                    "hint": "dispatch this agent instead of spawning one"
-                }),
-            ));
-        }
+    }
+    let mut free = roster.slots.iter().filter(|slot| request.suits(slot));
+    let reusable = free
+        .clone()
+        .find(|slot| is_idle(slot))
+        .or_else(|| free.find(|slot| can_be_called_back(slot)));
+    if let Some(slot) = reusable {
+        return Err(Denied::refused(
+            &id,
+            json!({
+                "error": "agent_available",
+                "agent": slot.id,
+                "dwarf_name": slot.dwarf_name,
+                "hint": "dispatch this agent instead of spawning one"
+            }),
+        ));
     }
     let names = roster.names();
     let dwarf_name = match &request.dwarf_name {
