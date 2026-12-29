@@ -18,6 +18,22 @@ Turns the Foundry floor into a living cave fortress, and lets the Foundry staff 
 
 - **Tasks no longer fail for want of an agent (Version impact: Patch)**: a delivery without a reviewer or integrator slot now gets one, or waits, instead of failing with "There is no reviewer slot".
 
+## [2.6.0] — 2026-12-29
+
+Delivers Foundry UX polish, delegated `/idea` orchestration, Dwarven agent naming, animated corridor movement, live PR Approve/Merge/link actions, clickable token quota breakdown, Settings system controls (`Save`, `CONFIRM`-gated `Update`, `Save & Quit`), restores `tandem-macos` as a required release gate (`p-066`), and fixes the `AgyRunner` tree-guard race during delivery cleanup. **Version impact: Minor.**
+
+### Added
+
+- **Delegated `/idea` orchestration and Dwarven naming (Version impact: Minor)**: Foundry `/idea` now spawns a dedicated `planner` worker in `ARCHIVES` instead of running inline in the orchestrator; reserves slot 0 / `"orchestrator"` / `"0"` and deduplicates cleaned `task_id` in `mcp/foundry_agents.rs`; adds a cross-platform 24-name Dwarven pool (`DWARF_NAMES`, `sanitize_dwarf_name`, `allocate_unique_dwarf_name`); and records orchestrator-actor-gated MCP activity (`record_orchestrator_activity`) so the fortress reflects live orchestrator work.
+- **Responsive burger menu and animated 6-room fortress (Version impact: Minor)**: replaces inline topbar tabs with a responsive `[☰ MENU (N)]` trigger opening centered `MenuModal` (`m` hotkey, `1`–`6` preserved), and adds corridor waypoints (`pathfind.rs`) with bounded `Floor6Animator` movement across rooms (8-cell trail cap, honoring `TANDEM_REDUCED_MOTION=1` and `TANDEM_ASCII=1`).
+- **Live PR actions and browser links (Version impact: Minor)**: adds a clickable `#<num> ↗` PR link (`'o'` hotkey) validated with strict host, shape, and traversal guards in `ui/link.rs`; wires dashboard Approve, Merge, and Merge-Set actions to live `ActorKind::User` execution with `AGENT_ENV_VARS` checks, pre-merge audit, all-or-nothing merge-set pre-validation, and no silent force-merge.
+- **Token quota breakdown and Settings system actions (Version impact: Minor)**: makes Telemetry `TOK` clickable (`'t'` hotkey) to open scrollable `QuotaModal` backed by pure `quota_breakdown` (zero secret reads, `RedactContext::from_env()`). Adds Settings `SYSTEM` controls for **Save**, **`CONFIRM`-gated Update** (via symlink-safe `ui::link::run_workspace_update_check` with no shell and 60s timeout), and **Save & Quit**.
+
+### Fixed
+
+- **`AgyRunner` tree-guard race during delivery cleanup (Version impact: Patch)**: splits store-state `active_exclusions` from filesystem enumeration (`watched_trees`) in `installed.rs` and re-evaluates exclusions in `Driver::check_watched` (`sidecar.rs`) across `Coding | PrOpen | InReview | WaitingCi | Remediating` and `HotfixPreempt`. Scopes review exemptions strictly to `PrState::Open` `review/pr-<N>` checkouts, validates coding `worktree_path` (absolute, non-symlink directory under `worktrees/` or `worktrees/coding/`), audits `delivery.review_cleanup_failed` on `git.remove` errors, and keeps idle worktrees, config files, and the reviewer's own `req.cwd` guarded against edits, `.git` removal, and deletion (#119).
+- **Release gate restored (Version impact: Patch)**: restores `"tandem-macos"` to required `ci-check` jobs in `.github/workflows/release.yml`.
+
 ## [2.5.0] — 2026-12-29
 
 Completes the switch-over of Foundry planning, review, drift checks, `init`, and `doctor` to the shared tandem SurrealDB store, adds server-side atomic CAS on `RemoteDb` document writes, and hardens workspace migration and branch import (`p-054`). **Version impact: Minor.**
