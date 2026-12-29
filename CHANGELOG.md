@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.8.1] — 2026-12-30
+
+Fixes the Foundry dashboard refusing the user's own commands (`p-069`, PR #124). **Version impact: Patch.**
+
 ### Fixed
 
 - **Foundry dashboard refused the user's commands (Version impact: Patch)**: the session was created with the Guildmaster, so its agent variables (`TANDEM_ROLE`, `TANDEM_SESSION_ID`, `TANDEM_CLI`, `TANDEM_COORD_DIR`) reached the dashboard pane, which answered `/retry` and other user-only commands with "This is an agent's terminal". The variables are now set on the Guildmaster's pane only, and restarting one of tandem's own panes no longer marks it as an agent. Quit and reopen a running Foundry session to pick up the fix.
