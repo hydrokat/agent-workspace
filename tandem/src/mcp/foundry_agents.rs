@@ -1,14 +1,18 @@
 //! Foundry MCP tools for agent lifecycle: list, spawn, despawn, dispatch, and redacted logs.
 
+use std::collections::HashSet;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::protocol::{ERR_INTERNAL, ERR_INVALID_PARAMS};
 use super::tools::{err_json, ok_json, parse_args};
-use crate::factory::redact::RedactContext;
+use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::models::{Actor, AgentSlot, FOUNDRY_ROOMS, SlotRole, SlotStatus};
 use crate::foundry::store::repo::Repo;
+use crate::foundry::tui::personas::{allocate_unique_dwarf_name, sanitize_dwarf_name};
+use crate::sanitize::clean;
 
 pub const ALLOWED_CLIS: [&str; 4] = ["claude", "gemini", "antigravity-sdk", "agy"];
 const MAX_MODEL_LEN: usize = 80;
@@ -290,31 +294,89 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             }
+            let role_clean: String = clean(&args.role).trim().chars().take(40).collect();
+            if role_clean.is_empty() || role_clean.eq_ignore_ascii_case("orchestrator") {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    "cannot spawn worker with empty or reserved orchestrator role".to_string(),
+                ));
+            }
             let slot_index = slots
                 .iter()
                 .map(|s| s.slot_index)
                 .max()
-                .map_or(0, |m| m + 1);
+                .map_or(1, |m| m.saturating_add(1).max(1));
             let id = args
                 .id
-                .filter(|s| !s.trim().is_empty())
+                .map(|s| clean(&s).trim().chars().take(64).collect::<String>())
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("slot-{slot_index}"));
+            if id.eq_ignore_ascii_case("orchestrator") || id.eq_ignore_ascii_case("slot-0") {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    "cannot spawn onto reserved orchestrator slot 0".to_string(),
+                ));
+            }
             if slots.iter().any(|s| s.id == id) {
                 return Ok(err_json(
                     json!({ "error": "already_exists", "id": id }),
                     redaction,
                 ));
             }
-            let activity = args.activity.unwrap_or_else(|| format!("Active in {room}"));
+            if let Some(ref tid) = args.task_id
+                && !tid.trim().is_empty()
+                && slots.iter().any(|s| {
+                    s.status != SlotStatus::TerminatedQuarters
+                        && s.current_task.as_deref() == Some(tid.trim())
+                })
+            {
+                return Ok(err_json(
+                    json!({ "error": "already_assigned", "task_id": tid }),
+                    redaction,
+                ));
+            }
+            let mut existing_names: HashSet<String> = slots
+                .iter()
+                .filter(|s| s.status != SlotStatus::TerminatedQuarters)
+                .map(|s| s.dwarf_name.to_ascii_lowercase())
+                .collect();
+            existing_names.insert("balin copperbrow".to_string());
+            let dwarf_name = match args.dwarf_name.as_deref().and_then(sanitize_dwarf_name) {
+                Some(explicit) if existing_names.contains(&explicit.to_ascii_lowercase()) => {
+                    return Err((
+                        ERR_INVALID_PARAMS,
+                        format!("dwarf_name {explicit:?} is already in use or reserved"),
+                    ));
+                }
+                Some(explicit) => explicit,
+                None => allocate_unique_dwarf_name(&existing_names, slot_index),
+            };
+            let raw_activity = args.activity.unwrap_or_else(|| format!("Active in {room}"));
+            let activity: String = redact(&clean(&raw_activity), redaction)
+                .into_string()
+                .chars()
+                .take(120)
+                .collect();
+            let repo_id = args.repo_id.map(|r| {
+                redact(&clean(&r), redaction)
+                    .into_string()
+                    .chars()
+                    .take(64)
+                    .collect()
+            });
+            let task_id = args
+                .task_id
+                .map(|t| clean(&t).trim().chars().take(64).collect::<String>())
+                .filter(|t| !t.is_empty());
             let slot = AgentSlot {
                 id: id.clone(),
                 slot_index,
-                dwarf_name: args.dwarf_name.unwrap_or_else(|| id.clone()),
-                dwarf_role: args.role.clone(),
-                tech_role: args.role.clone(),
-                role: SlotRole::for_tech_role(&args.role),
+                dwarf_name,
+                dwarf_role: role_clean.clone(),
+                tech_role: role_clean.clone(),
+                role: SlotRole::for_tech_role(&role_clean),
                 status: SlotStatus::WakingUp,
-                current_task: args.task_id,
+                current_task: task_id,
                 pid: None,
                 heartbeat_at: Some(repo.now()),
                 room: room.clone(),
@@ -324,7 +386,7 @@ pub async fn call_tool<D: FoundryDb>(
                 mood: "focused".to_string(),
                 last_task: None,
                 prs_merged: 0,
-                repo_id: args.repo_id,
+                repo_id,
                 cli: Some(args.cli),
                 model: args.model,
                 tools: args.tools,
@@ -339,7 +401,15 @@ pub async fn call_tool<D: FoundryDb>(
                     actor,
                     "foundry.agent.spawn",
                     &id,
-                    json!({ "cli": slot.cli, "model": slot.model, "room": room, "repo_id": slot.repo_id }),
+                    json!({
+                        "cli": slot.cli,
+                        "model": slot.model,
+                        "room": room,
+                        "role": slot.tech_role,
+                        "dwarf_name": slot.dwarf_name,
+                        "task_id": slot.current_task,
+                        "repo_id": slot.repo_id,
+                    }),
                 )
                 .await;
             Ok(ok_json(json!({ "agent": with_id(&slot) }), redaction))
@@ -465,5 +535,113 @@ pub async fn call_tool<D: FoundryDb>(
             ))
         }
         other => Err((ERR_INVALID_PARAMS, format!("unknown agent tool: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod spawn_guard_tests {
+    use super::*;
+    use crate::foundry::store::FakeFoundryDb;
+
+    #[tokio::test]
+    async fn spawn_reserves_slot_zero_assigns_unique_dwarf_names_and_dedupes_task() {
+        let db = std::sync::Arc::new(FakeFoundryDb::new());
+        let repo = Repo::new(db);
+        let redaction = RedactContext::default();
+        let actor = Actor {
+            kind: crate::foundry::store::models::ActorKind::Agent,
+            id: "orchestrator".into(),
+        };
+
+        let rejected = call_tool(
+            "foundry_agent_spawn",
+            json!({ "id": "orchestrator", "cli": "claude", "role": "planner" }),
+            &repo,
+            actor.clone(),
+            &redaction,
+        )
+        .await;
+        assert!(rejected.is_err());
+
+        let first = call_tool(
+            "foundry_agent_spawn",
+            json!({ "cli": "claude", "role": "planner", "task_id": "idea-1" }),
+            &repo,
+            actor.clone(),
+            &redaction,
+        )
+        .await
+        .unwrap();
+        let text = first["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["agent"]["slot_index"], 1);
+        let name1 = parsed["agent"]["dwarf_name"].as_str().unwrap().to_string();
+        assert!(name1.contains(' '), "expected dwarven name, got {name1}");
+
+        let dup = call_tool(
+            "foundry_agent_spawn",
+            json!({ "cli": "claude", "role": "planner", "task_id": "idea-1" }),
+            &repo,
+            actor.clone(),
+            &redaction,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dup["isError"], true);
+
+        let second = call_tool(
+            "foundry_agent_spawn",
+            json!({
+                "cli": "claude",
+                "role": "backend",
+                "dwarf_name": "\x1b[31m   \x1b[0m",
+                "activity": "key=sk-1234\x1b[0m567890abcdefghijklmnop"
+            }),
+            &repo,
+            actor.clone(),
+            &redaction,
+        )
+        .await
+        .unwrap();
+        let text2 = second["content"][0]["text"].as_str().unwrap();
+        let parsed2: Value = serde_json::from_str(text2).unwrap();
+        let name2 = parsed2["agent"]["dwarf_name"].as_str().unwrap();
+        assert_ne!(name1, name2);
+        let act2 = parsed2["agent"]["activity"].as_str().unwrap();
+        assert!(!act2.contains("sk-1234567890"));
+
+        assert!(
+            call_tool(
+                "foundry_agent_spawn",
+                json!({ "id": " slot-0 ", "cli": "claude", "role": "backend" }),
+                &repo,
+                actor.clone(),
+                &redaction,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            call_tool(
+                "foundry_agent_spawn",
+                json!({ "cli": "claude", "role": "orchestrator" }),
+                &repo,
+                actor.clone(),
+                &redaction,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            call_tool(
+                "foundry_agent_spawn",
+                json!({ "cli": "claude", "role": "backend", "dwarf_name": "Balin Copperbrow" }),
+                &repo,
+                actor,
+                &redaction,
+            )
+            .await
+            .is_err()
+        );
     }
 }

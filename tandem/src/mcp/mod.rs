@@ -14,10 +14,11 @@ use std::sync::Arc;
 use clap::Args;
 use serde_json::{Value, json};
 
-use crate::factory::redact::RedactContext;
+use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{Actor, ActorKind};
+use crate::foundry::store::models::{Actor, ActorKind, AgentSlot, SlotRole, SlotStatus};
 use crate::foundry::store::repo::Repo;
+use crate::sanitize::clean;
 use protocol::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, JsonRpcRequest, JsonRpcResponse,
     LineRead, MAX_MCP_LINE_BYTES, initialize_result, parse_request_line, read_bounded_line,
@@ -151,6 +152,9 @@ pub async fn handle_request<D: FoundryDb>(
                     "tools/call 'arguments' must be an object",
                 ));
             }
+            if is_orchestrator_actor(&actor) && tools::TOOL_NAMES.contains(&name) {
+                record_orchestrator_activity(repo, name, redaction).await;
+            }
             match tools::call_tool(name, arguments, repo, actor, redaction, workspace).await {
                 Ok(result) => JsonRpcResponse::ok(id, result),
                 Err((code, msg)) => JsonRpcResponse::err(id, code, msg),
@@ -183,6 +187,123 @@ pub async fn handle_request<D: FoundryDb>(
         other => JsonRpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("unknown method: {other}")),
     };
     Some(resp)
+}
+
+pub fn orchestrator_room_for_tool(tool_name: &str) -> &'static str {
+    if tool_name.starts_with("spec_")
+        || tool_name.starts_with("kb_")
+        || tool_name.starts_with("foundry_idea_")
+    {
+        "ARCHIVES"
+    } else if tool_name.starts_with("sprint_") || tool_name.starts_with("foundry_query_") {
+        "TAVERN"
+    } else if tool_name.starts_with("foundry_pr_") {
+        "DEPOT"
+    } else if tool_name.starts_with("foundry_task_") || tool_name.starts_with("foundry_agent_") {
+        "FORGE"
+    } else {
+        "TAVERN"
+    }
+}
+
+fn is_orchestrator_actor(actor: &Actor) -> bool {
+    actor.id == "orchestrator" || actor.id.starts_with("orchestrator:")
+}
+
+pub async fn record_orchestrator_activity<D: FoundryDb>(
+    repo: &Repo<D>,
+    tool_name: &str,
+    redaction: &RedactContext,
+) {
+    let room = orchestrator_room_for_tool(tool_name);
+    let safe_tool: String = redact(&clean(tool_name), redaction)
+        .into_string()
+        .chars()
+        .take(40)
+        .collect();
+    let activity = format!("Running {safe_tool}");
+    let bubble = format!("mcp: {safe_tool}");
+    let now = repo.now();
+    if let Ok(Some(mut slot)) = repo.get::<AgentSlot>("slot-0").await {
+        slot.status = SlotStatus::Working;
+        slot.room = room.to_string();
+        slot.activity = activity;
+        slot.bubble = Some(bubble);
+        slot.heartbeat_at = Some(now);
+        let _ = repo.put(slot).await;
+    } else {
+        let slot = AgentSlot {
+            id: "slot-0".to_string(),
+            slot_index: 0,
+            dwarf_name: "Balin Copperbrow".to_string(),
+            dwarf_role: "High Thane".to_string(),
+            tech_role: "orchestrator".to_string(),
+            role: SlotRole::for_tech_role("orchestrator"),
+            status: SlotStatus::Working,
+            current_task: None,
+            pid: None,
+            heartbeat_at: Some(now),
+            room: room.to_string(),
+            pos_x: 0,
+            pos_y: 0,
+            activity,
+            mood: "focused".to_string(),
+            last_task: None,
+            prs_merged: 0,
+            repo_id: None,
+            cli: None,
+            model: None,
+            tools: Vec::new(),
+            bubble: Some(bubble),
+            convo_log: Vec::new(),
+        };
+        let _ = repo.put(slot).await;
+    }
+}
+
+#[cfg(test)]
+mod orchestrator_activity_tests {
+    use super::*;
+    use crate::foundry::store::FakeFoundryDb;
+
+    #[tokio::test]
+    async fn mcp_tool_calls_update_orchestrator_slot_zero_room_and_redact() {
+        let db = std::sync::Arc::new(FakeFoundryDb::new());
+        let repo = Repo::new(db);
+        let redaction = RedactContext::default();
+
+        record_orchestrator_activity(&repo, "spec_read", &redaction).await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert_eq!(slot.status, SlotStatus::Working);
+        assert_eq!(slot.room, "ARCHIVES");
+        assert!(slot.activity.contains("spec_read"));
+
+        record_orchestrator_activity(&repo, "foundry_pr_list", &redaction).await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert_eq!(slot.room, "DEPOT");
+
+        record_orchestrator_activity(&repo, "sk-1234567890abcdefghijklmnopqrstuvwxyz", &redaction)
+            .await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert!(!slot.activity.contains("sk-1234567890"));
+
+        record_orchestrator_activity(
+            &repo,
+            "sk-1234\x1b[0m567890abcdefghijklmnopqrstuvwxyz",
+            &redaction,
+        )
+        .await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert!(!slot.activity.contains("sk-1234567890"));
+        assert!(!is_orchestrator_actor(&Actor {
+            kind: ActorKind::Agent,
+            id: "worker:s-1".into(),
+        }));
+        assert!(is_orchestrator_actor(&Actor {
+            kind: ActorKind::Agent,
+            id: "orchestrator:s-1".into(),
+        }));
+    }
 }
 
 pub async fn serve_stdio<D: FoundryDb, R: BufRead, W: Write>(

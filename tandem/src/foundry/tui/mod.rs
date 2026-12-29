@@ -14,9 +14,11 @@ pub mod inspect_overlay;
 pub mod inspector;
 pub mod layout;
 pub mod logs_panel;
+pub mod menu_modal;
 pub mod merge_dialog;
 pub mod personas;
 pub mod prs_panel;
+pub mod quota_modal;
 pub mod right_column;
 pub mod settings;
 pub mod telemetry;
@@ -1354,7 +1356,10 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     _ => DashboardEffect::None,
                 };
                 match effect {
-                    DashboardEffect::Quit => return Ok(()),
+                    DashboardEffect::Quit => {
+                        let _ = execute_save_session(&repo, dash.current_tui_state()).await;
+                        return Ok(());
+                    }
                     DashboardEffect::PersistTuiState(ts) => {
                         let _ = repo.put_tui_state(ts).await;
                     }
@@ -1463,20 +1468,28 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             let _ = repo.put(task).await;
                         }
                     }
+                    DashboardEffect::OpenPrUrl { pr_id } => {
+                        dash.notice = Some(
+                            execute_tui_open_pr(
+                                &repo,
+                                &pr_id,
+                                std::env::consts::OS,
+                                &crate::ui::link::ProcessUrlSpawner,
+                            )
+                            .await,
+                        );
+                    }
                     DashboardEffect::ApprovePr { pr_id } => {
-                        dash.notice = Some(format!(
-                            "Approval for {pr_id} must go through the live review/merge gate as a user action."
-                        ));
+                        dash.notice = Some(execute_tui_approve_pr(&repo, &pr_id).await);
                     }
                     DashboardEffect::MergePr { pr_id } => {
-                        dash.notice = Some(format!(
-                            "Use the Orchestrator CLI /merge or PR merge dialog to gate-check {pr_id}."
-                        ));
+                        let gate = build_live_merge_gate(workspace, &dash.config, &repo, &pr_id).await;
+                        dash.notice =
+                            Some(execute_tui_merge_pr(&repo, &pr_id, gate.as_deref()).await);
                     }
                     DashboardEffect::MergeSet { group } => {
-                        dash.notice = Some(format!(
-                            "Coordinated merge set '{group}': run foundry_pr_merge_set via Orchestrator."
-                        ));
+                        dash.notice =
+                            Some(execute_tui_merge_set(workspace, &dash.config, &repo, &group).await);
                     }
                     DashboardEffect::LinkRepo { path } => {
                         match crate::prs::repos::link_codebase_repo(workspace, Path::new(&path), None) {
@@ -1566,6 +1579,15 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             });
                         }
                     }
+                    DashboardEffect::SaveSession => {
+                        dash.notice = Some(
+                            execute_save_session(&repo, dash.current_tui_state()).await,
+                        );
+                    }
+                    DashboardEffect::UpdateFoundry => {
+                        let _ = execute_save_session(&repo, dash.current_tui_state()).await;
+                        dash.notice = Some(execute_update_foundry(workspace, &repo).await);
+                    }
                     DashboardEffect::ResetFactory => {
                         match clear_factory_logs(&factory_dir.join("logs")) {
                             Ok(count) => {
@@ -1581,6 +1603,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     DashboardEffect::None => {}
                 }
                 if dash.should_quit {
+                    let _ = execute_save_session(&repo, dash.current_tui_state()).await;
                     return Ok(());
                 }
             }
@@ -1610,4 +1633,724 @@ async fn serve_dashboard(_workspace: &Path, _reduced_motion: bool) -> Result<(),
     Err(FoundryTuiError::Db(FoundryDbError::Backend(
         "tandem foundry needs a Unix system".to_string(),
     )))
+}
+
+struct ForgeLiveGateAdapter<D: FoundryDb> {
+    repo: Repo<D>,
+    code_path: PathBuf,
+    remote: crate::prs::remote::Remote,
+}
+
+impl<D: FoundryDb + 'static> crate::mcp::foundry_prs::LiveMergeGate for ForgeLiveGateAdapter<D> {
+    fn merge_state(
+        &self,
+        pr_number: u64,
+    ) -> Result<crate::foundry::forge::MergeState, crate::foundry::forge::ForgeError> {
+        match self.remote.provider {
+            crate::prs::VcsProvider::GitHub => forge::ForgeClient::merge_state(
+                &GhCli::system(self.code_path.clone(), self.remote.clone()),
+                pr_number,
+            ),
+            crate::prs::VcsProvider::GitLab => forge::ForgeClient::merge_state(
+                &GlabCli::system(self.code_path.clone(), self.remote.clone()),
+                pr_number,
+            ),
+        }
+    }
+
+    fn list_checks(
+        &self,
+        head_sha: &str,
+    ) -> Result<Vec<crate::foundry::forge::Check>, crate::foundry::forge::ForgeError> {
+        match self.remote.provider {
+            crate::prs::VcsProvider::GitHub => forge::ForgeClient::list_checks(
+                &GhCli::system(self.code_path.clone(), self.remote.clone()),
+                head_sha,
+            ),
+            crate::prs::VcsProvider::GitLab => forge::ForgeClient::list_checks(
+                &GlabCli::system(self.code_path.clone(), self.remote.clone()),
+                head_sha,
+            ),
+        }
+    }
+
+    fn merge_pr(
+        &self,
+        pr_number: u64,
+        head_sha: &str,
+        force: bool,
+    ) -> Result<(), crate::foundry::forge::ForgeError> {
+        if force {
+            return Err(crate::foundry::forge::ForgeError::InvalidInput(
+                "force merge is not permitted from quick TUI action",
+            ));
+        }
+        let rt = tokio::runtime::Handle::try_current()
+            .map_err(|_| crate::foundry::forge::ForgeError::Cli("no async runtime"))?;
+        let state = crate::mcp::foundry_prs::LiveMergeGate::merge_state(self, pr_number)?;
+        if !state.open
+            || state.draft
+            || state.blocked
+            || state.mergeable != crate::foundry::forge::Mergeable::Yes
+            || state.head_sha != head_sha
+            || state.review != crate::foundry::forge::ReviewDecision::Approved
+        {
+            return Err(crate::foundry::forge::ForgeError::InvalidInput(
+                "live forge gate rejected merge",
+            ));
+        }
+        let checks = crate::mcp::foundry_prs::LiveMergeGate::list_checks(self, head_sha)?;
+        let ci = crate::foundry::forge::summarize(&checks).status;
+        if ci != crate::prs::CiStatus::Passed {
+            return Err(crate::foundry::forge::ForgeError::InvalidInput(
+                "live CI checks have not passed",
+            ));
+        }
+        let evidence = crate::prs::gated_merge::MergeGateEvidence {
+            provider: self.remote.provider,
+            pr_number,
+            head_sha: state.head_sha,
+            review_rounds: 1,
+            open_review_issues: 0,
+            ci_status: ci,
+            staging_status: crate::prs::gated_merge::StagingGate::NotConfigured,
+        };
+        tokio::task::block_in_place(|| {
+            rt.block_on(async {
+                match self.remote.provider {
+                    crate::prs::VcsProvider::GitHub => forge::ForgeClient::merge_pr(
+                        &GhCli::system(self.code_path.clone(), self.remote.clone()),
+                        &self.repo,
+                        &evidence,
+                    )
+                    .await
+                    .map(|_| ()),
+                    crate::prs::VcsProvider::GitLab => forge::ForgeClient::merge_pr(
+                        &GlabCli::system(self.code_path.clone(), self.remote.clone()),
+                        &self.repo,
+                        &evidence,
+                    )
+                    .await
+                    .map(|_| ()),
+                }
+            })
+        })
+    }
+}
+
+async fn build_live_merge_gate<D: FoundryDb + 'static>(
+    workspace: &Path,
+    config: &FactoryConfig,
+    repo: &Repo<D>,
+    pr_id: &str,
+) -> Option<Box<dyn crate::mcp::foundry_prs::LiveMergeGate>> {
+    let pr = repo.get::<PullRequestRecord>(pr_id).await.ok()??;
+    let code_path = if let Some(ref rid) = pr.repo_id
+        && let Ok(Some(rec)) = repo.get::<RepoRecord>(rid).await
+    {
+        let candidate = PathBuf::from(&rec.path);
+        if candidate.is_absolute() {
+            candidate
+        } else {
+            workspace.join(candidate)
+        }
+    } else {
+        workspace.to_path_buf()
+    };
+    let remote = forge::select(config, &code_path).ok()?;
+    Some(Box::new(ForgeLiveGateAdapter {
+        repo: repo.clone(),
+        code_path,
+        remote,
+    }))
+}
+
+fn agent_session_active() -> bool {
+    crate::factory::approval::AGENT_ENV_VARS
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|v| !v.trim().is_empty()))
+}
+
+pub async fn execute_tui_open_pr<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+    platform: &str,
+    spawner: &dyn crate::ui::link::UrlSpawner,
+) -> String {
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    };
+    let Ok(Some(pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
+        return format!("PR {pr_id} not found.");
+    };
+    match crate::ui::link::open_pr_url(&pr.url, platform, spawner) {
+        Ok(()) => {
+            let _ = repo
+                .audit(
+                    user,
+                    "foundry.pr.open_url",
+                    pr_id,
+                    json!({ "pr_number": pr.pr_number }),
+                )
+                .await;
+            format!("Opened PR #{} in browser.", pr.pr_number)
+        }
+        Err(err) => {
+            let _ = repo
+                .audit(
+                    user,
+                    "foundry.pr.open_url_denied",
+                    pr_id,
+                    json!({ "reason": err.to_string() }),
+                )
+                .await;
+            format!("Refused PR #{} link: {err}", pr.pr_number)
+        }
+    }
+}
+
+pub async fn execute_tui_approve_pr<D: FoundryDb>(repo: &Repo<D>, pr_id: &str) -> String {
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    };
+    if agent_session_active() {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.approve_denied",
+                pr_id,
+                json!({ "reason": "agent_env" }),
+            )
+            .await;
+        return "PR approval requires a direct user session (not an agent terminal).".to_string();
+    }
+    let Ok(Some(mut pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
+        return format!("PR {pr_id} not found.");
+    };
+    if pr.state != PrState::Open {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.approve_denied",
+                pr_id,
+                json!({ "reason": "not_open", "state": format!("{:?}", pr.state) }),
+            )
+            .await;
+        return format!(
+            "PR #{} is {:?}; only open PRs can be approved.",
+            pr.pr_number, pr.state
+        );
+    }
+    pr.review_status = "APPROVED".to_string();
+    if let Err(err) = repo.put(pr.clone()).await {
+        return format!("Approve failed for PR #{}: {err}", pr.pr_number);
+    }
+    let _ = repo
+        .audit(
+            user,
+            "foundry.pr.approve",
+            pr_id,
+            json!({ "pr_number": pr.pr_number, "head_sha": pr.head_sha }),
+        )
+        .await;
+    format!("Approved PR #{} (recorded as user action).", pr.pr_number)
+}
+
+async fn validate_pr_for_merge<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr: &PullRequestRecord,
+    gate: &dyn crate::mcp::foundry_prs::LiveMergeGate,
+    user: &Actor,
+) -> Result<String, String> {
+    if pr.state != PrState::Open {
+        return Err(format!(
+            "PR #{} is {:?}; cannot merge.",
+            pr.pr_number, pr.state
+        ));
+    }
+    let state = match gate.merge_state(pr.pr_number) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = repo
+                .audit(
+                    user.clone(),
+                    "foundry.pr.merge_denied",
+                    &pr.id,
+                    json!({ "reason": "forge_error", "error": err.to_string() }),
+                )
+                .await;
+            return Err(format!("Merge failed checking PR #{}: {err}", pr.pr_number));
+        }
+    };
+    if !state.open
+        || state.draft
+        || state.blocked
+        || state.mergeable != crate::foundry::forge::Mergeable::Yes
+    {
+        let _ = repo
+            .audit(
+                user.clone(),
+                "foundry.pr.merge_denied",
+                &pr.id,
+                json!({
+                    "reason": "not_mergeable",
+                    "open": state.open,
+                    "draft": state.draft,
+                    "blocked": state.blocked,
+                    "mergeable": format!("{:?}", state.mergeable),
+                }),
+            )
+            .await;
+        return Err(format!(
+            "Merge blocked for PR #{}: open={} draft={} blocked={} mergeable={:?}.",
+            pr.pr_number, state.open, state.draft, state.blocked, state.mergeable
+        ));
+    }
+    if state.head_sha != pr.head_sha {
+        let _ = repo
+            .audit(
+                user.clone(),
+                "foundry.pr.merge_denied",
+                &pr.id,
+                json!({ "reason": "stale_head_sha", "expected": pr.head_sha, "actual": state.head_sha }),
+            )
+            .await;
+        return Err(format!(
+            "Merge blocked for PR #{}: head SHA moved (stale).",
+            pr.pr_number
+        ));
+    }
+    let checks = match gate.list_checks(&state.head_sha) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = repo
+                .audit(
+                    user.clone(),
+                    "foundry.pr.merge_denied",
+                    &pr.id,
+                    json!({ "reason": "checks_error", "error": err.to_string() }),
+                )
+                .await;
+            return Err(format!(
+                "Merge failed listing checks for PR #{}: {err}",
+                pr.pr_number
+            ));
+        }
+    };
+    let ci = crate::foundry::forge::summarize(&checks).status;
+    let review_ok = state.review == crate::foundry::forge::ReviewDecision::Approved;
+    if ci != crate::prs::CiStatus::Passed || !review_ok {
+        let _ = repo
+            .audit(
+                user.clone(),
+                "foundry.pr.merge_denied",
+                &pr.id,
+                json!({ "reason": "gates_unmet", "ci": format!("{ci:?}"), "review": format!("{:?}", state.review) }),
+            )
+            .await;
+        return Err(format!(
+            "Merge blocked for PR #{}: CI={ci:?} review={:?}.",
+            pr.pr_number, state.review
+        ));
+    }
+    Ok(state.head_sha)
+}
+
+pub async fn execute_tui_merge_pr<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+    gate: Option<&dyn crate::mcp::foundry_prs::LiveMergeGate>,
+) -> String {
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    };
+    if agent_session_active() {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.merge_denied",
+                pr_id,
+                json!({ "reason": "agent_env" }),
+            )
+            .await;
+        return "PR merge requires a direct user session (not an agent terminal).".to_string();
+    }
+    let Ok(Some(mut pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
+        return format!("PR {pr_id} not found.");
+    };
+    let Some(gate) = gate else {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.merge_denied",
+                pr_id,
+                json!({ "reason": "forge_unavailable" }),
+            )
+            .await;
+        return format!(
+            "Merge blocked for PR #{}: no live forge gate available.",
+            pr.pr_number
+        );
+    };
+    let head_sha = match validate_pr_for_merge(repo, &pr, gate, &user).await {
+        Ok(sha) => sha,
+        Err(msg) => return msg,
+    };
+    let _ = repo
+        .audit(
+            user.clone(),
+            "foundry.pr.merge",
+            pr_id,
+            json!({ "pr_number": pr.pr_number, "head_sha": head_sha, "phase": "pre_merge" }),
+        )
+        .await;
+    if let Err(err) = gate.merge_pr(pr.pr_number, &head_sha, false) {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.merge_failed",
+                pr_id,
+                json!({ "error": err.to_string() }),
+            )
+            .await;
+        return format!("Merge failed for PR #{}: {err}", pr.pr_number);
+    }
+    pr.state = PrState::Merged;
+    pr.ci_status = "PASS".to_string();
+    let _ = repo.put(pr.clone()).await;
+    let _ = repo
+        .audit(
+            user,
+            "foundry.pr.merge",
+            pr_id,
+            json!({ "pr_number": pr.pr_number, "head_sha": head_sha, "phase": "completed" }),
+        )
+        .await;
+    format!(
+        "Merged PR #{} at {}.",
+        pr.pr_number,
+        &head_sha[..head_sha.len().min(7)]
+    )
+}
+
+async fn execute_tui_merge_set<D: FoundryDb + 'static>(
+    workspace: &Path,
+    config: &FactoryConfig,
+    repo: &Repo<D>,
+    group: &str,
+) -> String {
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    };
+    let Ok(mut prs) = repo.list::<PullRequestRecord>().await else {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.merge_set_denied",
+                group,
+                json!({ "reason": "store_error" }),
+            )
+            .await;
+        return format!("Could not read PRs for merge set '{group}'.");
+    };
+    prs.retain(|pr| pr.state == PrState::Open && pr.merge_set.as_deref() == Some(group));
+    prs.sort_by_key(|pr| (pr.merge_order.unwrap_or(999), pr.pr_number));
+    if prs.is_empty() {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.merge_set_denied",
+                group,
+                json!({ "reason": "empty" }),
+            )
+            .await;
+        return format!("No open PRs in merge set '{group}'.");
+    }
+    // Pre-validate every PR in the set before merging any PR.
+    let mut gates = Vec::with_capacity(prs.len());
+    for pr in &prs {
+        let Some(gate) = build_live_merge_gate(workspace, config, repo, &pr.id).await else {
+            return format!(
+                "Merge set '{group}' blocked before merge: no live forge gate for PR #{}.",
+                pr.pr_number
+            );
+        };
+        if let Err(msg) = validate_pr_for_merge(repo, pr, gate.as_ref(), &user).await {
+            return format!("Merge set '{group}' blocked before merge: {msg}");
+        }
+        gates.push(gate);
+    }
+    let mut merged = Vec::new();
+    for (pr, gate) in prs.into_iter().zip(gates) {
+        let msg = execute_tui_merge_pr(repo, &pr.id, Some(gate.as_ref())).await;
+        if msg.starts_with("Merged PR #") {
+            merged.push(format!("#{}", pr.pr_number));
+        } else {
+            return format!(
+                "Merge set '{group}' stopped after [{}]: {msg}",
+                merged.join(", ")
+            );
+        }
+    }
+    format!("Merge set '{group}' merged: {}.", merged.join(", "))
+}
+
+pub async fn execute_save_session<D: FoundryDb>(
+    repo: &Repo<D>,
+    tui_state: FoundryTuiState,
+) -> String {
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    };
+    match repo.put_tui_state(tui_state).await {
+        Ok(()) => {
+            let _ = repo
+                .audit(
+                    user,
+                    "foundry.session.save",
+                    "tui_state",
+                    json!({ "ok": true }),
+                )
+                .await;
+            "Session saved (TUI state flushed to store).".to_string()
+        }
+        Err(err) => {
+            let _ = repo
+                .audit(
+                    user,
+                    "foundry.session.save_failed",
+                    "tui_state",
+                    json!({ "error": err.to_string() }),
+                )
+                .await;
+            format!("Session save failed: {err}")
+        }
+    }
+}
+
+pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<D>) -> String {
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "user".to_string(),
+    };
+    if agent_session_active() {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.update_denied",
+                "run.sh",
+                json!({ "reason": "agent_env" }),
+            )
+            .await;
+        return "Update requires a direct user session (not an agent terminal).".to_string();
+    }
+    let _ = repo
+        .audit(
+            user.clone(),
+            "foundry.update.started",
+            "run.sh",
+            json!({ "mode": "fetch-only" }),
+        )
+        .await;
+    let msg = match crate::ui::link::run_workspace_update_check(workspace).await {
+        Ok(true) => {
+            "Foundry & tandem update check completed. Restart if a newer version was installed."
+                .to_string()
+        }
+        Ok(false) => "Update check failed (non-zero exit).".to_string(),
+        Err(err) => format!("Update failed: {err}"),
+    };
+    let _ = repo
+        .audit(
+            user,
+            "foundry.update.finished",
+            "run.sh",
+            json!({ "message": &msg }),
+        )
+        .await;
+    msg
+}
+
+#[cfg(test)]
+mod tui_pr_action_tests {
+    use super::*;
+    use crate::foundry::forge::{Check, ForgeError, MergeState, ReviewDecision};
+    use crate::foundry::store::FakeFoundryDb;
+    use crate::prs::CiStatus;
+    use std::sync::Mutex;
+
+    struct RecordingSpawner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl crate::ui::link::UrlSpawner for RecordingSpawner {
+        fn spawn(&self, _program: &str, args: &[&str]) -> std::io::Result<()> {
+            self.calls.lock().unwrap().push(args.join(" "));
+            Ok(())
+        }
+    }
+
+    struct StubGate {
+        state: MergeState,
+        checks: Vec<Check>,
+    }
+
+    impl crate::mcp::foundry_prs::LiveMergeGate for StubGate {
+        fn merge_state(&self, _pr: u64) -> Result<MergeState, ForgeError> {
+            Ok(self.state.clone())
+        }
+        fn list_checks(&self, _sha: &str) -> Result<Vec<Check>, ForgeError> {
+            Ok(self.checks.clone())
+        }
+        fn merge_pr(&self, _pr: u64, _sha: &str, _force: bool) -> Result<(), ForgeError> {
+            Ok(())
+        }
+    }
+
+    fn open_pr(id: &str, num: u64, url: &str) -> PullRequestRecord {
+        PullRequestRecord {
+            id: id.into(),
+            task: None,
+            provider: crate::foundry::store::models::VcsProvider::Github,
+            pr_number: num,
+            url: url.into(),
+            head_branch: "feature/x".into(),
+            head_sha: "a".repeat(40),
+            ci_status: "PASS".into(),
+            review_status: "PENDING".into(),
+            staging_status: "PENDING".into(),
+            state: PrState::Open,
+            review_rounds: 0,
+            open_review_issues: None,
+            waiting_ci_since: None,
+            title: None,
+            author: None,
+            repo_id: None,
+            room_id: None,
+            merge_set: None,
+            merge_order: None,
+            additions: 1,
+            deletions: 0,
+            diff_preview: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn open_pr_url_rejects_malicious_urls_and_allows_valid_pr() {
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        repo.put(open_pr("bad", 1, "javascript:alert(1)"))
+            .await
+            .unwrap();
+        repo.put(open_pr("good", 42, "https://github.com/org/repo/pull/42"))
+            .await
+            .unwrap();
+        let spawner = RecordingSpawner {
+            calls: Mutex::new(Vec::new()),
+        };
+
+        let denied = execute_tui_open_pr(&repo, "bad", "macos", &spawner).await;
+        assert!(denied.contains("Refused"));
+        assert!(spawner.calls.lock().unwrap().is_empty());
+
+        let allowed = execute_tui_open_pr(&repo, "good", "macos", &spawner).await;
+        assert!(allowed.contains("Opened PR #42"));
+        assert_eq!(
+            *spawner.calls.lock().unwrap(),
+            vec!["https://github.com/org/repo/pull/42"]
+        );
+    }
+
+    #[tokio::test]
+    async fn approve_and_merge_enforce_user_audit_and_live_gates() {
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        repo.put(open_pr("pr-1", 7, "https://github.com/org/repo/pull/7"))
+            .await
+            .unwrap();
+
+        let approved = execute_tui_approve_pr(&repo, "pr-1").await;
+        assert!(approved.contains("Approved PR #7"));
+        let pr = repo
+            .get::<PullRequestRecord>("pr-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pr.review_status, "APPROVED");
+
+        let stale = StubGate {
+            state: MergeState {
+                open: true,
+                draft: false,
+                mergeable: crate::foundry::forge::Mergeable::Yes,
+                blocked: false,
+                head_sha: "b".repeat(40),
+                review: ReviewDecision::Approved,
+            },
+            checks: vec![],
+        };
+        let blocked = execute_tui_merge_pr(&repo, "pr-1", Some(&stale)).await;
+        assert!(blocked.contains("stale"));
+
+        let failing_ci = StubGate {
+            state: MergeState {
+                open: true,
+                draft: false,
+                mergeable: crate::foundry::forge::Mergeable::Yes,
+                blocked: false,
+                head_sha: "a".repeat(40),
+                review: ReviewDecision::Approved,
+            },
+            checks: vec![Check {
+                id: "1".into(),
+                run_id: "1".into(),
+                name: "ci".into(),
+                workflow: "ci".into(),
+                status: CiStatus::Failed,
+                conclusion: Some("failure".into()),
+                failure: None,
+                started_at: None,
+                completed_at: None,
+                url: String::new(),
+            }],
+        };
+        let blocked_ci = execute_tui_merge_pr(&repo, "pr-1", Some(&failing_ci)).await;
+        assert!(blocked_ci.contains("Merge blocked"));
+
+        let green = StubGate {
+            state: MergeState {
+                open: true,
+                draft: false,
+                mergeable: crate::foundry::forge::Mergeable::Yes,
+                blocked: false,
+                head_sha: "a".repeat(40),
+                review: ReviewDecision::Approved,
+            },
+            checks: vec![Check {
+                id: "1".into(),
+                run_id: "1".into(),
+                name: "ci".into(),
+                workflow: "ci".into(),
+                status: CiStatus::Passed,
+                conclusion: Some("success".into()),
+                failure: None,
+                started_at: None,
+                completed_at: None,
+                url: String::new(),
+            }],
+        };
+        let merged = execute_tui_merge_pr(&repo, "pr-1", Some(&green)).await;
+        assert!(merged.contains("Merged PR #7"));
+        assert_eq!(
+            repo.get::<PullRequestRecord>("pr-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            PrState::Merged
+        );
+    }
 }

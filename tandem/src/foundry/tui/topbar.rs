@@ -12,6 +12,7 @@ pub const TOPBAR_ROWS: u16 = 2;
 
 pub const HIT_REPO_SCOPE: usize = 11_000;
 pub const HIT_TAB_BASE: usize = 11_100;
+pub const HIT_MENU_BUTTON: usize = 11_150;
 pub const HIT_RUN_PAUSE: usize = 11_200;
 pub const HIT_SETTINGS: usize = 11_201;
 
@@ -120,7 +121,13 @@ pub fn render_topbar(area: Rect, buf: &mut Buffer, state: &TopbarState<'_>, hits
     }
 
     let mut x = area.x + 1;
-    let brand = "╔═ FOUNDRY ═╗";
+    let ascii = std::env::var("TANDEM_ASCII").is_ok_and(|v| v == "1");
+    let wide = area.width >= 96;
+    let brand = if wide {
+        "╔═ FOUNDRY ═╗"
+    } else {
+        "FOUNDRY"
+    };
     buf.set_stringn(
         x,
         area.y,
@@ -131,16 +138,91 @@ pub fn render_topbar(area: Rect, buf: &mut Buffer, state: &TopbarState<'_>, hits
             .fg(p.amber)
             .add_modifier(Modifier::BOLD),
     );
-    x = x.saturating_add(brand.chars().count() as u16 + 2);
+    x = x.saturating_add(brand.chars().count() as u16 + 1);
+
+    let total_queries = state.pending_queries + state.processing_queries;
+    let menu_label = if ascii {
+        if total_queries > 0 {
+            format!("[= MENU ({total_queries})]")
+        } else {
+            "[= MENU]".to_string()
+        }
+    } else if total_queries > 0 {
+        format!("[☰ MENU ({total_queries})]")
+    } else {
+        "[☰ MENU]".to_string()
+    };
+    let menu_w = menu_label.chars().count() as u16;
+    if x + menu_w < area.right() {
+        let mut menu_style = Style::default()
+            .bg(p.bg_elevated)
+            .fg(if state.pending_queries > 0 {
+                p.amber
+            } else {
+                p.cyan
+            })
+            .add_modifier(Modifier::BOLD);
+        if state.focused {
+            menu_style = menu_style.add_modifier(Modifier::UNDERLINED);
+        }
+        buf.set_stringn(x, area.y, &menu_label, usize::from(menu_w), menu_style);
+        hits.push(Rect::new(x, area.y, menu_w, 1), Hit::Row(HIT_MENU_BUTTON));
+        x = x.saturating_add(menu_w + 1);
+    }
+
+    let right_settings = if wide {
+        if ascii {
+            "[SETTINGS]"
+        } else {
+            "[⚙ SETTINGS]"
+        }
+    } else if ascii {
+        "[CFG]"
+    } else {
+        "[⚙]"
+    };
+    let right_run = if wide {
+        if state.running {
+            "[RUNNING]"
+        } else {
+            "[PAUSED]"
+        }
+    } else if state.running {
+        "[RUN]"
+    } else {
+        "[HOLD]"
+    };
+    let settings_w = right_settings.chars().count() as u16;
+    let run_w = right_run.chars().count() as u16;
+    let right_reserve = settings_w + run_w + 3;
+    let nav_limit = area.right().saturating_sub(right_reserve);
+
+    let crumb = format!("· {}", state.active_tab.as_str());
+    let crumb_w = crumb.chars().count() as u16;
+    if x + crumb_w <= nav_limit {
+        buf.set_stringn(
+            x,
+            area.y,
+            &crumb,
+            usize::from(crumb_w),
+            Style::default()
+                .bg(p.bg_header)
+                .fg(p.amber)
+                .add_modifier(Modifier::BOLD),
+        );
+        x = x.saturating_add(crumb_w + 2);
+    }
 
     let scoped = state.repo_scope != "ALL";
     let scope_text = if scoped {
         format!("[REPO: {}]", clean(state.repo_scope))
-    } else {
+    } else if wide {
         format!("[REPO: ALL ({})]", state.repo_count)
+    } else {
+        format!("[ALL:{}]", state.repo_count)
     };
     let scope_w = scope_text.chars().count() as u16;
-    if x + scope_w + 1 < area.right() {
+    if x + scope_w <= nav_limit {
         let scope_style = if scoped {
             Style::default()
                 .bg(p.bg_void)
@@ -151,58 +233,6 @@ pub fn render_topbar(area: Rect, buf: &mut Buffer, state: &TopbarState<'_>, hits
         };
         buf.set_stringn(x, area.y, &scope_text, usize::from(scope_w), scope_style);
         hits.push(Rect::new(x, area.y, scope_w, 1), Hit::Row(HIT_REPO_SCOPE));
-        x = x.saturating_add(scope_w + 2);
-    }
-
-    let right_settings = "[⚙ SETTINGS]";
-    let right_run = if state.running {
-        "[RUNNING]"
-    } else {
-        "[PAUSED]"
-    };
-    let settings_w = right_settings.chars().count() as u16;
-    let run_w = right_run.chars().count() as u16;
-    let right_reserve = settings_w + run_w + 3;
-    let nav_limit = area.right().saturating_sub(right_reserve);
-
-    for (idx, tab) in FoundryTab::NAV.into_iter().enumerate() {
-        let active = state.active_tab == tab;
-        let label = if tab == FoundryTab::Queries {
-            let total = state.pending_queries + state.processing_queries;
-            if total > 0 {
-                format!("{}({total})", tab.nav_label())
-            } else {
-                tab.nav_label().to_string()
-            }
-        } else {
-            tab.nav_label().to_string()
-        };
-        let w = label.chars().count() as u16;
-        if x + w > nav_limit {
-            break;
-        }
-        let style = if active {
-            let mut s = Style::default()
-                .bg(p.bg_void)
-                .fg(p.amber)
-                .add_modifier(Modifier::BOLD);
-            if state.focused {
-                s = s.add_modifier(Modifier::UNDERLINED);
-            }
-            s
-        } else if tab == FoundryTab::Queries && state.pending_queries > 0 {
-            Style::default()
-                .bg(p.bg_header)
-                .fg(p.amber)
-                .add_modifier(Modifier::BOLD)
-        } else if tab == FoundryTab::Queries && state.processing_queries > 0 {
-            Style::default().bg(p.bg_header).fg(p.cyan)
-        } else {
-            Style::default().bg(p.bg_header).fg(p.slate)
-        };
-        buf.set_stringn(x, area.y, &label, usize::from(w), style);
-        hits.push(Rect::new(x, area.y, w, 1), Hit::Row(HIT_TAB_BASE + idx));
-        x = x.saturating_add(w + 1);
     }
 
     if area.right() > settings_w + 1 {

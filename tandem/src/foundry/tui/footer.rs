@@ -64,6 +64,114 @@ pub fn total_tokens(snapshot: &Snapshot) -> u64 {
         .fold(0, |sum, run| sum.saturating_add(run.tokens_used))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderQuotaRow {
+    pub label: String,
+    pub tokens: u64,
+    pub cost_usd: f64,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentQuotaRow {
+    pub name: String,
+    pub room: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuotaBreakdown {
+    pub used: u64,
+    pub limit: Option<u64>,
+    pub total_cost_usd: f64,
+    pub providers: Vec<ProviderQuotaRow>,
+    pub agents: Vec<AgentQuotaRow>,
+}
+
+pub fn quota_breakdown(
+    snapshot: &Snapshot,
+    config: &crate::foundry::config::FactoryConfig,
+    budget: &BudgetConfig,
+) -> QuotaBreakdown {
+    let mut claude_tok = 0u64;
+    let mut claude_usd = 0.0f64;
+    let mut gemini_tok = 0u64;
+    let mut gemini_usd = 0.0f64;
+    let mut agy_tok = 0u64;
+    let mut by_agent: BTreeMap<(String, String), u64> = BTreeMap::new();
+
+    for run in snapshot.runs.values() {
+        let tok = run.tokens_used;
+        let cost = if run.cost_usd.is_finite() && run.cost_usd > 0.0 {
+            run.cost_usd
+        } else {
+            0.0
+        };
+        match run.route.as_deref() {
+            Some("agy") => {
+                agy_tok = agy_tok.saturating_add(tok);
+            }
+            Some("sdk") => {
+                gemini_tok = gemini_tok.saturating_add(tok);
+                gemini_usd += cost;
+            }
+            _ => {
+                claude_tok = claude_tok.saturating_add(tok);
+                claude_usd += cost;
+            }
+        }
+        let slot = snapshot.slots.values().find(|s| {
+            s.current_task.as_deref() == Some(run.task.as_str())
+                || s.last_task.as_deref() == Some(run.task.as_str())
+        });
+        let name = slot.map(|s| s.dwarf_name.clone()).unwrap_or_else(|| {
+            crate::factory::redact::redact(
+                &crate::sanitize::clean(&run.task),
+                &crate::factory::redact::RedactContext::default(),
+            )
+            .into_string()
+        });
+        let room = slot.map(|s| s.room.clone()).unwrap_or_else(|| "—".into());
+        let entry = by_agent.entry((name, room)).or_insert(0);
+        *entry = entry.saturating_add(tok);
+    }
+
+    let mut agents: Vec<AgentQuotaRow> = by_agent
+        .into_iter()
+        .map(|((name, room), tokens)| AgentQuotaRow { name, room, tokens })
+        .collect();
+    agents.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
+
+    QuotaBreakdown {
+        used: claude_tok
+            .saturating_add(gemini_tok)
+            .saturating_add(agy_tok),
+        limit: budget.token_limit.filter(|&l| l > 0),
+        total_cost_usd: claude_usd + gemini_usd,
+        providers: vec![
+            ProviderQuotaRow {
+                label: "Claude (SDK)".into(),
+                tokens: claude_tok,
+                cost_usd: claude_usd,
+                enabled: true,
+            },
+            ProviderQuotaRow {
+                label: "Gemini (SDK)".into(),
+                tokens: gemini_tok,
+                cost_usd: gemini_usd,
+                enabled: config.gemini_sdk_enabled,
+            },
+            ProviderQuotaRow {
+                label: "Gemini (agy)".into(),
+                tokens: agy_tok,
+                cost_usd: 0.0,
+                enabled: config.agy_enabled,
+            },
+        ],
+        agents,
+    }
+}
+
 pub struct FooterLine {
     pub text: String,
     pub style: Style,

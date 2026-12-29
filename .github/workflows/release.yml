@@ -40,6 +40,7 @@ jobs:
               "sidecar",
               "sidecar-antigravity",
               "tandem-ubuntu",
+              "tandem-macos",
               "coverage",
             ];
             const raw = execFileSync("gh", ["api", "--paginate", "--slurp", `repos/${repo}/commits/${sha}/check-runs?per_page=100`], { encoding: "utf8" });

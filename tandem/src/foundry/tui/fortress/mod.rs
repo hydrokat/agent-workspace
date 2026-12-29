@@ -6,6 +6,8 @@ pub mod pathfind;
 pub mod render;
 pub mod sim;
 
+pub use floor6::{Floor6Animator, Floor6State, FoundryRoom, render_floor6};
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};

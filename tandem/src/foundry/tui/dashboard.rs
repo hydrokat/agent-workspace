@@ -17,23 +17,25 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::app::Snapshot;
-use super::footer::BudgetConfig;
+use super::footer::{BudgetConfig, quota_breakdown};
 use super::fortress::floor6::{
-    Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6,
+    Floor6Animator, Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6,
 };
 use super::inspector::{HIT_INSP_PRIMARY, HIT_INSP_SECONDARY, render_inspector};
 use super::logs_panel::{LogLevel, LogRing, render_logs};
+use super::menu_modal::{MenuAction, MenuModal};
+use super::quota_modal::{QuotaModal, QuotaModalAction};
 use super::right_column::{
-    HIT_AGENT_BASE, HIT_REPO_BASE, HIT_TELEM_SPEC, HIT_TELEM_SPRINT, HIT_TELEM_TASK,
+    HIT_AGENT_BASE, HIT_REPO_BASE, HIT_TELEM_SPEC, HIT_TELEM_SPRINT, HIT_TELEM_TASK, HIT_TELEM_TOK,
     InspectorTarget, RightColumnState, render_overview,
 };
 use super::telemetry::HostMetrics;
 use super::theme::ThemeName;
 use super::topbar::{
-    FoundryTab, HIT_REPO_SCOPE, HIT_RUN_PAUSE, HIT_SETTINGS, HIT_TAB_BASE, TOPBAR_ROWS,
-    TopbarState, render_topbar,
+    FoundryTab, HIT_MENU_BUTTON, HIT_REPO_SCOPE, HIT_RUN_PAUSE, HIT_SETTINGS, HIT_TAB_BASE,
+    TOPBAR_ROWS, TopbarState, render_topbar,
 };
-use super::views::prs::{filtered_prs, render_prs};
+use super::views::prs::{HIT_PR_LINK_BASE, filtered_prs, render_prs};
 use super::views::queries::{QueriesViewState, QueryFilter, filtered_queries, render_queries};
 use super::views::settings_tab::{SETTINGS_ROWS, SettingsTabState, render_settings_tab};
 use super::views::specs::render_specs;
@@ -99,6 +101,9 @@ pub enum DashboardEffect {
         task_id: String,
         next: TaskStatus,
     },
+    OpenPrUrl {
+        pr_id: String,
+    },
     ApprovePr {
         pr_id: String,
     },
@@ -114,6 +119,8 @@ pub enum DashboardEffect {
     SaveGeminiKey(String),
     ClearGeminiKey,
     ToggleAgyProvider(bool),
+    SaveSession,
+    UpdateFoundry,
     ResetFactory,
 }
 
@@ -154,12 +161,15 @@ impl std::fmt::Debug for DashboardEffect {
                 .field("task_id", task_id)
                 .field("next", next)
                 .finish(),
+            Self::OpenPrUrl { pr_id } => f.debug_struct("OpenPrUrl").field("pr_id", pr_id).finish(),
             Self::ApprovePr { pr_id } => f.debug_struct("ApprovePr").field("pr_id", pr_id).finish(),
             Self::MergePr { pr_id } => f.debug_struct("MergePr").field("pr_id", pr_id).finish(),
             Self::MergeSet { group } => f.debug_struct("MergeSet").field("group", group).finish(),
             Self::LinkRepo { path } => f.debug_struct("LinkRepo").field("path", path).finish(),
             Self::ClearGeminiKey => f.write_str("ClearGeminiKey"),
             Self::ToggleAgyProvider(v) => f.debug_tuple("ToggleAgyProvider").field(v).finish(),
+            Self::SaveSession => f.write_str("SaveSession"),
+            Self::UpdateFoundry => f.write_str("UpdateFoundry"),
             Self::ResetFactory => f.write_str("ResetFactory"),
         }
     }
@@ -201,6 +211,9 @@ pub struct FoundryDashboard {
     pub confirm_input: String,
     pub notice: Option<String>,
     pub pr_diff_preview: Option<String>,
+    pub menu_modal: Option<MenuModal>,
+    pub quota_modal: Option<QuotaModal>,
+    pub floor_animator: Floor6Animator,
     pub tick: u64,
     pub should_quit: bool,
     pub hits: HitMap,
@@ -209,7 +222,6 @@ pub struct FoundryDashboard {
 impl FoundryDashboard {
     pub fn new(config: FactoryConfig, reduced_motion: bool) -> Self {
         let theme = ThemeName::from_name(&config.theme).unwrap_or(ThemeName::Foundry);
-        let _ = reduced_motion;
         Self {
             snapshot: Snapshot::default(),
             show_bubbles: config.show_bubbles,
@@ -246,6 +258,9 @@ impl FoundryDashboard {
             confirm_input: String::new(),
             notice: None,
             pr_diff_preview: None,
+            menu_modal: None,
+            quota_modal: None,
+            floor_animator: Floor6Animator::new(reduced_motion),
             tick: 0,
             should_quit: false,
             hits: HitMap::default(),
@@ -448,6 +463,8 @@ impl FoundryDashboard {
     pub fn tick(&mut self) {
         if self.running {
             self.tick = self.tick.wrapping_add(1);
+            self.floor_animator.sync_snapshot(&self.snapshot);
+            self.floor_animator.step();
         }
     }
 
@@ -498,7 +515,39 @@ impl FoundryDashboard {
             return effect;
         }
 
+        if let Some(modal) = self.quota_modal.as_mut() {
+            return match modal.handle_key(key) {
+                QuotaModalAction::None => DashboardEffect::None,
+                QuotaModalAction::Close => {
+                    self.quota_modal = None;
+                    DashboardEffect::None
+                }
+            };
+        }
+
+        if let Some(modal) = self.menu_modal.as_mut() {
+            return match modal.handle_key(key) {
+                MenuAction::None => DashboardEffect::None,
+                MenuAction::Close => {
+                    self.menu_modal = None;
+                    DashboardEffect::None
+                }
+                MenuAction::Select(tab) => {
+                    self.menu_modal = None;
+                    self.set_tab(tab)
+                }
+            };
+        }
+
         match key.code {
+            KeyCode::Char('m') | KeyCode::Char('M') => {
+                self.toggle_menu_modal();
+                DashboardEffect::None
+            }
+            KeyCode::Char('t') | KeyCode::Char('T') => {
+                self.toggle_quota_modal();
+                DashboardEffect::None
+            }
             KeyCode::Char('q') => {
                 self.should_quit = true;
                 DashboardEffect::Quit
@@ -591,6 +640,28 @@ impl FoundryDashboard {
             KeyCode::Char('c') if self.active_tab == FoundryTab::Tasks => {
                 self.cycle_selected_task()
             }
+            KeyCode::Char('o') if self.active_tab == FoundryTab::Prs => {
+                if let Some(pr) =
+                    filtered_prs(&self.snapshot, &self.repo_scope).get(self.list_index)
+                {
+                    DashboardEffect::OpenPrUrl {
+                        pr_id: pr.id.clone(),
+                    }
+                } else {
+                    DashboardEffect::None
+                }
+            }
+            KeyCode::Char('a') if self.active_tab == FoundryTab::Prs => {
+                if let Some(pr) =
+                    filtered_prs(&self.snapshot, &self.repo_scope).get(self.list_index)
+                {
+                    DashboardEffect::ApprovePr {
+                        pr_id: pr.id.clone(),
+                    }
+                } else {
+                    DashboardEffect::None
+                }
+            }
             KeyCode::Char('x') if self.active_tab == FoundryTab::Tasks => {
                 self.spec_filter = None;
                 self.room_filter = None;
@@ -657,6 +728,9 @@ impl FoundryDashboard {
                         if target == "reset_factory" {
                             self.logs.clear();
                             return Some(DashboardEffect::ResetFactory);
+                        }
+                        if target == "update_foundry" {
+                            return Some(DashboardEffect::UpdateFoundry);
                         }
                         return Some(DashboardEffect::ConfirmSetting { target });
                     }
@@ -766,7 +840,68 @@ impl FoundryDashboard {
         None
     }
 
+    pub fn toggle_menu_modal(&mut self) {
+        if self.menu_modal.is_some() {
+            self.menu_modal = None;
+            return;
+        }
+        let pending_queries = self
+            .snapshot
+            .questions
+            .values()
+            .filter(|q| q.status == QuestionStatus::Pending)
+            .count();
+        let processing_queries = self
+            .snapshot
+            .questions
+            .values()
+            .filter(|q| q.status == QuestionStatus::Processing)
+            .count();
+        let open_prs = self
+            .snapshot
+            .prs
+            .values()
+            .filter(|pr| pr.state == crate::foundry::store::models::PrState::Open)
+            .count();
+        self.menu_modal = Some(MenuModal::new(
+            self.active_tab,
+            pending_queries,
+            processing_queries,
+            open_prs,
+        ));
+    }
+
+    pub fn toggle_quota_modal(&mut self) {
+        if self.quota_modal.is_some() {
+            self.quota_modal = None;
+        } else {
+            self.quota_modal = Some(QuotaModal::new());
+        }
+    }
+
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> DashboardEffect {
+        if let Some(modal) = self.quota_modal.as_mut() {
+            return match modal.handle_mouse(mouse, &self.hits) {
+                QuotaModalAction::None => DashboardEffect::None,
+                QuotaModalAction::Close => {
+                    self.quota_modal = None;
+                    DashboardEffect::None
+                }
+            };
+        }
+        if let Some(modal) = self.menu_modal.as_mut() {
+            return match modal.handle_mouse(mouse, &self.hits) {
+                MenuAction::None => DashboardEffect::None,
+                MenuAction::Close => {
+                    self.menu_modal = None;
+                    DashboardEffect::None
+                }
+                MenuAction::Select(tab) => {
+                    self.menu_modal = None;
+                    self.set_tab(tab)
+                }
+            };
+        }
         let MouseEventKind::Down(MouseButton::Left) = mouse.kind else {
             return DashboardEffect::None;
         };
@@ -774,12 +909,20 @@ impl FoundryDashboard {
             return DashboardEffect::None;
         };
         match id {
+            HIT_MENU_BUTTON => {
+                self.toggle_menu_modal();
+                DashboardEffect::None
+            }
             HIT_REPO_SCOPE => self.cycle_repo_scope(),
             HIT_RUN_PAUSE => {
                 self.running = !self.running;
                 DashboardEffect::ToggleRunning(self.running)
             }
             HIT_SETTINGS => self.set_tab(FoundryTab::Settings),
+            HIT_TELEM_TOK => {
+                self.toggle_quota_modal();
+                DashboardEffect::None
+            }
             HIT_TELEM_SPRINT => self.set_tab(FoundryTab::Sprints),
             HIT_TELEM_SPEC => self.set_tab(FoundryTab::Specs),
             HIT_TELEM_TASK => self.set_tab(FoundryTab::Tasks),
@@ -834,6 +977,18 @@ impl FoundryDashboard {
             }
             x if (HIT_VIEW_ACT2_BASE..HIT_VIEW_ACT2_BASE + 200).contains(&x) => {
                 self.handle_view_act_click(x - HIT_VIEW_ACT2_BASE, true)
+            }
+            x if (HIT_PR_LINK_BASE..HIT_PR_LINK_BASE + 200).contains(&x) => {
+                let idx = x - HIT_PR_LINK_BASE;
+                if let Some(pr) = filtered_prs(&self.snapshot, &self.repo_scope).get(idx) {
+                    self.list_index = idx;
+                    self.selected = InspectorTarget::Pr(pr.id.clone());
+                    DashboardEffect::OpenPrUrl {
+                        pr_id: pr.id.clone(),
+                    }
+                } else {
+                    DashboardEffect::None
+                }
             }
             _ => DashboardEffect::None,
         }
@@ -1123,6 +1278,16 @@ impl FoundryDashboard {
                 self.confirm_input.clear();
                 DashboardEffect::None
             }
+            13 => DashboardEffect::SaveSession,
+            14 => {
+                self.confirm_pending = Some("update_foundry");
+                self.confirm_input.clear();
+                DashboardEffect::None
+            }
+            15 => {
+                self.should_quit = true;
+                DashboardEffect::Quit
+            }
             _ => DashboardEffect::None,
         }
     }
@@ -1215,6 +1380,7 @@ impl FoundryDashboard {
                         show_trails: self.show_trails,
                         show_packets: self.show_packets,
                         tick: self.tick,
+                        animator: Some(&self.floor_animator),
                         palette: &palette,
                         focused: self.focus == FocusZone::Viewport,
                     },
@@ -1351,6 +1517,14 @@ impl FoundryDashboard {
                 &palette,
                 &mut self.hits,
             );
+        }
+
+        if let Some(modal) = self.menu_modal.as_mut() {
+            modal.render(area, buf, &palette, &mut self.hits);
+        }
+        if let Some(modal) = self.quota_modal.as_mut() {
+            let breakdown = quota_breakdown(&self.snapshot, &self.config, &self.budget);
+            modal.render(area, buf, &breakdown, &palette);
         }
     }
 }

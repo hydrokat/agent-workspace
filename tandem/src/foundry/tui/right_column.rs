@@ -12,6 +12,7 @@ use crate::foundry::store::models::SlotStatus;
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 
+pub const HIT_TELEM_TOK: usize = 12_000;
 pub const HIT_TELEM_SPRINT: usize = 12_001;
 pub const HIT_TELEM_SPEC: usize = 12_002;
 pub const HIT_TELEM_TASK: usize = 12_003;
@@ -147,20 +148,26 @@ pub fn render_overview(
     y += 1;
 
     let tokens = total_tokens(state.snapshot);
+    let arrow = if std::env::var("TANDEM_ASCII").is_ok_and(|v| v == "1") {
+        ">"
+    } else {
+        "▸"
+    };
     let tok_line = match state.budget.token_limit {
         Some(limit) if limit > 0 => {
             let pct = (tokens as f32 / limit as f32) * 100.0;
-            format!("TOK {} {:>3.0}%", ascii_bar(pct, 8), pct.min(999.0))
+            format!("TOK {} {:>3.0}% {arrow}", ascii_bar(pct, 8), pct.min(999.0))
         }
-        _ => format!("TOK {tokens} (no limit)"),
+        _ => format!("TOK {tokens} {arrow}"),
     };
     buf.set_stringn(
         area.x + 1,
         y,
         &tok_line,
         usize::from(area.width.saturating_sub(2)),
-        Style::default().bg(p.bg_void).fg(p.white),
+        Style::default().bg(p.bg_void).fg(p.cyan),
     );
+    hits.push(Rect::new(area.x, y, area.width, 1), Hit::Row(HIT_TELEM_TOK));
     y += 1;
 
     let sprint_label = state

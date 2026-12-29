@@ -1,7 +1,7 @@
 //! The dwarf behind each agent slot: a name, a dwarven role, the technical role
 //! under it, and a mood read from how the work has gone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
@@ -24,7 +24,7 @@ pub const DEFAULT_ROLES: [&str; 7] = [
     "integrator / qa",
 ];
 
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 24] = [
     "Balin Copperbrow",
     "Urist Ironbeard",
     "Doren Runecarver",
@@ -35,7 +35,50 @@ const NAMES: [&str; 10] = [
     "Bram Deepdelver",
     "Ori Flintbeard",
     "Dwalin Anvilhand",
+    "Bofur Coalbeard",
+    "Bombur Stoutbarrel",
+    "Fili Brasshelm",
+    "Gloin Emberforge",
+    "Oin Silvervein",
+    "Bifur Hammerfist",
+    "Dori Goldbraid",
+    "Fundin Delverstone",
+    "Groin Ironfoot",
+    "Nain Quartzvein",
+    "Telchar Starforge",
+    "Mim Shadowdelver",
+    "Thror Crownstone",
+    "Borin Vaultwarden",
 ];
+
+pub fn sanitize_dwarf_name(raw: &str) -> Option<String> {
+    let cleaned: String = clean(raw)
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .take(MAX_NAME_CHARS)
+        .collect();
+    let trimmed = cleaned.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub fn allocate_unique_dwarf_name(existing: &HashSet<String>, slot_index: u32) -> String {
+    let taken: HashSet<String> = existing.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let start = (slot_index as usize) % NAMES.len();
+    for offset in 0..NAMES.len() {
+        let candidate = NAMES[(start + offset) % NAMES.len()];
+        if !taken.contains(&candidate.to_ascii_lowercase()) {
+            return candidate.to_string();
+        }
+    }
+    let base = NAMES[start];
+    for suffix in 2u32.. {
+        let candidate = format!("{base} {suffix}");
+        if !taken.contains(&candidate.to_ascii_lowercase()) {
+            return candidate.chars().take(MAX_NAME_CHARS).collect();
+        }
+    }
+    unreachable!()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DwarfMood {
@@ -204,4 +247,29 @@ pub fn badge_lines(persona: &DwarfPersona, width: usize) -> [String; 2] {
         format!("{first} · {}", persona.dwarf_role),
         format!("└ {}", short_tech_role(&persona.tech_role)),
     ]
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::*;
+
+    #[test]
+    fn allocates_unique_dwarven_names_beyond_base_pool() {
+        let mut taken = HashSet::new();
+        for idx in 1..=30u32 {
+            let name = allocate_unique_dwarf_name(&taken, idx);
+            assert!(name.len() <= MAX_NAME_CHARS);
+            assert!(taken.insert(name.to_ascii_lowercase()), "duplicate: {name}");
+        }
+    }
+
+    #[test]
+    fn sanitize_dwarf_name_strips_ansi_and_caps_length() {
+        let dirty = "\x1b[31mUrist\x1b[0m\n\tIronbeard-of-the-Deepest-Mountain-Hall";
+        let clean_name = sanitize_dwarf_name(dirty).unwrap();
+        assert!(!clean_name.contains('\x1b'));
+        assert!(!clean_name.contains('\n'));
+        assert!(clean_name.chars().count() <= MAX_NAME_CHARS);
+        assert_eq!(sanitize_dwarf_name("   \x1b[31m\x1b[0m  "), None);
+    }
 }
