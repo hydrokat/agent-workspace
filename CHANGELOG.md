@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [2.8.0] — 2026-12-29
+
+Adds an always-visible Foundry Command Pane below Agent Logs, an Ideas Inbox view with comment support, a non-task dispatch guard, and Guildmaster-managed spawn/despawn lifecycle during `/build` (`p-068`, PR #122). **Version impact: Minor.**
+
+### Added
+
+- **Foundry Command Pane (Version impact: Minor)**: adds `command_pane.rs` directly below Agent Logs (`FocusZone::Command`, `/` or click to focus, `↑`/`↓` redacted history up to 50 commands, `MAX_CMD_CHARS = 2_000`, control-char stripping, `Ctrl+g` passthrough, panic-safe overlapping `in_flight` tracking) wired asynchronously to `Executor` with non-blocking snapshot-scoped `/merge` checks and explicit refusal on unconditional `/force-merge`.
+- **Ideas Inbox View & `foundry_idea_comment` (Version impact: Minor)**: adds `FoundryTab::Inbox` (`INBOX`, hotkey `i`/`7`), `Inbox` burger menu item with badge, `views/inbox.rs` (filters, create/edit/comment/retry, target-pinned `CONFIRM`-gated delete blocking mouse retargeting), `[RETRY ASSESSMENT]` positioned above body/comments in `inspector.rs`, backward-compatible `#[serde(default)] comments` on `IdeaRecord` with length/count caps and scrubbing, and the `foundry_idea_comment` MCP tool deriving `author` strictly from session `actor`.
+
+### Fixed
+
+- **Non-task dispatch guard (Version impact: Patch)**: `foundry_agent_dispatch` now rejects missing / `idea-*` IDs with `error: "not_a_task"` and non-`Queued` tasks with `error: "task_not_queued"` instead of wedging slots in `WORKING`. Updates `templates/skills/foundry-orchestrator/SKILL.md` to direct idea retries to `/retry I#n` or the `INBOX` tab.
+- **Guildmaster `/build` staffing & supervisor invariants (Version impact: Patch)**: honors `auto_assign` in `SupervisorConfig`, unifies `launch_task` and `dispatch_spawned_slots` (enforcing `ExecutingSprint | HotfixPreempt`, hotfix sprint match, `coders` cap, `rebase_after_hotfix`, and `paths_overlap`), requeues orphaned `Coding` tasks after force-despawn checkpoints, guards `Working | PausedHotfix` and task-assigned `WakingUp` slots against non-forced despawn, and restricts `force: true` despawn to `ActorKind::User`.
+- **Atomic idea writes & input safety (Version impact: Patch)**: serializes idea creation with `write_guard()` and propagates DB list errors instead of overwriting `idea-1`; switches idea updates/comments to atomic `repo.update`; ignores `Ctrl`/`Alt` character chords in Command Pane and Inbox inputs; and syncs/clears stale Inbox selection on tab changes.
+
 ## [2.7.0] — 2026-12-29
 
 Turns the Foundry floor into a living cave fortress, and lets the Foundry staff itself within the agent limit (`p-067`). **Version impact: Minor.**
