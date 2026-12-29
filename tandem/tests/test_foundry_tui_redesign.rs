@@ -222,7 +222,13 @@ fn topbar_and_six_room_floor_use_foundry_branding_not_bitfortress() {
     }
     assert!(screen.contains("X-REPO SYNC CORRIDOR"), "{screen}");
     assert!(screen.contains("build OK"), "{screen}");
-    assert!(screen.contains("[2] QUERIES(2)"), "{screen}");
+    assert!(screen.contains("MENU (2)"), "{screen}");
+    dash.toggle_menu_modal();
+    let mut modal_buf = Buffer::empty(area);
+    dash.render(area, &mut modal_buf);
+    let modal_screen = buffer_text(&modal_buf);
+    assert!(modal_screen.contains("[2] QUERIES"), "{modal_screen}");
+    assert!(modal_screen.contains("(2)"), "{modal_screen}");
 }
 
 #[test]

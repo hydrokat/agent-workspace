@@ -2,6 +2,8 @@
 //! under it, and a mood read from how the work has gone.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::HashSet;
 
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
@@ -9,7 +11,10 @@ use unicode_width::UnicodeWidthStr;
 use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus};
 use crate::sanitize::clean;
 
-pub const MAX_NAME_CHARS: usize = 32;
+pub use crate::mcp::foundry_agents::{
+    DWARF_NAMES as NAMES, MAX_DWARF_NAME_CHARS as MAX_NAME_CHARS, allocate_unique_dwarf_name,
+    sanitize_dwarf_name,
+};
 /// Narrower than this, a badge drops the family name.
 const COMPACT_BELOW: usize = 30;
 
@@ -22,19 +27,6 @@ pub const DEFAULT_ROLES: [&str; 7] = [
     "planner",
     "qa engineer",
     "integrator / qa",
-];
-
-const NAMES: [&str; 10] = [
-    "Balin Copperbrow",
-    "Urist Ironbeard",
-    "Doren Runecarver",
-    "Kili Stonewright",
-    "Gimli Hearthstone",
-    "Nori Oakenshield",
-    "Thrain Gatekeeper",
-    "Bram Deepdelver",
-    "Ori Flintbeard",
-    "Dwalin Anvilhand",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,4 +196,29 @@ pub fn badge_lines(persona: &DwarfPersona, width: usize) -> [String; 2] {
         format!("{first} · {}", persona.dwarf_role),
         format!("└ {}", short_tech_role(&persona.tech_role)),
     ]
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::*;
+
+    #[test]
+    fn allocates_unique_dwarven_names_beyond_base_pool() {
+        let mut taken = HashSet::new();
+        for idx in 1..=30u32 {
+            let name = allocate_unique_dwarf_name(&taken, idx);
+            assert!(name.len() <= MAX_NAME_CHARS);
+            assert!(taken.insert(name.to_ascii_lowercase()), "duplicate: {name}");
+        }
+    }
+
+    #[test]
+    fn sanitize_dwarf_name_strips_ansi_and_caps_length() {
+        let dirty = "\x1b[31mUrist\x1b[0m\n\tIronbeard-of-the-Deepest-Mountain-Hall";
+        let clean_name = sanitize_dwarf_name(dirty).unwrap();
+        assert!(!clean_name.contains('\x1b'));
+        assert!(!clean_name.contains('\n'));
+        assert!(clean_name.chars().count() <= MAX_NAME_CHARS);
+        assert_eq!(sanitize_dwarf_name("   \x1b[31m\x1b[0m  "), None);
+    }
 }

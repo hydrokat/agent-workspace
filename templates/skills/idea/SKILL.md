@@ -107,13 +107,13 @@ Invoke `/spec-planner` with:
 
 ### Foundry Mode (`mode == "foundry"`)
 
-1. Record or update the idea via Foundry MCP (`foundry_idea_create` or `foundry_idea_update`), capturing `idea_id`.
-2. After feasibility passes the gate, roll the idea down into structured workspace records via MCP:
-   - Create or update the sprint (`sprint_plan` / `sprint_update`), linking the idea's goals and scope.
-   - Create each spec phase (`spec_new` / `spec_write`) under that sprint with clear acceptance criteria and `repos`.
-   - Create executable Foundry tasks (`foundry_task_create`) bound to the sprint, spec, repo, and target room (`FORGE`, `WORKSHOP`, `ARCHIVES`, `TAVERN`, `DEPOT`, `BASTION`).
-3. If the user asks to modify or enhance the idea in chat, update the Idea first via `foundry_idea_update`, then propagate the delta down to the Sprint, Specs, and Tasks.
-4. Confirm the rolled-down Sprint, Specs, and Tasks are ready for `/build`.
+**Delegation rule (mandatory)**: In Foundry Mode, the Orchestrator coordinates — it must **not** perform feasibility research, spec planning, or sprint rolldown inline by itself.
+
+1. Record or update the idea via Foundry MCP (`foundry_idea_create` or `foundry_idea_update`), capturing `idea_id`, and keep the Fortress live (`foundry_tui_state_update`).
+2. Check existing workers with `foundry_agent_list`. If no planner/researcher worker is already assigned to `idea_id`, spawn one in `ARCHIVES` via `foundry_agent_spawn` (e.g., `role: "planner"`, `room: "ARCHIVES"`, `task_id: "<idea_id>"`, `activity: "Feasibility & planning for <idea_id>"`, leaving `dwarf_name` omitted so a unique Dwarven name is assigned automatically) and dispatch it with `foundry_agent_dispatch`.
+3. Hand the idea text, target repository, and constraints to the spawned worker to perform `/feasibility --save` and the Idea -> Sprint (`sprint_plan` / `sprint_update`) -> Specs (`spec_new` / `spec_write`) -> Tasks (`foundry_task_create`) rolldown inside `ARCHIVES`, returning open questions via `foundry_query_create` if blocked.
+4. Monitor the spawned worker (`foundry_agent_list`, `foundry_agent_logs`, `foundry_query_list`), relay any user questions without blocking unrelated work, and verify the finished Sprint, Specs, and Tasks before reporting readiness for `/build`.
+5. If the user asks to modify or enhance the idea in chat, update the Idea record first via `foundry_idea_update`, then dispatch the delta to the planner worker rather than rewriting specs solo.
 
 ### Factory Mode (`mode == "factory"`)
 

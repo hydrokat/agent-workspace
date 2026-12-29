@@ -48,12 +48,23 @@ pub fn open_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(
 }
 
 pub fn open_pr_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(), LinkError> {
-    if !crate::prs::gh::is_pull_request_url_shape(url)
-        && !crate::prs::remote::is_merge_request_url_shape(url)
-    {
+    if !is_allowed_pr_host_and_shape(url) {
         return Err(LinkError::DisallowedUrl(url.to_string()));
     }
     spawn_opener(url, platform, spawner)
+}
+
+fn is_allowed_pr_host_and_shape(url: &str) -> bool {
+    if url.contains('?') || url.contains('#') || url.contains("..") {
+        return false;
+    }
+    if url.starts_with("https://github.com/") {
+        crate::prs::gh::is_pull_request_url_shape(url)
+    } else if url.starts_with("https://gitlab.com/") {
+        crate::prs::remote::is_merge_request_url_shape(url)
+    } else {
+        false
+    }
 }
 
 fn spawn_opener(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(), LinkError> {
@@ -73,4 +84,32 @@ pub fn is_github_url(url: &str) -> bool {
 
 pub fn osc8(text: &str, url: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
+}
+
+pub async fn run_workspace_update_check(workspace: &std::path::Path) -> Result<bool, String> {
+    let canon_ws = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+    let run_sh = workspace.join("run.sh");
+    let meta = std::fs::symlink_metadata(&run_sh).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err("run.sh must be a regular non-symlink file".to_string());
+    }
+    let canon_run_sh = std::fs::canonicalize(&run_sh).map_err(|e| e.to_string())?;
+    if !canon_run_sh.starts_with(&canon_ws) {
+        return Err("run.sh escapes workspace root".to_string());
+    }
+    let status = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        tokio::process::Command::new(&canon_run_sh)
+            .arg("--fetch-only")
+            .current_dir(&canon_ws)
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status(),
+    )
+    .await
+    .map_err(|_| "update timed out after 60s".to_string())?
+    .map_err(|e| format!("update could not start: {e}"))?;
+    Ok(status.success())
 }

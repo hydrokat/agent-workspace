@@ -26,7 +26,7 @@ fn click_text(dash: &mut FoundryDashboard, area: Rect, needle: &str) -> Dashboar
             .map(|x| buf[(x, y)].symbol())
             .collect();
         if let Some(pos) = row.find(needle) {
-            let col = area.x + pos as u16;
+            let col = area.x + row[..pos].chars().count() as u16;
             return dash.handle_mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: col,
@@ -147,6 +147,7 @@ fn keyboard_and_mouse_mirror_actions_and_ctrl_g_passes_through() {
     ));
     assert_eq!(dash.active_tab, FoundryTab::Tasks);
 
+    assert_eq!(click_text(&mut dash, area, "MENU"), DashboardEffect::None);
     assert!(matches!(
         click_text(&mut dash, area, "[3] SPRINTS"),
         DashboardEffect::PersistTuiState(_)

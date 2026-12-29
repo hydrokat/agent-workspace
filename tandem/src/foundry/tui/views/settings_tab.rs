@@ -11,7 +11,7 @@ use crate::foundry::tui::theme::{Palette, ThemeName};
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 
-pub const SETTINGS_ROWS: usize = 13;
+pub const SETTINGS_ROWS: usize = 16;
 
 pub struct SettingsTabState<'a> {
     pub config: &'a FactoryConfig,
@@ -95,6 +95,13 @@ pub fn render_settings_tab(
             "agy permissions (CONFIRM)",
             state.config.agy_permissions.name().to_string(),
         ),
+        ("SYSTEM", "Save Session Now", "[SAVE]".to_string()),
+        (
+            "SYSTEM",
+            "Update Foundry & Tandem",
+            "[UPDATE (CONFIRM)]".to_string(),
+        ),
+        ("SYSTEM", "Save & Quit Foundry", "[QUIT]".to_string()),
     ];
 
     let mut y = area.y;
@@ -110,7 +117,13 @@ pub fn render_settings_tab(
     );
     y += 1;
 
-    for (idx, (section, label, val)) in rows.iter().enumerate() {
+    let visible = area.bottom().saturating_sub(3).saturating_sub(y) as usize;
+    let start = if visible > 0 && state.selected >= visible {
+        (state.selected + 1).saturating_sub(visible)
+    } else {
+        0
+    };
+    for (idx, (section, label, val)) in rows.iter().enumerate().skip(start) {
         if y >= area.bottom().saturating_sub(3) {
             break;
         }
@@ -196,4 +209,50 @@ pub fn render_settings_tab(
 
 fn on_off(val: bool) -> String {
     if val { "[ON]".into() } else { "[OFF]".into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::foundry::tui::theme::ThemeName;
+
+    #[test]
+    fn settings_renders_save_update_quit_rows_even_when_scrolled() {
+        let cfg = FactoryConfig::default();
+        let palette = ThemeName::Foundry.palette();
+        let state = SettingsTabState {
+            config: &cfg,
+            theme: ThemeName::Foundry,
+            show_bubbles: true,
+            show_trails: true,
+            show_packets: true,
+            auto_assign: true,
+            selected: 15,
+            confirm_pending: None,
+            confirm_input: "",
+            repo_input: "",
+            adding_repo: false,
+            typing_gemini_key: false,
+            gemini_key_len: 0,
+            gemini_key_status: "no key",
+            agy_status: "ready",
+            notice: None,
+            palette: &palette,
+        };
+        let area = Rect::new(0, 0, 90, 12);
+        let mut buf = Buffer::empty(area);
+        let mut hits = HitMap::default();
+        render_settings_tab(area, &mut buf, &state, &mut hits);
+        let text: String = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("[SAVE]"), "{text}");
+        assert!(text.contains("[UPDATE (CONFIRM)]"), "{text}");
+        assert!(text.contains("[QUIT]"), "{text}");
+    }
 }
