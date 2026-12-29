@@ -410,6 +410,7 @@ impl Rig {
                 coders: self.coders,
                 tick: Duration::from_millis(20),
                 max_workers: 5,
+                auto_assign: true,
             },
             done_tx,
         )

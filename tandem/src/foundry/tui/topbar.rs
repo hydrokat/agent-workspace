@@ -19,6 +19,7 @@ pub const HIT_SETTINGS: usize = 11_201;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundryTab {
     Fortress,
+    Inbox,
     Queries,
     Sprints,
     Specs,
@@ -40,6 +41,7 @@ impl FoundryTab {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Fortress => "FORTRESS",
+            Self::Inbox => "INBOX",
             Self::Queries => "QUERIES",
             Self::Sprints => "SPRINTS",
             Self::Specs => "SPECS",
@@ -52,6 +54,7 @@ impl FoundryTab {
     pub fn from_name(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_uppercase().as_str() {
             "FORTRESS" => Some(Self::Fortress),
+            "INBOX" => Some(Self::Inbox),
             "QUERIES" => Some(Self::Queries),
             "SPRINTS" => Some(Self::Sprints),
             "SPECS" => Some(Self::Specs),
@@ -65,6 +68,7 @@ impl FoundryTab {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Fortress => "FOUNDRY FLOOR // 6-ROOM MULTI-REPO FACTORY",
+            Self::Inbox => "IDEAS INBOX // INTAKE, COMMENTS & TRIAGE",
             Self::Queries => "AGENT QUERIES // USER DECISION QUEUE",
             Self::Sprints => "MULTI-REPO SPRINTS // BURNDOWN & ROOM WORKLOAD",
             Self::Specs => "ENGINEERING SPECS // REQUIREMENTS",
@@ -77,6 +81,7 @@ impl FoundryTab {
     pub const fn nav_label(self) -> &'static str {
         match self {
             Self::Fortress => "[1] FORTRESS",
+            Self::Inbox => "[I] INBOX",
             Self::Queries => "[2] QUERIES",
             Self::Sprints => "[3] SPRINTS",
             Self::Specs => "[4] SPECS",
@@ -94,6 +99,7 @@ impl FoundryTab {
             '4' => Some(Self::Specs),
             '5' => Some(Self::Tasks),
             '6' => Some(Self::Prs),
+            '7' => Some(Self::Inbox),
             _ => None,
         }
     }

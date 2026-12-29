@@ -176,6 +176,10 @@ impl Fixture {
     }
 
     fn start_capped(&self, coders: usize, max_workers: u32) -> Running {
+        self.start_with_options(coders, max_workers, true)
+    }
+
+    fn start_with_options(&self, coders: usize, max_workers: u32, auto_assign: bool) -> Running {
         let git = Arc::new(GitManager::new(
             self.root.join("code"),
             self.root.join(".factory"),
@@ -187,6 +191,7 @@ impl Fixture {
             coders,
             tick: Duration::from_millis(20),
             max_workers,
+            auto_assign,
         };
         let supervisor = Supervisor::new(
             self.repo.clone(),
@@ -623,5 +628,42 @@ async fn a_paused_sprint_stops_its_coder_requeues_the_task_and_resumes() {
         fx.agents.requests().len() == 2
     })
     .await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn with_auto_assign_off_only_orchestrator_dispatched_slots_run() {
+    let fx = fixture().await;
+    fx.executing().await;
+    fx.agents.push_hold(vec![]);
+    let running = fx.start_with_options(2, 5, false);
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        fx.agents.requests().is_empty(),
+        "queued tasks must not be auto-claimed when auto_assign is false"
+    );
+    assert_eq!(fx.task("t-001").await.status, TaskStatus::Queued);
+    assert_eq!(fx.task("t-002").await.status, TaskStatus::Queued);
+
+    fx.repo
+        .update::<AgentSlot>("slot-1", |s| {
+            s.status = SlotStatus::WakingUp;
+            s.current_task = Some("p-001-demo/t-002".into());
+        })
+        .await
+        .unwrap();
+
+    fx.until("the dispatched slot starts", async |fx| {
+        fx.agents.requests().len() == 1
+    })
+    .await;
+    assert_eq!(
+        fx.agents.requests()[0].task.as_deref(),
+        Some("p-001-demo/t-002")
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(fx.agents.requests().len(), 1);
+    assert_eq!(fx.task("t-001").await.status, TaskStatus::Queued);
     running.stop().await;
 }

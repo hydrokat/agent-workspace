@@ -33,10 +33,11 @@ Give each task to the first of these that exists (`foundry_agent_list`):
 3. A new agent: `foundry_agent_spawn` with the `task_id`. The tool answers `agent_available` with the agent to dispatch instead when 1 or 2 applies.
 
 - **Limit**: at most `max_workers` agents work at once. Idle agents and you do not count.
+- **Spawn / despawn ownership during `/build`**: the Guildmaster owns spawning (`foundry_agent_spawn`), dispatching (`foundry_agent_dispatch`), and despawning (`foundry_agent_despawn` once idle with a `reason`) implementing agents through Foundry across each wave. With `auto_assign = false`, the supervisor runs only slots you spawned or dispatched.
 - **`max_workers_reached`**: wait until an agent finishes, then try again, and tell the user the task is waiting. Never despawn or reassign a working agent to make room, and never raise the limit yourself.
-- **`busy`**: that agent is in the middle of a task. Choose another one.
+- **`busy`**: that agent is in the middle of a task (`foundry_agent_dispatch` and `foundry_agent_despawn` both refuse it). Choose another idle agent or wait.
 - **`dismissed`**: the user sent that agent away. Leave it there unless the user asks for it.
-- Idle agents wait on the surface and are despawned after 10 minutes. This is normal: do not keep them busy or despawn them yourself.
+- Idle agents wait on the surface and are despawned after 10 minutes if not already despawned after wave/sprint completion. This is normal: do not keep them busy just to prevent despawn.
 
 ## Rooms & Routing
 
@@ -52,7 +53,7 @@ Give each task to the first of these that exists (`foundry_agent_list`):
 The Guildmaster coordinates — do **not** run `/idea` feasibility studies, spec authoring, or implementation work solo inside the Guildmaster session.
 
 1. Record or update the Idea record first (`foundry_idea_create` / `foundry_idea_update`).
-2. Staff a `planner` worker in `ARCHIVES` with `task_id: "<idea_id>"`, reusing one before spawning one and omitting `dwarf_name` for automatic Dwarven naming. Never spawn over the reserved Guildmaster slot `0`.
+2. **Never pass an `idea-*` ID to `foundry_agent_dispatch`.** `foundry_agent_dispatch` only launches queued `TaskRecord`s (`supervisor.rs`); non-task IDs are refused with `not_a_task`. For an idea that needs assessment or re-assessment, tell the user to run `/retry I#n` in the dashboard Command Pane or click `[RETRY]` in the `INBOX` tab. Once tasks exist, staff a `planner` or `coder` worker via `foundry_agent_dispatch` / `foundry_agent_spawn` (omitting `dwarf_name` for automatic Dwarven naming, never using reserved Guildmaster slot `0`).
 3. Let the spawned worker produce the feasibility report, Sprint (`sprint_plan` / `sprint_update`), Specs (`spec_new` / `spec_write`), and Tasks (`foundry_task_create`), and monitor progress via `foundry_agent_list`, `foundry_agent_logs`, and `foundry_query_list`.
 4. Execute the sprint only when the user runs `/build` (or explicitly instructs execution).
 

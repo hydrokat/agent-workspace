@@ -29,6 +29,7 @@ pub enum InspectorTarget {
     Sprint(String),
     Spec(String),
     Task(String),
+    Idea(String),
     Query(String),
     Pr(String),
     Settings,

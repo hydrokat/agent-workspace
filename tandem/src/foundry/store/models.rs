@@ -789,6 +789,19 @@ impl Record for DeployRunRecord {
     }
 }
 
+pub const MAX_IDEA_TITLE: usize = 200;
+pub const MAX_IDEA_TEXT: usize = 8_000;
+pub const MAX_COMMENT_TEXT: usize = 2_000;
+pub const MAX_COMMENTS_PER_IDEA: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdeaComment {
+    pub id: String,
+    pub author: Actor,
+    pub text: String,
+    pub created_at: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IdeaRecord {
     #[serde(default, skip_serializing)]
@@ -809,6 +822,8 @@ pub struct IdeaRecord {
     pub sprint: Option<String>,
     #[serde(default)]
     pub task_ids: Vec<String>,
+    #[serde(default)]
+    pub comments: Vec<IdeaComment>,
     pub actor: Actor,
     pub created_at: f64,
 }
@@ -822,12 +837,39 @@ impl Record for IdeaRecord {
         scrub_text(&mut self.text, context);
         self.options.iter_mut().for_each(|o| scrub_text(o, context));
         self.risks.iter_mut().for_each(|r| scrub_text(r, context));
+        self.comments
+            .iter_mut()
+            .for_each(|c| scrub_text(&mut c.text, context));
         scrub_option(&mut self.verdict, context);
         scrub_option(&mut self.effort, context);
     }
 
     fn validate(&self) -> Result<(), FoundryDbError> {
-        require_finite(&[self.created_at])
+        require_finite(&[self.created_at])?;
+        if self.title.chars().count() > MAX_IDEA_TITLE {
+            return Err(FoundryDbError::InvalidInput(format!(
+                "idea title exceeds {MAX_IDEA_TITLE} characters"
+            )));
+        }
+        if self.text.chars().count() > MAX_IDEA_TEXT {
+            return Err(FoundryDbError::InvalidInput(format!(
+                "idea text exceeds {MAX_IDEA_TEXT} characters"
+            )));
+        }
+        if self.comments.len() > MAX_COMMENTS_PER_IDEA {
+            return Err(FoundryDbError::InvalidInput(format!(
+                "idea exceeds {MAX_COMMENTS_PER_IDEA} comments"
+            )));
+        }
+        for comment in &self.comments {
+            require_finite(&[comment.created_at])?;
+            if comment.text.chars().count() > MAX_COMMENT_TEXT {
+                return Err(FoundryDbError::InvalidInput(format!(
+                    "idea comment exceeds {MAX_COMMENT_TEXT} characters"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

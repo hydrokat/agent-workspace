@@ -278,6 +278,7 @@ impl<D: FoundryDb, R: AgentRunner> IdeaIntake<D, R> {
             created_at: unix_now(),
             sprint: None,
             task_ids: Vec::new(),
+            comments: Vec::new(),
         };
         self.repo.put(record.clone()).await?;
         self.repo

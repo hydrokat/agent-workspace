@@ -56,6 +56,8 @@ pub struct SupervisorConfig {
     pub tick: Duration,
     /// `max_workers` from the config, which the scheduler keeps within.
     pub max_workers: u32,
+    /// When false, only Orchestrator-spawned/dispatched slots are started; queued tasks are not auto-claimed.
+    pub auto_assign: bool,
 }
 
 /// A coder's run has ended (or never started), and so has the delivery loop it
@@ -420,7 +422,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             return Ok(());
         }
         self.dispatch_spawned_slots(&slots, runs, running).await?;
-        if runs.len() >= self.config.coders {
+        if !self.config.auto_assign || runs.len() >= self.config.coders {
             return Ok(());
         }
         let (FactoryStatus::ExecutingSprint | FactoryStatus::HotfixPreempt, Some(sprint)) =

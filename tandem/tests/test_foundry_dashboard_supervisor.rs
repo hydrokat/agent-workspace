@@ -206,6 +206,7 @@ async fn mcp_spawn_starts_real_worker_respects_pause_and_despawn_clears() {
             coders: 1,
             max_workers: 2,
             tick: Duration::from_millis(20),
+            auto_assign: true,
         },
         done_tx,
     );

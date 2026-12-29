@@ -609,6 +609,7 @@ fn assessed_record() -> IdeaRecord {
         created_at: 1.0,
         sprint: None,
         task_ids: Vec::new(),
+        comments: Vec::new(),
     }
 }
 
