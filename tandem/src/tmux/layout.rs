@@ -368,7 +368,9 @@ impl Layout {
         let h_str = height.to_string();
         let left_cols = foundry_left_cols(width).to_string();
 
-        let mut orch_args = vec![
+        // `new-session -e` sets the session environment, which every later pane inherits, so
+        // the dashboard opens the session and the agent's variables stay on its own pane.
+        let mut dash_args = vec![
             "new-session".to_string(),
             "-d".to_string(),
             "-s".to_string(),
@@ -380,19 +382,20 @@ impl Layout {
             "-y".to_string(),
             h_str,
         ];
-        orch_args.extend(spawn_args(orchestrator));
-        let orch_slices: Vec<&str> = orch_args.iter().map(|s| s.as_str()).collect();
-        let left_id = self.client.run_checked(&orch_slices)?.trim().to_string();
-
-        let mut dash_args = vec![
-            "split-window".to_string(),
-            "-h".to_string(),
-            "-t".to_string(),
-            left_id.clone(),
-        ];
         dash_args.extend(spawn_args(dashboard));
         let dash_slices: Vec<&str> = dash_args.iter().map(|s| s.as_str()).collect();
         let right_id = self.client.run_checked(&dash_slices)?.trim().to_string();
+
+        let mut orch_args = vec![
+            "split-window".to_string(),
+            "-h".to_string(),
+            "-b".to_string(),
+            "-t".to_string(),
+            right_id.clone(),
+        ];
+        orch_args.extend(spawn_args(orchestrator));
+        let orch_slices: Vec<&str> = orch_args.iter().map(|s| s.as_str()).collect();
+        let left_id = self.client.run_checked(&orch_slices)?.trim().to_string();
 
         let _ = self
             .client
@@ -1401,7 +1404,7 @@ impl Layout {
             "-p",
             "-t",
             pane_id,
-            "#{pane_dead}\t#{@tandem_argv}\t#{@tandem_session}\t#{@tandem_role}\t#{@tandem_cli}",
+            "#{pane_dead}\t#{@tandem_argv}\t#{@tandem_session}\t#{@tandem_role}\t#{@tandem_kind}",
         ])?;
         let out = res.trim_end_matches('\n');
         let parts: Vec<&str> = out.split('\t').collect();
@@ -1417,6 +1420,7 @@ impl Layout {
         let raw = parts.get(1).copied().unwrap_or("");
         let session = parts.get(2).copied().unwrap_or("");
         let role = parts.get(3).copied().unwrap_or("");
+        let kind = parts.get(4).copied().unwrap_or("");
 
         let argv: Vec<String> = serde_json::from_str(raw).map_err(|_| TmuxError::Failed {
             cmd: "restart".to_string(),
@@ -1429,25 +1433,23 @@ impl Layout {
             });
         }
 
-        let e_sess = format!("TANDEM_SESSION_ID={session}");
-        let e_role = format!("TANDEM_ROLE={role}");
-        let e_cli = format!("TANDEM_CLI={}", argv[0]);
-        let e_coord = format!("TANDEM_COORD_DIR={coord_dir}");
+        // Tandem's own panes are the user's. Any other kind keeps its agent identity.
+        let identity = if matches!(kind, "own" | "foundry_dashboard") {
+            Vec::new()
+        } else {
+            vec![
+                format!("TANDEM_SESSION_ID={session}"),
+                format!("TANDEM_ROLE={role}"),
+                format!("TANDEM_CLI={}", argv[0]),
+                format!("TANDEM_COORD_DIR={coord_dir}"),
+            ]
+        };
 
-        let mut cmd = vec![
-            "respawn-pane",
-            "-k",
-            "-t",
-            pane_id,
-            "-e",
-            &e_sess,
-            "-e",
-            &e_role,
-            "-e",
-            &e_cli,
-            "-e",
-            &e_coord,
-        ];
+        let mut cmd = vec!["respawn-pane", "-k", "-t", pane_id];
+        for var in &identity {
+            cmd.push("-e");
+            cmd.push(var.as_str());
+        }
         for a in &argv {
             cmd.push(a.as_str());
         }
