@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Foundry dashboard refused the user's commands (Version impact: Patch)**: the session was created with the Guildmaster, so its agent variables (`TANDEM_ROLE`, `TANDEM_SESSION_ID`, `TANDEM_CLI`, `TANDEM_COORD_DIR`) reached the dashboard pane, which answered `/retry` and other user-only commands with "This is an agent's terminal". The variables are now set on the Guildmaster's pane only, and restarting one of tandem's own panes no longer marks it as an agent. Quit and reopen a running Foundry session to pick up the fix.
+- **Command replies hidden by the repo scope (Version impact: Patch)**: what you type in the Command Pane, its replies and its errors now show in Logs whatever the repo scope.
+
 ## [2.8.0] — 2026-12-29
 
 Adds an always-visible Foundry Command Pane below Agent Logs, an Ideas Inbox view with comment support, a non-task dispatch guard, and Guildmaster-managed spawn/despawn lifecycle during `/build` (`p-068`, PR #122). **Version impact: Minor.**
