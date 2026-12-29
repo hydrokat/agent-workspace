@@ -875,6 +875,39 @@ async fn sibling_worktrees_in_delivery_are_not_watched_as_idle() {
     );
     let (_, end) = desk.run(rev_req, &review_write).await;
     assert_eq!(end.failure.as_deref(), Some("outside_worktree"));
+
+    // Removing an idle sibling's `.git` or removing the idle worktree itself must still
+    // trigger outside_worktree (never silently dropped by check-time re-evaluation).
+    desk.repo
+        .put(sibling_task(TaskStatus::MergeReady))
+        .await
+        .unwrap();
+    let delete_git_file = format!(
+        "mv '{}/.git' '{}/.git.bak'\n{}",
+        review_pr10.display(),
+        review_pr10.display(),
+        done()
+    );
+    let (_, end) = desk.run(coder_req(), &delete_git_file).await;
+    assert_eq!(
+        end.failure.as_deref(),
+        Some("outside_worktree"),
+        "removing an idle worktree's .git must fail"
+    );
+    fs::rename(review_pr10.join(".git.bak"), review_pr10.join(".git")).unwrap();
+
+    let remove_idle_review = format!(
+        "git -C '{}' worktree remove --force '{}'\n{}",
+        desk.main.display(),
+        review_pr10.display(),
+        done()
+    );
+    let (_, end) = desk.run(coder_req(), &remove_idle_review).await;
+    assert_eq!(
+        end.failure.as_deref(),
+        Some("outside_worktree"),
+        "deleting an idle review checkout must fail"
+    );
 }
 
 async fn live(
