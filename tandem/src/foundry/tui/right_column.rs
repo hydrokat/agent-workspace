@@ -6,6 +6,8 @@ use ratatui::style::{Modifier, Style};
 
 use super::app::Snapshot;
 use super::footer::{BudgetConfig, total_tokens};
+use super::fortress::floor6::whereabouts;
+use super::fortress::walkers::is_despawned;
 use super::telemetry::{HostMetrics, ascii_bar};
 use super::theme::{Palette, parse_hex_color};
 use crate::foundry::store::models::SlotStatus;
@@ -318,12 +320,14 @@ pub fn render_overview(
         .snapshot
         .slots
         .values()
+        .filter(|s| !is_despawned(s))
         .filter(|s| {
             state.repo_scope == "ALL" || s.repo_id.as_deref().is_none_or(|r| r == state.repo_scope)
         })
         .collect();
     slots.sort_by_key(|s| s.slot_index);
-    let total_slots = state.snapshot.slots.len();
+    let everyone = state.snapshot.slots.values();
+    let total_slots = everyone.filter(|s| !is_despawned(s)).count();
     render_header(
         area,
         y,
@@ -353,7 +357,7 @@ pub fn render_overview(
                 .set_symbol(" ")
                 .set_style(Style::default().bg(row_bg));
         }
-        let room = clean(&slot.room);
+        let room = whereabouts(slot);
         let name = clean(&slot.dwarf_name);
         let line = format!("● {name}");
         buf.set_stringn(
@@ -368,7 +372,7 @@ pub fn render_overview(
             buf.set_stringn(
                 area.right() - rw - 1,
                 y,
-                &room,
+                room,
                 usize::from(rw),
                 Style::default().bg(row_bg).fg(p.slate),
             );

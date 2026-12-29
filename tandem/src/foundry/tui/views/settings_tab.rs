@@ -147,7 +147,7 @@ pub fn render_settings_tab(
 
     if y + 1 < area.bottom() {
         let orch = format!(
-            "ORCHESTRATOR: cli={} model={} | SIGN-IN: {:?} | MAX_WORKERS: {} | BUDGET: {}",
+            "GUILDMASTER: cli={} model={} | SIGN-IN: {:?} | MAX_WORKERS: {} | BUDGET: {}",
             state.config.orchestrator.cli.as_deref().unwrap_or("unset"),
             state
                 .config

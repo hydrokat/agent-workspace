@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::app::Snapshot;
+use super::fortress::floor6::whereabouts;
 use super::right_column::{InspectorTarget, render_header};
 use super::theme::Palette;
 use crate::factory::redact::{RedactContext, redact};
@@ -147,7 +148,7 @@ pub fn render_inspector(
             let here = snapshot
                 .slots
                 .values()
-                .filter(|s| s.room.eq_ignore_ascii_case(room))
+                .filter(|s| whereabouts(s) == room.as_str())
                 .count();
             kv(area, &mut y, buf, "Agents", &here.to_string(), palette);
             button(
@@ -166,7 +167,11 @@ pub fn render_inspector(
         InspectorTarget::Agent(slot_idx) => {
             if let Some(slot) = snapshot.slots.values().find(|s| s.slot_index == *slot_idx) {
                 kv(area, &mut y, buf, "Name", &clean(&slot.dwarf_name), palette);
-                kv(area, &mut y, buf, "Role", &clean(&slot.tech_role), palette);
+                let role = match slot.slot_index {
+                    0 => &slot.dwarf_role,
+                    _ => &slot.tech_role,
+                };
+                kv(area, &mut y, buf, "Role", &clean(role), palette);
                 kv(
                     area,
                     &mut y,
@@ -175,7 +180,7 @@ pub fn render_inspector(
                     &format!("{:?}", slot.status),
                     palette,
                 );
-                kv(area, &mut y, buf, "Room", &clean(&slot.room), palette);
+                kv(area, &mut y, buf, "Room", whereabouts(slot), palette);
                 kv(
                     area,
                     &mut y,

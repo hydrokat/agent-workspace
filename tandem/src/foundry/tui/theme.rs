@@ -145,6 +145,18 @@ impl Default for Palette {
     }
 }
 
+/// `from` moved towards `to` by `share` (`0.0..=1.0`). A colour without RGB values
+/// cannot be mixed: `to` is used instead.
+pub fn mix(from: Color, to: Color, share: f32) -> Color {
+    let (Color::Rgb(r, g, b), Color::Rgb(tr, tg, tb)) = (from, to) else {
+        return to;
+    };
+    let step = |a: u8, z: u8| {
+        (f32::from(a) + (f32::from(z) - f32::from(a)) * share.clamp(0.0, 1.0)).round() as u8
+    };
+    Color::Rgb(step(r, tr), step(g, tg), step(b, tb))
+}
+
 pub fn parse_hex_color(raw: &str, fallback: Color) -> Color {
     let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
     if hex.len() != 6 {

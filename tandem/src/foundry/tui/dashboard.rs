@@ -48,6 +48,7 @@ use crate::foundry::config::FactoryConfig;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
 use crate::foundry::store::models::{FoundryTuiState, QuestionStatus, TaskStatus};
+use crate::foundry::store::repo::system_clock;
 use crate::ui::hits::{Hit, HitMap};
 
 pub const DASHBOARD_RIGHT_SHARE: u16 = 28;
@@ -271,6 +272,7 @@ impl FoundryDashboard {
         self.apply_tui_state(&snapshot.tui_state.clone());
         self.running = !snapshot.state.paused;
         self.snapshot = snapshot;
+        self.floor_animator.sync_snapshot(&self.snapshot);
         self.logs.push(
             "00:00:00",
             LogLevel::Info,
@@ -463,9 +465,14 @@ impl FoundryDashboard {
     pub fn tick(&mut self) {
         if self.running {
             self.tick = self.tick.wrapping_add(1);
-            self.floor_animator.sync_snapshot(&self.snapshot);
-            self.floor_animator.step();
         }
+    }
+
+    /// Sends agents where they now belong, and moves those walking on by the time
+    /// since the last frame.
+    pub fn animate(&mut self, elapsed: Duration) {
+        self.floor_animator.sync_snapshot(&self.snapshot);
+        self.floor_animator.advance(elapsed);
     }
 
     pub fn set_tab(&mut self, tab: FoundryTab) -> DashboardEffect {
@@ -1368,6 +1375,8 @@ impl FoundryDashboard {
                     InspectorTarget::Agent(idx) => Some(idx),
                     _ => None,
                 };
+                self.floor_animator
+                    .fit(viewport.width, viewport.height.saturating_sub(1));
                 render_floor6(
                     viewport,
                     buf,
@@ -1383,6 +1392,8 @@ impl FoundryDashboard {
                         animator: Some(&self.floor_animator),
                         palette: &palette,
                         focused: self.focus == FocusZone::Viewport,
+                        ascii: std::env::var("TANDEM_ASCII").is_ok_and(|v| v == "1"),
+                        now: system_clock(),
                     },
                     &mut self.hits,
                 );

@@ -827,7 +827,7 @@ pub fn launch(
                 skip_permissions: false,
                 cwd: Some(workspace.to_string_lossy().to_string()),
                 conversation: None,
-                name: Some("Foundry Orchestrator".to_string()),
+                name: Some("Foundry Guildmaster".to_string()),
                 idea: None,
             }]
         } else {

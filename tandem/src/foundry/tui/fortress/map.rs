@@ -46,7 +46,7 @@ impl RoomId {
         match self {
             RoomId::Archives => "📚 SPEC ARCHIVES",
             RoomId::Forges => "⚒ WORKTREE FORGES",
-            RoomId::Hall => "👑 ORCHESTRATOR HALL",
+            RoomId::Hall => "👑 GUILDMASTER HALL",
             RoomId::Anvil => "🧪 INTEGRATOR ANVIL & CI",
             RoomId::Staging => "🚀 STAGING DOCK",
             RoomId::Pub => "🍺 COPPER TANKARD PUB",

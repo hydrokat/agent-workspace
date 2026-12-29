@@ -1,162 +1,26 @@
 //! 6-room Foundry floor map: FORGE, WORKSHOP, ARCHIVES, TAVERN, DEPOT, BASTION
-//! connected by the central X-Repo Sync Corridor with animated packets, trails, bubbles,
-//! and repo-scope dimming.
+//! connected by the central X-Repo Sync Corridor. It is drawn as a cave fortress, or
+//! as plain boxes in panes too small for caverns.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::pathfind::{NormPoint, corridor_waypoints};
+use super::cave_floor;
+use super::pathfind::NormPoint;
+pub use super::walkers::Floor6Animator;
+use super::walkers::{AgentMotion, is_despawned, is_dismissed, waits_outside};
 use crate::foundry::store::models::{AgentSlot, SlotStatus};
 use crate::foundry::tui::app::Snapshot;
 use crate::foundry::tui::theme::{Palette, parse_hex_color};
+use crate::mcp::foundry_agents::default_room_for_role;
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 
 pub const HIT_ROOM_BASE: usize = 14_000;
 pub const HIT_FLOOR_AGENT_BASE: usize = 14_100;
-const MAX_TRAIL_CELLS: usize = 8;
-const TRANSIT_STEP: f32 = 0.08;
-
-#[derive(Debug, Clone)]
-pub struct AgentMotion {
-    pub from_room: FoundryRoom,
-    pub to_room: FoundryRoom,
-    pub progress: f32,
-    pub position: NormPoint,
-    pub trail: VecDeque<NormPoint>,
-    pub waypoints: Vec<NormPoint>,
-}
-
-impl AgentMotion {
-    pub fn in_transit(&self) -> bool {
-        self.progress < 1.0 && self.from_room != self.to_room
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Floor6Animator {
-    motions: BTreeMap<u32, AgentMotion>,
-    pub reduced_motion: bool,
-}
-
-impl Floor6Animator {
-    pub fn new(reduced_motion: bool) -> Self {
-        Self {
-            motions: BTreeMap::new(),
-            reduced_motion,
-        }
-    }
-
-    pub fn sync_snapshot(&mut self, snapshot: &Snapshot) {
-        let mut live = BTreeMap::new();
-        for slot in snapshot.slots.values() {
-            live.insert(slot.slot_index, room_for_slot(slot));
-        }
-        self.motions
-            .retain(|slot_idx, _| live.contains_key(slot_idx));
-
-        for (slot_idx, target) in live {
-            match self.motions.get_mut(&slot_idx) {
-                None => {
-                    let waypoints = corridor_waypoints(target as usize, target as usize);
-                    let pos = waypoints[0];
-                    self.motions.insert(
-                        slot_idx,
-                        AgentMotion {
-                            from_room: target,
-                            to_room: target,
-                            progress: 1.0,
-                            position: pos,
-                            trail: VecDeque::new(),
-                            waypoints,
-                        },
-                    );
-                }
-                Some(motion) if motion.to_room != target => {
-                    let prev_room = motion.to_room;
-                    if self.reduced_motion {
-                        let waypoints = corridor_waypoints(target as usize, target as usize);
-                        motion.from_room = target;
-                        motion.to_room = target;
-                        motion.progress = 1.0;
-                        motion.position = waypoints[0];
-                        motion.trail.clear();
-                        motion.waypoints = waypoints;
-                    } else {
-                        let mut waypoints = corridor_waypoints(prev_room as usize, target as usize);
-                        if motion.in_transit() {
-                            waypoints[0] = motion.position;
-                        }
-                        motion.from_room = prev_room;
-                        motion.to_room = target;
-                        motion.progress = 0.0;
-                        motion.waypoints = waypoints;
-                    }
-                }
-                Some(_) => {}
-            }
-        }
-    }
-
-    pub fn step(&mut self) {
-        if self.reduced_motion {
-            for motion in self.motions.values_mut() {
-                motion.progress = 1.0;
-                motion.from_room = motion.to_room;
-                if let Some(&last) = motion.waypoints.last() {
-                    motion.position = last;
-                }
-                motion.trail.clear();
-            }
-            return;
-        }
-        for motion in self.motions.values_mut() {
-            if !motion.in_transit() {
-                motion.trail.clear();
-                continue;
-            }
-            motion.trail.push_front(motion.position);
-            while motion.trail.len() > MAX_TRAIL_CELLS {
-                motion.trail.pop_back();
-            }
-            motion.progress = (motion.progress + TRANSIT_STEP).min(1.0);
-            motion.position = sample_polyline(&motion.waypoints, motion.progress);
-            if motion.progress >= 1.0 {
-                motion.from_room = motion.to_room;
-                motion.trail.clear();
-            }
-        }
-    }
-
-    pub fn motion(&self, slot_index: u32) -> Option<&AgentMotion> {
-        self.motions.get(&slot_index)
-    }
-}
-
-fn sample_polyline(points: &[NormPoint], t: f32) -> NormPoint {
-    if points.is_empty() {
-        return NormPoint { x: 0.5, y: 0.5 };
-    }
-    if points.len() == 1 || t <= 0.0 {
-        return points[0];
-    }
-    if t >= 1.0 {
-        return *points.last().unwrap();
-    }
-    let segs = (points.len() - 1) as f32;
-    let scaled = t * segs;
-    let idx = (scaled.floor() as usize).min(points.len() - 2);
-    let local_t = scaled - idx as f32;
-    let a = points[idx];
-    let b = points[idx + 1];
-    NormPoint {
-        x: a.x + (b.x - a.x) * local_t,
-        y: a.y + (b.y - a.y) * local_t,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundryRoom {
@@ -236,9 +100,70 @@ pub struct Floor6State<'a> {
     pub animator: Option<&'a Floor6Animator>,
     pub palette: &'a Palette,
     pub focused: bool,
+    pub ascii: bool,
+    /// The time agents' idle minutes are counted to, in seconds.
+    pub now: f64,
 }
 
-fn room_for_slot(slot: &AgentSlot) -> FoundryRoom {
+pub(super) fn in_scope(state: &Floor6State<'_>, slot: &AgentSlot) -> bool {
+    state.repo_scope == "ALL"
+        || slot
+            .repo_id
+            .as_deref()
+            .is_none_or(|repo| repo == state.repo_scope)
+}
+
+pub(super) fn agent_color(state: &Floor6State<'_>, slot: &AgentSlot, accent: Color) -> Color {
+    let p = state.palette;
+    if !in_scope(state, slot) {
+        return p.border_bright;
+    }
+    if state.selected_agent == Some(slot.slot_index) {
+        return p.amber;
+    }
+    slot.repo_id
+        .as_deref()
+        .and_then(|id| state.snapshot.repos.get(id))
+        .map_or(accent, |repo| parse_hex_color(&repo.color, accent))
+}
+
+pub(super) fn agent_glyph(slot: &AgentSlot, ascii: bool) -> &'static str {
+    match slot.status {
+        SlotStatus::Working | SlotStatus::IdlePub if ascii => "@",
+        SlotStatus::Working | SlotStatus::IdlePub => "☺",
+        SlotStatus::BlockedUser => "?",
+        SlotStatus::Error => "!",
+        SlotStatus::WakingUp => "^",
+        _ if ascii => "-",
+        _ => "·",
+    }
+}
+
+/// The agent's first name, at most `max` characters of it.
+pub(super) fn short_name(slot: &AgentSlot, max: usize) -> String {
+    clean(&slot.dwarf_name)
+        .split_whitespace()
+        .next()
+        .unwrap_or("dwarf")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+/// Where the floor shows an agent, for lists beside it.
+pub fn whereabouts(slot: &AgentSlot) -> &'static str {
+    if is_despawned(slot) {
+        "despawned"
+    } else if is_dismissed(slot) {
+        "dismissed"
+    } else if waits_outside(slot) {
+        "surface"
+    } else {
+        room_for_slot(slot).id()
+    }
+}
+
+pub(super) fn room_for_slot(slot: &AgentSlot) -> FoundryRoom {
     if let Some(room) = FoundryRoom::from_id(&slot.room) {
         return room;
     }
@@ -248,7 +173,7 @@ fn room_for_slot(slot: &AgentSlot) -> FoundryRoom {
         "integrator" => FoundryRoom::Depot,
         "frontend" | "designer" => FoundryRoom::Workshop,
         "orchestrator" => FoundryRoom::Tavern,
-        _ => FoundryRoom::Forge,
+        role => FoundryRoom::from_id(default_room_for_role(role)).unwrap_or(FoundryRoom::Forge),
     }
 }
 
@@ -295,6 +220,14 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
 
     let map_top = area.y + 1;
     let map_h = area.height.saturating_sub(1);
+    if let Some((animator, cave)) = state.animator.and_then(|a| Some((a, a.cave()?)))
+        && cave.width <= area.width
+        && cave.height <= map_h
+    {
+        let map = Rect::new(area.x, map_top, area.width, map_h);
+        cave_floor::render(map, buf, state, animator, cave, hits);
+        return;
+    }
     let corridor_h = 3u16.min(map_h.saturating_sub(6)).max(1);
     let upper_h = (map_h.saturating_sub(corridor_h)) / 2;
     let lower_h = map_h.saturating_sub(corridor_h + upper_h);
@@ -370,7 +303,7 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
 
     let mut occupants: BTreeMap<usize, Vec<&AgentSlot>> = BTreeMap::new();
     let mut transit: Vec<(&AgentSlot, &AgentMotion)> = Vec::new();
-    for slot in state.snapshot.slots.values() {
+    for slot in state.snapshot.slots.values().filter(|s| !is_despawned(s)) {
         if let Some(motion) = state
             .animator
             .and_then(|anim| anim.motion(slot.slot_index))
@@ -465,31 +398,9 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
                 if ay >= bottom {
                     break;
                 }
-                let in_scope = state.repo_scope == "ALL"
-                    || slot
-                        .repo_id
-                        .as_deref()
-                        .is_none_or(|r| r == state.repo_scope);
-                let glyph = match slot.status {
-                    SlotStatus::Working => "☺",
-                    SlotStatus::BlockedUser => "?",
-                    SlotStatus::Error => "!",
-                    SlotStatus::WakingUp => "^",
-                    _ => "·",
-                };
-                let repo_color = slot
-                    .repo_id
-                    .as_deref()
-                    .and_then(|id| state.snapshot.repos.get(id))
-                    .map(|r| parse_hex_color(&r.color, accent))
-                    .unwrap_or(accent);
-                let fg = if !in_scope {
-                    p.border_bright
-                } else if state.selected_agent == Some(slot.slot_index) {
-                    p.amber
-                } else {
-                    repo_color
-                };
+                let in_scope = in_scope(state, slot);
+                let glyph = agent_glyph(slot, state.ascii);
+                let fg = agent_color(state, slot, accent);
                 let mut line = format!("{glyph} {}", clean(&slot.dwarf_name));
                 if state.show_bubbles
                     && in_scope
@@ -520,7 +431,7 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
         }
     }
 
-    let ascii = std::env::var("TANDEM_ASCII").is_ok_and(|v| v == "1");
+    let ascii = state.ascii;
     let to_cell = |pt: NormPoint| -> (u16, u16) {
         let x = area
             .x
@@ -536,12 +447,9 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
         (x, y)
     };
     for (slot, motion) in transit {
-        let accent = motion.to_room.accent(p);
-        let in_scope = state.repo_scope == "ALL"
-            || slot
-                .repo_id
-                .as_deref()
-                .is_none_or(|r| r == state.repo_scope);
+        let room = room_for_slot(slot);
+        let accent = room.accent(p);
+        let in_scope = in_scope(state, slot);
         let fg = if !in_scope {
             p.border_bright
         } else if state.selected_agent == Some(slot.slot_index) {
@@ -559,16 +467,10 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
             }
         }
         let (ax, ay) = to_cell(motion.position);
-        let short_name: String = clean(&slot.dwarf_name)
-            .split_whitespace()
-            .next()
-            .unwrap_or("dwarf")
-            .chars()
-            .take(12)
-            .collect();
+        let short_name = short_name(slot, 12);
         let arrow = if ascii { "->" } else { "→" };
         let label = if state.show_bubbles && in_scope {
-            format!("@ {short_name} {arrow} {}", motion.to_room.id())
+            format!("@ {short_name} {arrow} {}", room.id())
         } else {
             format!("@ {short_name}")
         };
@@ -595,6 +497,7 @@ pub fn render_floor6(area: Rect, buf: &mut Buffer, state: &Floor6State<'_>, hits
 
 #[cfg(test)]
 mod animation_tests {
+    use super::super::walkers::MAX_TRAIL_CELLS;
     use super::*;
     use crate::foundry::store::models::{AgentSlot, SlotRole};
     use crate::foundry::tui::theme::ThemeName;
@@ -624,6 +527,8 @@ mod animation_tests {
             tools: vec![],
             bubble: None,
             convo_log: vec![],
+            idle_since: None,
+            despawned_at: None,
         }
     }
 
@@ -692,6 +597,8 @@ mod animation_tests {
                 animator: Some(&anim),
                 palette: &palette,
                 focused: false,
+                ascii: false,
+                now: 0.0,
             },
             &mut hits,
         );
