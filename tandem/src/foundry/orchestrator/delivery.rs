@@ -837,7 +837,19 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             .run_agent(job, SlotRole::Reviewer, checkout.clone(), brief)
             .await;
         let path = checkout.clone();
-        let _ = self.git(move |git| git.remove(&path)).await;
+        if let Err(error) = self.git(move |git| git.remove(&path)).await {
+            let _ = self
+                .note(
+                    "delivery.review_cleanup_failed",
+                    job,
+                    json!({
+                        "pr": number,
+                        "path": checkout.display().to_string(),
+                        "error": error.to_string(),
+                    }),
+                )
+                .await;
+        }
         let (reviewer, outcome) = match ran? {
             Ok(ran) => ran,
             Err(why) => {
