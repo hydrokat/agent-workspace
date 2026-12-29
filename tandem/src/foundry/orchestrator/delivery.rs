@@ -835,11 +835,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
              with its file and line, and mark the ones that must be fixed before merging as blocking.",
             job.branch, self.config.base_branch, self.config.base_branch, self.config.base_branch
         );
+        // Hold the reviewer slot until the ephemeral review checkout is removed so a
+        // waiting review cannot snapshot it mid-deletion.
         let ran = self
-            .run_agent(job, SlotRole::Reviewer, checkout.clone(), brief)
+            .run_agent(job, SlotRole::Reviewer, checkout.clone(), brief, true)
             .await;
         let path = checkout.clone();
         let _ = self.git(move |git| git.remove(&path)).await;
+        if let Ok(Ok((slot, _))) = &ran {
+            release_slot(&self.repo, *slot, &job.task.id).await?;
+        }
         let (reviewer, outcome) = match ran? {
             Ok(ran) => ran,
             Err(why) => {
@@ -1095,7 +1100,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             .await?;
         let worktree = job.worktree.clone();
         match self
-            .run_agent(job, SlotRole::Coder, worktree, brief)
+            .run_agent(job, SlotRole::Coder, worktree, brief, false)
             .await?
         {
             Ok((_, outcome)) if outcome.question.is_some() => {
@@ -1200,6 +1205,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         role: SlotRole,
         worktree: PathBuf,
         brief: String,
+        hold_slot: bool,
     ) -> Result<Result<(u32, RunOutcome), String>, OrchestratorError> {
         let task = job.task.id.clone();
         let slot = loop {
@@ -1229,7 +1235,12 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             brief: Some(brief),
             review_base: (role == SlotRole::Reviewer).then(|| self.config.base_branch.clone()),
         };
-        match self.workers.run_worker(spec).await {
+        let ran = if hold_slot {
+            self.workers.run_worker_holding_slot(spec).await
+        } else {
+            self.workers.run_worker(spec).await
+        };
+        match ran {
             Ok(outcome) => Ok(Ok((slot, outcome))),
             Err(error) => {
                 release_slot(&self.repo, slot, &task).await?;

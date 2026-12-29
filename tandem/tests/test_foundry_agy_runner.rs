@@ -716,6 +716,91 @@ async fn live_a_coder_and_a_reviewer_finish_on_the_real_agy() {
     assert_eq!(end.status, RunStatus::Success, "{end:?}");
 }
 
+#[tokio::test]
+async fn sibling_worktrees_in_delivery_are_not_watched_as_idle() {
+    use tandem::foundry::store::models::{TaskRecord, TaskStatus};
+
+    let desk = Desk::new();
+    let review_pr = desk.factory().join("worktrees/review/pr-9");
+    let coding_sibling = desk.factory().join("worktrees/coding/s-1-t-2");
+    fs::create_dir_all(review_pr.parent().unwrap()).unwrap();
+    fs::create_dir_all(coding_sibling.parent().unwrap()).unwrap();
+    git(
+        &desk.main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            review_pr.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    git(
+        &desk.main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "coding-t2",
+            coding_sibling.to_str().unwrap(),
+        ],
+    );
+    let sibling_task = |status: TaskStatus| TaskRecord {
+        id: "p-001/t-002".into(),
+        spec: Some("p-001".into()),
+        sprint: Some("s-1".into()),
+        code: "t-002".into(),
+        title: "Sibling".into(),
+        file_path: None,
+        content_hash: None,
+        owned_paths: Vec::new(),
+        depends_on: Vec::new(),
+        verify_cmd: None,
+        status,
+        objectives_done: 0,
+        objectives_total: 1,
+        progress_pct: 0.0,
+        worktree_path: Some(coding_sibling.display().to_string()),
+        branch_name: None,
+        retry_count: 0,
+        review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
+    };
+
+    desk.repo
+        .put(sibling_task(TaskStatus::InReview))
+        .await
+        .unwrap();
+    let remove_review = format!(
+        "git -C '{}' worktree remove --force '{}'\n{}",
+        desk.main.display(),
+        review_pr.display(),
+        done()
+    );
+    let (_, end) = desk.coder(&remove_review).await;
+    assert_eq!(end.status, RunStatus::Success, "{end:?}");
+
+    desk.repo
+        .put(sibling_task(TaskStatus::Coding))
+        .await
+        .unwrap();
+    let touch_coding = format!("echo x > '{}/b.rs'\n{}", coding_sibling.display(), done());
+    let (_, end) = desk.coder(&touch_coding).await;
+    assert_eq!(end.status, RunStatus::Success, "{end:?}");
+
+    desk.repo
+        .put(sibling_task(TaskStatus::MergeReady))
+        .await
+        .unwrap();
+    let touch_idle = format!("echo y > '{}/b.rs'\n{}", coding_sibling.display(), done());
+    let (_, end) = desk.coder(&touch_idle).await;
+    assert_eq!(end.failure.as_deref(), Some("outside_worktree"));
+}
+
 async fn live(
     handle: AgentHandle,
     mut rx: mpsc::Receiver<RunnerEvent>,

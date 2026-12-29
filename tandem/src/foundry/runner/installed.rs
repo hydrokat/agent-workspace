@@ -1,6 +1,7 @@
 //! Starts each run on its model's provider: the Claude sidecar, the Antigravity SDK, or the
 //! user's own `agy`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use tokio::sync::mpsc;
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::foundry::config::{FactoryConfig, Seed};
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus};
+use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus, TaskRecord, TaskStatus};
 use crate::foundry::store::repo::Repo;
 
 use super::agy::{self, AgyLaunch};
@@ -219,7 +220,7 @@ impl<D: FoundryDb> AgyRunner<D> {
     }
 
     /// The folders that must not change: a reviewer's own checkout, and the other
-    /// worktrees while no other agent works in them.
+    /// idle worktrees while no other agent or delivery step works in them.
     async fn trees(&self, req: &AgentRunRequest) -> Result<Vec<PathBuf>, RunnerError> {
         let mut trees = Vec::new();
         if req.role == SlotRole::Reviewer {
@@ -230,12 +231,27 @@ impl<D: FoundryDb> AgyRunner<D> {
             .iter()
             .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
         if !others_work {
+            let tasks: Vec<TaskRecord> = self.repo.list().await?;
+            let other_reviewing = tasks.iter().any(|t| {
+                t.status == TaskStatus::InReview && Some(t.id.as_str()) != req.task.as_deref()
+            });
+            // Delivery may run checks or checkpoint a coding worktree after its coder slot
+            // returns to idle, and creates/removes review checkouts outside any slot claim.
+            let active_coding: HashSet<PathBuf> = tasks
+                .iter()
+                .filter(|t| {
+                    matches!(t.status, TaskStatus::Coding | TaskStatus::Remediating)
+                        && Some(t.id.as_str()) != req.task.as_deref()
+                })
+                .filter_map(|t| t.worktree_path.as_deref())
+                .filter_map(|p| std::fs::canonicalize(p).ok())
+                .collect();
             let wt_root = real(&self.factory_dir)?.join("worktrees");
-            for dir in [
-                wt_root.clone(),
-                wt_root.join("coding"),
-                wt_root.join("review"),
-            ] {
+            let review_dir = wt_root.join("review");
+            for dir in [wt_root.clone(), wt_root.join("coding"), review_dir.clone()] {
+                if other_reviewing && dir == review_dir {
+                    continue;
+                }
                 let Ok(meta) = std::fs::symlink_metadata(&dir) else {
                     continue;
                 };
@@ -254,6 +270,7 @@ impl<D: FoundryDb> AgyRunner<D> {
                                 .is_ok_and(|m| m.file_type().is_symlink())
                                 && *path != req.cwd
                                 && path.join(".git").is_file()
+                                && !active_coding.contains(path)
                         }),
                 );
             }

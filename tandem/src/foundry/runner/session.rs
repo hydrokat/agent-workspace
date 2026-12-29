@@ -397,6 +397,23 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
 
     /// Runs the task in `spec.worktree` until its agent ends.
     pub async fn run_worker(&self, spec: WorkerSpec) -> Result<RunOutcome, WorkerError> {
+        self.run_worker_inner(spec, false).await
+    }
+
+    /// Runs the task in `spec.worktree` and leaves the slot claimed when it finishes
+    /// normally so the caller can clean up ephemeral checkouts before another run claims it.
+    pub async fn run_worker_holding_slot(
+        &self,
+        spec: WorkerSpec,
+    ) -> Result<RunOutcome, WorkerError> {
+        self.run_worker_inner(spec, true).await
+    }
+
+    async fn run_worker_inner(
+        &self,
+        spec: WorkerSpec,
+        hold_slot: bool,
+    ) -> Result<RunOutcome, WorkerError> {
         let slot = self.slot(spec.slot).await?;
         let task = self
             .repo
@@ -417,7 +434,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             }
             live.insert(spec.slot, control.clone());
         }
-        let result = self.run_registered(&spec, &slot, &task, cwd, control).await;
+        let result = self
+            .run_registered(&spec, &slot, &task, cwd, control, hold_slot)
+            .await;
         locked(&self.live).remove(&spec.slot);
         result
     }
@@ -429,6 +448,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         task: &TaskRecord,
         cwd: PathBuf,
         control: Arc<Control>,
+        hold_slot: bool,
     ) -> Result<RunOutcome, WorkerError> {
         let task_id = spec.task.clone();
         let mut started = false;
@@ -447,7 +467,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         if !started {
             return Err(WorkerError::SlotTerminated(spec.slot));
         }
-        let outcome = self.run_started(spec, slot, task, cwd, control).await;
+        let outcome = self
+            .run_started(spec, slot, task, cwd, control, hold_slot)
+            .await;
         if outcome.is_err() {
             if let Some(access) = &self.access {
                 access.revoke(spec.slot);
@@ -474,6 +496,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         task: &TaskRecord,
         cwd: PathBuf,
         control: Arc<Control>,
+        hold_slot: bool,
     ) -> Result<RunOutcome, WorkerError> {
         if !spec.read_only {
             let worktree = cwd.display().to_string();
@@ -511,7 +534,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         if let Some(access) = &self.access {
             access.revoke(spec.slot);
         }
-        self.finish(spec, control.stop.load(Ordering::SeqCst))
+        self.finish(spec, control.stop.load(Ordering::SeqCst), hold_slot)
             .await?;
         Ok(RunOutcome {
             run_id,
@@ -617,21 +640,28 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
         Ok(())
     }
 
-    async fn finish(&self, spec: &WorkerSpec, stopped: bool) -> Result<(), WorkerError> {
+    async fn finish(
+        &self,
+        spec: &WorkerSpec,
+        stopped: bool,
+        hold_slot: bool,
+    ) -> Result<(), WorkerError> {
         let task_id = spec.task.clone();
         let slot_id = self.slot_id(spec.slot).await;
         self.repo
             .update::<AgentSlot>(&slot_id, |slot| {
-                slot.current_task = None;
                 slot.pid = None;
                 slot.last_task = Some(task_id);
-                slot.status = if stopped || slot.status == SlotStatus::TerminatedQuarters {
-                    SlotStatus::TerminatedQuarters
+                if stopped || slot.status == SlotStatus::TerminatedQuarters {
+                    slot.current_task = None;
+                    slot.status = SlotStatus::TerminatedQuarters;
                 } else if slot.status == SlotStatus::PausedHotfix {
-                    SlotStatus::PausedHotfix
-                } else {
-                    SlotStatus::IdlePub
-                };
+                    slot.current_task = None;
+                    slot.status = SlotStatus::PausedHotfix;
+                } else if !hold_slot {
+                    slot.current_task = None;
+                    slot.status = SlotStatus::IdlePub;
+                }
             })
             .await
             .map_err(storage)?;
