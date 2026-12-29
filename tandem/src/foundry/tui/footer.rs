@@ -127,7 +127,7 @@ pub fn quota_breakdown(
         let name = slot.map(|s| s.dwarf_name.clone()).unwrap_or_else(|| {
             crate::factory::redact::redact(
                 &crate::sanitize::clean(&run.task),
-                &crate::factory::redact::RedactContext::default(),
+                &crate::factory::redact::RedactContext::from_env(),
             )
             .into_string()
         });

@@ -1,7 +1,9 @@
 //! The dwarf behind each agent slot: a name, a dwarven role, the technical role
 //! under it, and a mood read from how the work has gone.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::HashSet;
 
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
@@ -9,7 +11,10 @@ use unicode_width::UnicodeWidthStr;
 use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus};
 use crate::sanitize::clean;
 
-pub const MAX_NAME_CHARS: usize = 32;
+pub use crate::mcp::foundry_agents::{
+    DWARF_NAMES as NAMES, MAX_DWARF_NAME_CHARS as MAX_NAME_CHARS, allocate_unique_dwarf_name,
+    sanitize_dwarf_name,
+};
 /// Narrower than this, a badge drops the family name.
 const COMPACT_BELOW: usize = 30;
 
@@ -23,62 +28,6 @@ pub const DEFAULT_ROLES: [&str; 7] = [
     "qa engineer",
     "integrator / qa",
 ];
-
-const NAMES: [&str; 24] = [
-    "Balin Copperbrow",
-    "Urist Ironbeard",
-    "Doren Runecarver",
-    "Kili Stonewright",
-    "Gimli Hearthstone",
-    "Nori Oakenshield",
-    "Thrain Gatekeeper",
-    "Bram Deepdelver",
-    "Ori Flintbeard",
-    "Dwalin Anvilhand",
-    "Bofur Coalbeard",
-    "Bombur Stoutbarrel",
-    "Fili Brasshelm",
-    "Gloin Emberforge",
-    "Oin Silvervein",
-    "Bifur Hammerfist",
-    "Dori Goldbraid",
-    "Fundin Delverstone",
-    "Groin Ironfoot",
-    "Nain Quartzvein",
-    "Telchar Starforge",
-    "Mim Shadowdelver",
-    "Thror Crownstone",
-    "Borin Vaultwarden",
-];
-
-pub fn sanitize_dwarf_name(raw: &str) -> Option<String> {
-    let cleaned: String = clean(raw)
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .take(MAX_NAME_CHARS)
-        .collect();
-    let trimmed = cleaned.trim().to_string();
-    (!trimmed.is_empty()).then_some(trimmed)
-}
-
-pub fn allocate_unique_dwarf_name(existing: &HashSet<String>, slot_index: u32) -> String {
-    let taken: HashSet<String> = existing.iter().map(|n| n.to_ascii_lowercase()).collect();
-    let start = (slot_index as usize) % NAMES.len();
-    for offset in 0..NAMES.len() {
-        let candidate = NAMES[(start + offset) % NAMES.len()];
-        if !taken.contains(&candidate.to_ascii_lowercase()) {
-            return candidate.to_string();
-        }
-    }
-    let base = NAMES[start];
-    for suffix in 2u32.. {
-        let candidate = format!("{base} {suffix}");
-        if !taken.contains(&candidate.to_ascii_lowercase()) {
-            return candidate.chars().take(MAX_NAME_CHARS).collect();
-        }
-    }
-    unreachable!()
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DwarfMood {

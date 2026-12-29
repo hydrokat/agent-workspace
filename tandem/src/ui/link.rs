@@ -55,16 +55,16 @@ pub fn open_pr_url(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Resul
 }
 
 fn is_allowed_pr_host_and_shape(url: &str) -> bool {
-    if url.contains('?') || url.contains('#') {
+    if url.contains('?') || url.contains('#') || url.contains("..") {
         return false;
     }
-    let allowed_host =
-        url.starts_with("https://github.com/") || url.starts_with("https://gitlab.com/");
-    if !allowed_host {
-        return false;
+    if url.starts_with("https://github.com/") {
+        crate::prs::gh::is_pull_request_url_shape(url)
+    } else if url.starts_with("https://gitlab.com/") {
+        crate::prs::remote::is_merge_request_url_shape(url)
+    } else {
+        false
     }
-    crate::prs::gh::is_pull_request_url_shape(url)
-        || crate::prs::remote::is_merge_request_url_shape(url)
 }
 
 fn spawn_opener(url: &str, platform: &str, spawner: &dyn UrlSpawner) -> Result<(), LinkError> {

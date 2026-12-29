@@ -11,8 +11,71 @@ use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::models::{Actor, AgentSlot, FOUNDRY_ROOMS, SlotRole, SlotStatus};
 use crate::foundry::store::repo::Repo;
-use crate::foundry::tui::personas::{allocate_unique_dwarf_name, sanitize_dwarf_name};
 use crate::sanitize::clean;
+
+pub const MAX_DWARF_NAME_CHARS: usize = 32;
+
+/// Shared across platforms because `foundry::tui` is unix-only.
+pub const DWARF_NAMES: [&str; 24] = [
+    "Balin Copperbrow",
+    "Urist Ironbeard",
+    "Doren Runecarver",
+    "Kili Stonewright",
+    "Gimli Hearthstone",
+    "Nori Oakenshield",
+    "Thrain Gatekeeper",
+    "Bram Deepdelver",
+    "Ori Flintbeard",
+    "Dwalin Anvilhand",
+    "Bofur Coalbeard",
+    "Bombur Stoutbarrel",
+    "Fili Brasshelm",
+    "Gloin Emberforge",
+    "Oin Silvervein",
+    "Bifur Hammerfist",
+    "Dori Goldbraid",
+    "Fundin Delverstone",
+    "Groin Ironfoot",
+    "Nain Quartzvein",
+    "Telchar Starforge",
+    "Mim Shadowdelver",
+    "Thror Crownstone",
+    "Borin Vaultwarden",
+];
+
+pub fn sanitize_dwarf_name(raw: &str) -> Option<String> {
+    let collapsed = clean(raw).split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed: String = collapsed.chars().take(MAX_DWARF_NAME_CHARS).collect();
+    let trimmed = trimmed.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub fn allocate_unique_dwarf_name(existing: &HashSet<String>, slot_index: u32) -> String {
+    let taken: HashSet<String> = existing.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let start = (slot_index as usize) % DWARF_NAMES.len();
+    for offset in 0..DWARF_NAMES.len() {
+        let candidate = DWARF_NAMES[(start + offset) % DWARF_NAMES.len()];
+        if !taken.contains(&candidate.to_ascii_lowercase()) {
+            return candidate.to_string();
+        }
+    }
+    let base = DWARF_NAMES[start];
+    for suffix in 2u32.. {
+        let candidate = format!("{base} {suffix}");
+        if !taken.contains(&candidate.to_ascii_lowercase()) {
+            return candidate.chars().take(MAX_DWARF_NAME_CHARS).collect();
+        }
+    }
+    unreachable!()
+}
+
+fn clean_and_redact(raw: &str, redaction: &RedactContext, max_chars: usize) -> String {
+    redact(&clean(raw), redaction)
+        .into_string()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
 
 pub const ALLOWED_CLIS: [&str; 4] = ["claude", "gemini", "antigravity-sdk", "agy"];
 const MAX_MODEL_LEN: usize = 80;
@@ -264,11 +327,18 @@ pub async fn call_tool<D: FoundryDb>(
             {
                 return Err((ERR_INVALID_PARAMS, format!("invalid model name {model:?}")));
             }
+            let role_clean: String = clean(&args.role).trim().chars().take(40).collect();
+            if role_clean.is_empty() || role_clean.eq_ignore_ascii_case("orchestrator") {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    "cannot spawn worker with empty or reserved orchestrator role".to_string(),
+                ));
+            }
             let room = args
                 .room
                 .as_deref()
                 .map(|r| r.to_ascii_uppercase())
-                .unwrap_or_else(|| default_room_for_role(&args.role).to_string());
+                .unwrap_or_else(|| default_room_for_role(&role_clean).to_string());
             if !valid_room(&room) {
                 return Err((ERR_INVALID_PARAMS, format!("invalid room {room:?}")));
             }
@@ -285,6 +355,14 @@ pub async fn call_tool<D: FoundryDb>(
                 .filter(|s| s.status != SlotStatus::TerminatedQuarters)
                 .count() as u32;
             if active >= state.max_workers {
+                let _ = repo
+                    .audit(
+                        actor,
+                        "foundry.agent.spawn_denied",
+                        "max_workers",
+                        json!({ "active": active, "max_workers": state.max_workers }),
+                    )
+                    .await;
                 return Ok(err_json(
                     json!({
                         "error": "max_workers_reached",
@@ -292,13 +370,6 @@ pub async fn call_tool<D: FoundryDb>(
                         "max_workers": state.max_workers
                     }),
                     redaction,
-                ));
-            }
-            let role_clean: String = clean(&args.role).trim().chars().take(40).collect();
-            if role_clean.is_empty() || role_clean.eq_ignore_ascii_case("orchestrator") {
-                return Err((
-                    ERR_INVALID_PARAMS,
-                    "cannot spawn worker with empty or reserved orchestrator role".to_string(),
                 ));
             }
             let slot_index = slots
@@ -311,25 +382,47 @@ pub async fn call_tool<D: FoundryDb>(
                 .map(|s| clean(&s).trim().chars().take(64).collect::<String>())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("slot-{slot_index}"));
-            if id.eq_ignore_ascii_case("orchestrator") || id.eq_ignore_ascii_case("slot-0") {
+            if id.eq_ignore_ascii_case("orchestrator")
+                || id.eq_ignore_ascii_case("slot-0")
+                || id == "0"
+            {
                 return Err((
                     ERR_INVALID_PARAMS,
                     "cannot spawn onto reserved orchestrator slot 0".to_string(),
                 ));
             }
             if slots.iter().any(|s| s.id == id) {
+                let _ = repo
+                    .audit(
+                        actor,
+                        "foundry.agent.spawn_denied",
+                        &id,
+                        json!({ "reason": "already_exists" }),
+                    )
+                    .await;
                 return Ok(err_json(
                     json!({ "error": "already_exists", "id": id }),
                     redaction,
                 ));
             }
-            if let Some(ref tid) = args.task_id
-                && !tid.trim().is_empty()
+            let task_id = args
+                .task_id
+                .map(|t| clean(&t).trim().chars().take(64).collect::<String>())
+                .filter(|t| !t.is_empty());
+            if let Some(ref tid) = task_id
                 && slots.iter().any(|s| {
                     s.status != SlotStatus::TerminatedQuarters
-                        && s.current_task.as_deref() == Some(tid.trim())
+                        && s.current_task.as_deref() == Some(tid.as_str())
                 })
             {
+                let _ = repo
+                    .audit(
+                        actor,
+                        "foundry.agent.spawn_denied",
+                        tid,
+                        json!({ "reason": "already_assigned" }),
+                    )
+                    .await;
                 return Ok(err_json(
                     json!({ "error": "already_assigned", "task_id": tid }),
                     redaction,
@@ -352,22 +445,15 @@ pub async fn call_tool<D: FoundryDb>(
                 None => allocate_unique_dwarf_name(&existing_names, slot_index),
             };
             let raw_activity = args.activity.unwrap_or_else(|| format!("Active in {room}"));
-            let activity: String = redact(&clean(&raw_activity), redaction)
-                .into_string()
-                .chars()
-                .take(120)
+            let activity = clean_and_redact(&raw_activity, redaction, 120);
+            let repo_id = args.repo_id.map(|r| clean_and_redact(&r, redaction, 64));
+            let tools: Vec<String> = args
+                .tools
+                .into_iter()
+                .take(32)
+                .map(|t| clean_and_redact(&t, redaction, 64))
+                .filter(|t| !t.is_empty())
                 .collect();
-            let repo_id = args.repo_id.map(|r| {
-                redact(&clean(&r), redaction)
-                    .into_string()
-                    .chars()
-                    .take(64)
-                    .collect()
-            });
-            let task_id = args
-                .task_id
-                .map(|t| clean(&t).trim().chars().take(64).collect::<String>())
-                .filter(|t| !t.is_empty());
             let slot = AgentSlot {
                 id: id.clone(),
                 slot_index,
@@ -389,7 +475,7 @@ pub async fn call_tool<D: FoundryDb>(
                 repo_id,
                 cli: Some(args.cli),
                 model: args.model,
-                tools: args.tools,
+                tools,
                 bubble: Some("ready!".to_string()),
                 convo_log: vec![format!("Spawned in {room}")],
             };
@@ -426,18 +512,23 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             };
+            if slot.slot_index == 0 || slot.id == "slot-0" {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    "cannot despawn reserved orchestrator slot 0".to_string(),
+                ));
+            }
+            let safe_reason = args
+                .reason
+                .as_deref()
+                .map(|r| clean_and_redact(r, redaction, 120))
+                .unwrap_or_else(|| "requested".to_string());
             slot.last_task = slot.current_task.take().or(slot.last_task);
             slot.status = SlotStatus::TerminatedQuarters;
             slot.pid = None;
             slot.activity = "In Quarters (despawned)".to_string();
             slot.bubble = Some("dismissed".to_string());
-            push_convo(
-                &mut slot,
-                format!(
-                    "Despawned: {}",
-                    args.reason.as_deref().unwrap_or("requested")
-                ),
-            );
+            push_convo(&mut slot, format!("Despawned: {safe_reason}"));
             repo.put(slot.clone())
                 .await
                 .map_err(|e| (ERR_INTERNAL, e.to_string()))?;
@@ -446,7 +537,7 @@ pub async fn call_tool<D: FoundryDb>(
                     actor,
                     "foundry.agent.despawn",
                     &slot.id,
-                    json!({ "reason": args.reason }),
+                    json!({ "reason": safe_reason }),
                 )
                 .await;
             Ok(ok_json(json!({ "agent": with_id(&slot) }), redaction))
@@ -464,10 +555,16 @@ pub async fn call_tool<D: FoundryDb>(
             let targets: Vec<AgentSlot> = if args.target.eq_ignore_ascii_case("all") {
                 slots
                     .into_iter()
-                    .filter(|s| s.status != SlotStatus::TerminatedQuarters)
+                    .filter(|s| s.status != SlotStatus::TerminatedQuarters && s.slot_index != 0)
                     .collect()
             } else {
                 match find_slot(&slots, &args.target).cloned() {
+                    Some(s) if s.slot_index == 0 || s.id == "slot-0" => {
+                        return Err((
+                            ERR_INVALID_PARAMS,
+                            "cannot dispatch reserved orchestrator slot 0".to_string(),
+                        ));
+                    }
                     Some(s) => vec![s],
                     None => {
                         return Ok(err_json(
@@ -478,19 +575,31 @@ pub async fn call_tool<D: FoundryDb>(
                 }
             };
             let mut updated = Vec::new();
+            let safe_task = args
+                .task_id
+                .as_deref()
+                .map(|t| clean_and_redact(t, redaction, 64))
+                .filter(|t| !t.is_empty());
+            let safe_bubble = args
+                .bubble
+                .as_deref()
+                .map(|b| clean_and_redact(b, redaction, 80))
+                .unwrap_or_else(|| format!("-> {room}"));
+            let safe_act = args
+                .activity
+                .as_deref()
+                .map(|a| clean_and_redact(a, redaction, 120))
+                .unwrap_or_else(|| format!("Dispatched to {room}"));
             for mut slot in targets {
                 slot.room = room.clone();
-                if args.task_id.is_some() {
-                    slot.current_task = args.task_id.clone();
+                if let Some(ref tid) = safe_task {
+                    slot.current_task = Some(tid.clone());
                 }
                 if slot.status == SlotStatus::IdlePub || slot.status == SlotStatus::WakingUp {
                     slot.status = SlotStatus::Working;
                 }
-                let bubble = args.bubble.clone().unwrap_or_else(|| format!("-> {room}"));
-                let act = args
-                    .activity
-                    .clone()
-                    .unwrap_or_else(|| format!("Dispatched to {room}"));
+                let bubble = safe_bubble.clone();
+                let act = safe_act.clone();
                 slot.bubble = Some(bubble);
                 slot.activity = act.clone();
                 slot.heartbeat_at = Some(repo.now());

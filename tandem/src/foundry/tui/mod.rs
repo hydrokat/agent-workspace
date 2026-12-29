@@ -1865,9 +1865,32 @@ async fn validate_pr_for_merge<D: FoundryDb>(
     user: &Actor,
 ) -> Result<String, String> {
     if pr.state != PrState::Open {
+        let _ = repo
+            .audit(
+                user.clone(),
+                "foundry.pr.merge_denied",
+                &pr.id,
+                json!({ "reason": "not_open", "state": format!("{:?}", pr.state) }),
+            )
+            .await;
         return Err(format!(
             "PR #{} is {:?}; cannot merge.",
             pr.pr_number, pr.state
+        ));
+    }
+    if pr.open_review_issues.unwrap_or(0) > 0 {
+        let _ = repo
+            .audit(
+                user.clone(),
+                "foundry.pr.merge_denied",
+                &pr.id,
+                json!({ "reason": "open_review_issues", "count": pr.open_review_issues }),
+            )
+            .await;
+        return Err(format!(
+            "Merge blocked for PR #{}: {} open review issue(s).",
+            pr.pr_number,
+            pr.open_review_issues.unwrap_or(0)
         ));
     }
     let state = match gate.merge_state(pr.pr_number) {
@@ -2046,6 +2069,17 @@ async fn execute_tui_merge_set<D: FoundryDb + 'static>(
         kind: ActorKind::User,
         id: "user".to_string(),
     };
+    if agent_session_active() {
+        let _ = repo
+            .audit(
+                user,
+                "foundry.pr.merge_set_denied",
+                group,
+                json!({ "reason": "agent_env" }),
+            )
+            .await;
+        return "Merge set requires a direct user session (not an agent terminal).".to_string();
+    }
     let Ok(mut prs) = repo.list::<PullRequestRecord>().await else {
         let _ = repo
             .audit(
@@ -2074,6 +2108,14 @@ async fn execute_tui_merge_set<D: FoundryDb + 'static>(
     let mut gates = Vec::with_capacity(prs.len());
     for pr in &prs {
         let Some(gate) = build_live_merge_gate(workspace, config, repo, &pr.id).await else {
+            let _ = repo
+                .audit(
+                    user.clone(),
+                    "foundry.pr.merge_set_denied",
+                    group,
+                    json!({ "reason": "forge_unavailable", "pr_id": pr.id }),
+                )
+                .await;
             return format!(
                 "Merge set '{group}' blocked before merge: no live forge gate for PR #{}.",
                 pr.pr_number

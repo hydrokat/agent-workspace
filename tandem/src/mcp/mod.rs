@@ -207,7 +207,8 @@ pub fn orchestrator_room_for_tool(tool_name: &str) -> &'static str {
 }
 
 fn is_orchestrator_actor(actor: &Actor) -> bool {
-    actor.id == "orchestrator" || actor.id.starts_with("orchestrator:")
+    actor.kind == ActorKind::Agent
+        && (actor.id == "orchestrator" || actor.id.starts_with("orchestrator:"))
 }
 
 pub async fn record_orchestrator_activity<D: FoundryDb>(
@@ -258,51 +259,6 @@ pub async fn record_orchestrator_activity<D: FoundryDb>(
             convo_log: Vec::new(),
         };
         let _ = repo.put(slot).await;
-    }
-}
-
-#[cfg(test)]
-mod orchestrator_activity_tests {
-    use super::*;
-    use crate::foundry::store::FakeFoundryDb;
-
-    #[tokio::test]
-    async fn mcp_tool_calls_update_orchestrator_slot_zero_room_and_redact() {
-        let db = std::sync::Arc::new(FakeFoundryDb::new());
-        let repo = Repo::new(db);
-        let redaction = RedactContext::default();
-
-        record_orchestrator_activity(&repo, "spec_read", &redaction).await;
-        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
-        assert_eq!(slot.status, SlotStatus::Working);
-        assert_eq!(slot.room, "ARCHIVES");
-        assert!(slot.activity.contains("spec_read"));
-
-        record_orchestrator_activity(&repo, "foundry_pr_list", &redaction).await;
-        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
-        assert_eq!(slot.room, "DEPOT");
-
-        record_orchestrator_activity(&repo, "sk-1234567890abcdefghijklmnopqrstuvwxyz", &redaction)
-            .await;
-        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
-        assert!(!slot.activity.contains("sk-1234567890"));
-
-        record_orchestrator_activity(
-            &repo,
-            "sk-1234\x1b[0m567890abcdefghijklmnopqrstuvwxyz",
-            &redaction,
-        )
-        .await;
-        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
-        assert!(!slot.activity.contains("sk-1234567890"));
-        assert!(!is_orchestrator_actor(&Actor {
-            kind: ActorKind::Agent,
-            id: "worker:s-1".into(),
-        }));
-        assert!(is_orchestrator_actor(&Actor {
-            kind: ActorKind::Agent,
-            id: "orchestrator:s-1".into(),
-        }));
     }
 }
 
@@ -393,4 +349,49 @@ pub fn run_mcp_cmd(args: &McpArgs) -> Result<(), anyhow::Error> {
 #[cfg(not(unix))]
 pub fn run_mcp_cmd(_args: &McpArgs) -> Result<(), anyhow::Error> {
     anyhow::bail!("tandem mcp needs Unix domain sockets; on Windows, run tandem inside WSL")
+}
+
+#[cfg(test)]
+mod orchestrator_activity_tests {
+    use super::*;
+    use crate::foundry::store::FakeFoundryDb;
+
+    #[tokio::test]
+    async fn mcp_tool_calls_update_orchestrator_slot_zero_room_and_redact() {
+        let db = std::sync::Arc::new(FakeFoundryDb::new());
+        let repo = Repo::new(db);
+        let redaction = RedactContext::default();
+
+        record_orchestrator_activity(&repo, "spec_read", &redaction).await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert_eq!(slot.status, SlotStatus::Working);
+        assert_eq!(slot.room, "ARCHIVES");
+        assert!(slot.activity.contains("spec_read"));
+
+        record_orchestrator_activity(&repo, "foundry_pr_list", &redaction).await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert_eq!(slot.room, "DEPOT");
+
+        record_orchestrator_activity(&repo, "sk-1234567890abcdefghijklmnopqrstuvwxyz", &redaction)
+            .await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert!(!slot.activity.contains("sk-1234567890"));
+
+        record_orchestrator_activity(
+            &repo,
+            "sk-1234\x1b[0m567890abcdefghijklmnopqrstuvwxyz",
+            &redaction,
+        )
+        .await;
+        let slot = repo.get::<AgentSlot>("slot-0").await.unwrap().unwrap();
+        assert!(!slot.activity.contains("sk-1234567890"));
+        assert!(!is_orchestrator_actor(&Actor {
+            kind: ActorKind::Agent,
+            id: "worker:s-1".into(),
+        }));
+        assert!(is_orchestrator_actor(&Actor {
+            kind: ActorKind::Agent,
+            id: "orchestrator:s-1".into(),
+        }));
+    }
 }
