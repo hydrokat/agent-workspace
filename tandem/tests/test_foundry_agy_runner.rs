@@ -716,6 +716,200 @@ async fn live_a_coder_and_a_reviewer_finish_on_the_real_agy() {
     assert_eq!(end.status, RunStatus::Success, "{end:?}");
 }
 
+#[tokio::test]
+async fn sibling_worktrees_in_delivery_are_not_watched_as_idle() {
+    use tandem::foundry::store::models::{
+        PrState, PullRequestRecord, TaskRecord, TaskStatus, VcsProvider,
+    };
+
+    let desk = Desk::new();
+    let review_pr9 = desk.factory().join("worktrees/review/pr-9");
+    let review_pr10 = desk.factory().join("worktrees/review/pr-10");
+    let coding_sibling = desk.factory().join("worktrees/coding/s-1-t-2");
+    fs::create_dir_all(review_pr9.parent().unwrap()).unwrap();
+    fs::create_dir_all(coding_sibling.parent().unwrap()).unwrap();
+    for (wt, extra) in [
+        (&review_pr9, &["--detach"][..]),
+        (&review_pr10, &["--detach"][..]),
+        (&coding_sibling, &["-b", "coding-t2"][..]),
+    ] {
+        let mut args = vec!["worktree", "add", "-q"];
+        args.extend_from_slice(extra);
+        args.push(wt.to_str().unwrap());
+        if extra == ["--detach"] {
+            args.push("HEAD");
+        }
+        git(&desk.main, &args);
+    }
+    let sibling_task = |status: TaskStatus| TaskRecord {
+        id: "p-001/t-002".into(),
+        spec: Some("p-001".into()),
+        sprint: Some("s-1".into()),
+        code: "t-002".into(),
+        title: "Sibling".into(),
+        file_path: None,
+        content_hash: None,
+        owned_paths: Vec::new(),
+        depends_on: Vec::new(),
+        verify_cmd: None,
+        status,
+        objectives_done: 0,
+        objectives_total: 1,
+        progress_pct: 0.0,
+        worktree_path: Some(coding_sibling.display().to_string()),
+        branch_name: None,
+        retry_count: 0,
+        review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
+    };
+    let pr9 = PullRequestRecord {
+        id: "github:9".into(),
+        task: Some("p-001/t-002".into()),
+        provider: VcsProvider::Github,
+        pr_number: 9,
+        url: "https://github.com/org/repo/pull/9".into(),
+        head_branch: "foundry/t-002".into(),
+        head_sha: "a".repeat(40),
+        ci_status: "PENDING".into(),
+        review_status: "PENDING".into(),
+        staging_status: "PENDING".into(),
+        state: PrState::Open,
+        review_rounds: 0,
+        open_review_issues: None,
+        waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
+    };
+    desk.repo.put(pr9).await.unwrap();
+    let coder_req = || {
+        let mut req = desk.request(SlotRole::Coder);
+        req.task = Some("p-001/t-001".into());
+        req
+    };
+
+    desk.repo
+        .put(sibling_task(TaskStatus::InReview))
+        .await
+        .unwrap();
+    let touch_unrelated_review = format!("echo x > '{}/x.rs'\n{}", review_pr10.display(), done());
+    let (_, end) = desk.run(coder_req(), &touch_unrelated_review).await;
+    assert_eq!(
+        end.failure.as_deref(),
+        Some("outside_worktree"),
+        "unrelated review checkout must stay guarded"
+    );
+
+    let remove_pr9 = format!(
+        "git -C '{}' worktree remove --force '{}'\n{}",
+        desk.main.display(),
+        review_pr9.display(),
+        done()
+    );
+    let (_, end) = desk.run(coder_req(), &remove_pr9).await;
+    assert_eq!(end.status, RunStatus::Success, "{end:?}");
+
+    desk.repo
+        .put(sibling_task(TaskStatus::Remediating))
+        .await
+        .unwrap();
+    let touch_remediating = format!("echo x > '{}/b.rs'\n{}", coding_sibling.display(), done());
+    let (_, end) = desk.run(coder_req(), &touch_remediating).await;
+    assert_eq!(end.status, RunStatus::Success, "{end:?}");
+
+    desk.repo
+        .put(sibling_task(TaskStatus::MergeReady))
+        .await
+        .unwrap();
+    let touch_idle = format!("echo y > '{}/b.rs'\n{}", coding_sibling.display(), done());
+    let (_, end) = desk.run(coder_req(), &touch_idle).await;
+    assert_eq!(end.failure.as_deref(), Some("outside_worktree"));
+
+    // Mid-run transition from idle (MergeReady) to active delivery (Remediating) must not
+    // trigger a false outside_worktree at check time.
+    let started = desk.dir.path().join("midrun-started");
+    let proceed = desk.dir.path().join("midrun-proceed");
+    let midrun_script = format!(
+        "touch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\necho z > '{}/b.rs'\n{}",
+        started.display(),
+        proceed.display(),
+        coding_sibling.display(),
+        done()
+    );
+    let runner = desk.runner(&midrun_script);
+    let (tx, mut rx) = mpsc::channel(16);
+    let handle = runner.spawn(coder_req(), tx).await.unwrap();
+    while !started.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    desk.repo
+        .put(sibling_task(TaskStatus::Remediating))
+        .await
+        .unwrap();
+    fs::write(&proceed, "").unwrap();
+    while rx.recv().await.is_some() {}
+    let end = handle.wait().await;
+    assert_eq!(end.status, RunStatus::Success, "{end:?}");
+
+    // A reviewer's own checkout stays guarded regardless of task status.
+    let own_task = TaskRecord {
+        id: "p-001/t-001".into(),
+        worktree_path: Some(desk.tree.display().to_string()),
+        ..sibling_task(TaskStatus::InReview)
+    };
+    desk.repo.put(own_task).await.unwrap();
+    let mut rev_req = desk.request(SlotRole::Reviewer);
+    rev_req.task = Some("p-001/t-001".into());
+    let review_write = format!(
+        "echo x > '{}/bad.txt'\n{}",
+        desk.tree.display(),
+        success(json!({"approved": true, "findings": []}))
+    );
+    let (_, end) = desk.run(rev_req, &review_write).await;
+    assert_eq!(end.failure.as_deref(), Some("outside_worktree"));
+
+    // Removing an idle sibling's `.git` or removing the idle worktree itself must still
+    // trigger outside_worktree (never silently dropped by check-time re-evaluation).
+    desk.repo
+        .put(sibling_task(TaskStatus::MergeReady))
+        .await
+        .unwrap();
+    let delete_git_file = format!(
+        "mv '{}/.git' '{}/.git.bak'\n{}",
+        review_pr10.display(),
+        review_pr10.display(),
+        done()
+    );
+    let (_, end) = desk.run(coder_req(), &delete_git_file).await;
+    assert_eq!(
+        end.failure.as_deref(),
+        Some("outside_worktree"),
+        "removing an idle worktree's .git must fail"
+    );
+    fs::rename(review_pr10.join(".git.bak"), review_pr10.join(".git")).unwrap();
+
+    let remove_idle_review = format!(
+        "git -C '{}' worktree remove --force '{}'\n{}",
+        desk.main.display(),
+        review_pr10.display(),
+        done()
+    );
+    let (_, end) = desk.run(coder_req(), &remove_idle_review).await;
+    assert_eq!(
+        end.failure.as_deref(),
+        Some("outside_worktree"),
+        "deleting an idle review checkout must fail"
+    );
+}
+
 async fn live(
     handle: AgentHandle,
     mut rx: mpsc::Receiver<RunnerEvent>,

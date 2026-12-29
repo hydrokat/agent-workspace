@@ -1,6 +1,7 @@
 //! Starts each run on its model's provider: the Claude sidecar, the Antigravity SDK, or the
 //! user's own `agy`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,7 +10,10 @@ use tokio::sync::mpsc;
 use crate::factory::broker::git::{AllowedGitSubcommand, run_git};
 use crate::foundry::config::{FactoryConfig, Seed};
 use crate::foundry::store::FoundryDb;
-use crate::foundry::store::models::{AgentSlot, SlotRole, SlotStatus};
+use crate::foundry::store::models::{
+    AgentSlot, FactoryStatus, PrState, PullRequestRecord, SlotRole, SlotStatus, TaskRecord,
+    TaskStatus,
+};
 use crate::foundry::store::repo::Repo;
 
 use super::agy::{self, AgyLaunch};
@@ -219,47 +223,151 @@ impl<D: FoundryDb> AgyRunner<D> {
     }
 
     /// The folders that must not change: a reviewer's own checkout, and the other
-    /// worktrees while no other agent works in them.
+    /// idle worktrees while no other agent or delivery step works in them.
     async fn trees(&self, req: &AgentRunRequest) -> Result<Vec<PathBuf>, RunnerError> {
-        let mut trees = Vec::new();
-        if req.role == SlotRole::Reviewer {
-            trees.push(req.cwd.clone());
-        }
-        let slots: Vec<AgentSlot> = self.repo.list().await?;
-        let others_work = slots
-            .iter()
-            .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
-        if !others_work {
-            let wt_root = real(&self.factory_dir)?.join("worktrees");
-            for dir in [
-                wt_root.clone(),
-                wt_root.join("coding"),
-                wt_root.join("review"),
-            ] {
-                let Ok(meta) = std::fs::symlink_metadata(&dir) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    continue;
-                }
-                let folders = std::fs::read_dir(&dir);
-                trees.extend(
-                    folders
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .map(|entry| entry.path())
-                        .filter(|path| {
-                            !std::fs::symlink_metadata(path)
-                                .is_ok_and(|m| m.file_type().is_symlink())
-                                && *path != req.cwd
-                                && path.join(".git").is_file()
-                        }),
-                );
-            }
-        }
-        Ok(trees)
+        watched_trees(&self.repo, &self.factory_dir, req).await
     }
+}
+
+/// Store-owned sibling worktrees that may legitimately change or disappear right now.
+/// Computed from store state only (never by enumerating disk) so deleting an idle
+/// worktree, removing its `.git`, or replacing it with a symlink can never drop it
+/// from `RunGuard`.
+pub(super) struct ActiveExclusions {
+    pub allow_all: bool,
+    coding: HashSet<PathBuf>,
+    reviews: HashSet<PathBuf>,
+    review_dir: PathBuf,
+}
+
+impl ActiveExclusions {
+    pub fn covers(&self, path: &Path) -> bool {
+        if self.allow_all {
+            return true;
+        }
+        if path.parent() == Some(self.review_dir.as_path()) {
+            self.reviews.contains(path)
+        } else {
+            self.coding.contains(path)
+        }
+    }
+}
+
+pub(super) async fn active_exclusions<D: FoundryDb>(
+    repo: &Repo<D>,
+    factory_dir: &Path,
+    req: &AgentRunRequest,
+) -> Result<ActiveExclusions, RunnerError> {
+    let wt_root = real(factory_dir)?.join("worktrees");
+    let coding_dir = wt_root.join("coding");
+    let review_dir = wt_root.join("review");
+    let slots: Vec<AgentSlot> = repo.list().await?;
+    let others_work = slots
+        .iter()
+        .any(|s| s.status == SlotStatus::Working && Some(s.slot_index) != req.slot);
+    let preempting = repo.factory_state().await?.status == FactoryStatus::HotfixPreempt;
+    if others_work || preempting {
+        return Ok(ActiveExclusions {
+            allow_all: true,
+            coding: HashSet::new(),
+            reviews: HashSet::new(),
+            review_dir,
+        });
+    }
+    let tasks: Vec<TaskRecord> = repo.list().await?;
+    let pulls: Vec<PullRequestRecord> = repo.list().await?;
+    let active_tasks: HashSet<&str> = tasks
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TaskStatus::Coding
+                    | TaskStatus::PrOpen
+                    | TaskStatus::InReview
+                    | TaskStatus::WaitingCi
+                    | TaskStatus::Remediating
+            ) && Some(t.id.as_str()) != req.task.as_deref()
+        })
+        .map(|t| t.id.as_str())
+        .collect();
+    // Delivery mutates active coding worktrees (checks, checkpoints) and creates or
+    // removes each active task's review checkout outside any worker slot claim.
+    let coding: HashSet<PathBuf> = tasks
+        .iter()
+        .filter(|t| active_tasks.contains(t.id.as_str()))
+        .filter_map(|t| t.worktree_path.as_deref())
+        .filter_map(|p| {
+            let path = Path::new(p);
+            if !path.is_absolute() {
+                return None;
+            }
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+            let canon = std::fs::canonicalize(path).ok()?;
+            let parent = canon.parent();
+            (parent == Some(wt_root.as_path()) || parent == Some(coding_dir.as_path()))
+                .then_some(canon)
+        })
+        .collect();
+    let reviews: HashSet<PathBuf> = pulls
+        .iter()
+        .filter(|pr| {
+            pr.state == PrState::Open
+                && pr
+                    .task
+                    .as_deref()
+                    .is_some_and(|task_id| active_tasks.contains(task_id))
+        })
+        .map(|pr| review_dir.join(format!("pr-{}", pr.pr_number)))
+        .collect();
+    Ok(ActiveExclusions {
+        allow_all: false,
+        coding,
+        reviews,
+        review_dir,
+    })
+}
+
+async fn watched_trees<D: FoundryDb>(
+    repo: &Repo<D>,
+    factory_dir: &Path,
+    req: &AgentRunRequest,
+) -> Result<Vec<PathBuf>, RunnerError> {
+    let mut trees = Vec::new();
+    if req.role == SlotRole::Reviewer {
+        trees.push(req.cwd.clone());
+    }
+    let exclusions = active_exclusions(repo, factory_dir, req).await?;
+    if !exclusions.allow_all {
+        let wt_root = real(factory_dir)?.join("worktrees");
+        let coding_dir = wt_root.join("coding");
+        let review_dir = exclusions.review_dir.clone();
+        for dir in [wt_root, coding_dir, review_dir] {
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let folders = std::fs::read_dir(&dir);
+            trees.extend(
+                folders
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                            && *path != req.cwd
+                            && path.join(".git").is_file()
+                            && !exclusions.covers(path)
+                    }),
+            );
+        }
+    }
+    Ok(trees)
 }
 
 /// The caller's side of a run that may move from the SDK to `agy`.

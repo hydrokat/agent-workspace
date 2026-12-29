@@ -473,7 +473,11 @@ impl Rig {
             };
             if ended {
                 let audit = rig.audit_actions().await;
-                panic!("{id} ended {:?}; audit: {audit:?}", task.status);
+                let details = rig.failure_details(id).await;
+                panic!(
+                    "{id} ended {:?}; audit: {audit:?}; details: {details}",
+                    task.status
+                );
             }
             None
         })
@@ -501,6 +505,34 @@ impl Rig {
         let mut rows: Vec<AuditRecord> = self.repo.list().await.unwrap();
         rows.sort_by(|a, b| a.at.total_cmp(&b.at));
         rows.into_iter().map(|a| a.action).collect()
+    }
+
+    pub async fn failure_details(&self, id: &str) -> String {
+        let mut rows: Vec<AuditRecord> = self.repo.list().await.unwrap();
+        rows.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let audit: Vec<String> = rows
+            .into_iter()
+            .filter(|a| {
+                matches!(
+                    a.action.as_str(),
+                    "delivery.escalated"
+                        | "run.outside_worktree"
+                        | "run.route"
+                        | "supervisor.run_failed"
+                )
+            })
+            .map(|a| format!("{}({}): {}", a.action, a.subject, a.details))
+            .collect();
+        let questions: Vec<String> = self
+            .repo
+            .list::<QuestionRecord>()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|q| q.task.as_deref() == Some(id))
+            .map(|q| format!("{}={}", q.id, q.prompt))
+            .collect();
+        format!("audit={audit:?}; questions={questions:?}")
     }
 
     pub async fn cycles(&self) -> Vec<ReviewCycleRecord> {
