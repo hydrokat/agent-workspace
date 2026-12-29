@@ -26,8 +26,8 @@ use super::models::{
 };
 use super::repo::Repo;
 use super::{
-    Change, ChangeAction, FoundryDb, FoundryDbError, SearchQuery, SumFilter, SurrealKvDb, Table,
-    Write, private_file,
+    CONFLICT, Change, ChangeAction, FoundryDb, FoundryDbError, SearchQuery, SumFilter, SurrealKvDb,
+    Table, Write, private_file,
 };
 
 pub const SERVICE_PROTOCOL_VERSION: u32 = 1;
@@ -375,7 +375,7 @@ impl<D: FoundryDb> Inner<D> {
                         .and_then(Value::as_u64);
                     if actual_rev != check.expected_revision {
                         return Err(format!(
-                            "document {:?} conflict: expected revision {:?}, current revision is {:?}",
+                            "document {:?} {CONFLICT} {:?}, current revision is {:?}",
                             check.id, check.expected_revision, actual_rev
                         ));
                     }

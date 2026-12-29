@@ -896,6 +896,8 @@ async fn a_dwarf_is_dismissed_and_woken_by_name_or_slot() {
             tools: Vec::new(),
             bubble: None,
             convo_log: Vec::new(),
+            idle_since: None,
+            despawned_at: None,
         })
         .await
         .unwrap();

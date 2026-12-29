@@ -13,7 +13,7 @@ use crate::sanitize::clean;
 
 pub use crate::mcp::foundry_agents::{
     DWARF_NAMES as NAMES, MAX_DWARF_NAME_CHARS as MAX_NAME_CHARS, allocate_unique_dwarf_name,
-    sanitize_dwarf_name,
+    dwarf_title, sanitize_dwarf_name,
 };
 /// Narrower than this, a badge drops the family name.
 const COMPACT_BELOW: usize = 30;
@@ -99,19 +99,6 @@ pub struct DwarfPersona {
     pub tech_role: String,
 }
 
-fn dwarf_role(tech_role: &str) -> &'static str {
-    match tech_role {
-        "orchestrator" => "High Thane",
-        "planner" => "Guild Chronicler",
-        "backend developer" => "Forge Master",
-        "frontend developer" => "Stonewright",
-        "api engineer" => "Runesmith",
-        "qa engineer" => "Tunnel Scout",
-        "integrator / qa" => "Gate Warden",
-        _ => "Journeyman",
-    }
-}
-
 /// The roster name for a slot; past its end the names repeat with a number.
 fn roster_name(slot_index: u32) -> String {
     let index = slot_index as usize;
@@ -132,7 +119,7 @@ pub fn assign_persona(
         dwarf_name: chosen(user.and_then(|o| o.name.as_ref()))
             .unwrap_or_else(|| roster_name(slot_index)),
         dwarf_role: chosen(user.and_then(|o| o.role.as_ref()))
-            .unwrap_or_else(|| dwarf_role(tech_role).to_string()),
+            .unwrap_or_else(|| dwarf_title(tech_role).to_string()),
         tech_role: tech_role.to_string(),
     }
 }
@@ -170,6 +157,8 @@ impl DwarfPersona {
             tools: Vec::new(),
             bubble: None,
             convo_log: Vec::new(),
+            idle_since: None,
+            despawned_at: None,
         }
     }
 }

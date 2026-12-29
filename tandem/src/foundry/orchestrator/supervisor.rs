@@ -16,10 +16,12 @@ use serde_json::json;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
+use super::idle;
 use super::kb_resolver::KbResolver;
 use super::preempt::CHECKPOINT_MESSAGE;
 use super::recovery::Recovery;
 use super::scheduler::{TaskScheduler, answers_for, task_slug};
+use super::staffing::staff;
 use super::state_machine::OrchestratorError;
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::git::worktrees::{GitRunner, Worktree};
@@ -87,8 +89,7 @@ pub fn slot_role(slot: &AgentSlot) -> Option<SlotRole> {
         .or_else(|| SlotRole::for_tech_role(&slot.tech_role))
 }
 
-/// Claims the lowest idle coder slot for `task`: it is marked working on the task
-/// in one locked read and write. `None` when every coder is busy.
+/// Finds a coder for `task`, as [`claim_slot`] does.
 pub async fn claim_coder_slot<D: FoundryDb>(
     repo: &Repo<D>,
     task: &str,
@@ -96,32 +97,14 @@ pub async fn claim_coder_slot<D: FoundryDb>(
     claim_slot(repo, task, SlotRole::Coder).await
 }
 
-/// Claims the lowest idle slot with `role` for `task`, as [`claim_coder_slot`]
-/// does for coders.
+/// Finds an agent with `role` for `task` and marks it working on it: see
+/// [`staff`]. `None` when the task has to wait for another agent to finish.
 pub async fn claim_slot<D: FoundryDb>(
     repo: &Repo<D>,
     task: &str,
     role: SlotRole,
 ) -> Result<Option<u32>, OrchestratorError> {
-    // A slot a hotfix took from its worker is free for the hotfix's own runs.
-    let preempting =
-        repo.factory_state().await.map_err(storage)?.status == FactoryStatus::HotfixPreempt;
-    let _writes = repo.write_guard().await;
-    let mut slots: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
-    slots.sort_by_key(|slot| slot.slot_index);
-    let Some(mut slot) = slots.into_iter().find(|slot| {
-        slot_role(slot) == Some(role)
-            && (slot.status == SlotStatus::IdlePub
-                || (preempting && slot.status == SlotStatus::PausedHotfix))
-            && slot.current_task.is_none()
-    }) else {
-        return Ok(None);
-    };
-    slot.status = SlotStatus::Working;
-    slot.current_task = Some(task.to_string());
-    let index = slot.slot_index;
-    repo.put(slot).await.map_err(storage)?;
-    Ok(Some(index))
+    Ok(staff(repo, task, role).await?.map(|slot| slot.slot_index))
 }
 
 /// Gives a slot back when it still holds `task`.
@@ -347,6 +330,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         mut nudges: mpsc::Receiver<()>,
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), OrchestratorError> {
+        self.open_roster().await?;
         let mut runs = Runs::new();
         // The sprint the runs in flight belong to.
         let mut running = None;
@@ -395,6 +379,19 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         Ok(())
     }
 
+    /// Stores the agent limit for the Guildmaster's tools, which run in another
+    /// process, and starts the idle agents' ten minutes over.
+    async fn open_roster(&self) -> Result<(), OrchestratorError> {
+        self.repo.factory_state().await.map_err(storage)?;
+        self.repo
+            .update::<FactoryState>(FACTORY_STATE_ID, |state| {
+                state.max_workers = self.config.max_workers;
+            })
+            .await
+            .map_err(storage)?;
+        idle::restart_idle_clock(&self.repo).await
+    }
+
     /// Starts the next ready task when a sprint or a hotfix is executing and a
     /// coder is free. A hotfix first stops what is left of the interrupted sprint,
     /// such as a delivery waiting for CI.
@@ -403,6 +400,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         runs: &mut Runs,
         running: &mut Option<String>,
     ) -> Result<(), OrchestratorError> {
+        idle::sweep(&self.repo).await?;
         let state = self.repo.factory_state().await.map_err(storage)?;
         let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
         let despawned: Vec<u32> = slots

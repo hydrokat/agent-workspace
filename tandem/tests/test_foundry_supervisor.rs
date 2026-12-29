@@ -105,6 +105,8 @@ fn slot(index: u32, tech_role: &str) -> AgentSlot {
         tools: Vec::new(),
         bubble: None,
         convo_log: Vec::new(),
+        idle_since: None,
+        despawned_at: None,
     }
 }
 
@@ -387,17 +389,18 @@ async fn heartbeats_show_on_the_slot_and_usage_reaches_the_ledger() {
 async fn two_claims_never_get_the_same_slot() {
     let fx = fixture().await;
     let repo = fx.repo.clone();
-    for index in [2] {
-        repo.update::<AgentSlot>(&format!("slot-{index}"), |s| s.status = SlotStatus::Working)
-            .await
-            .unwrap();
-    }
+    repo.update::<AgentSlot>("slot-2", |s| s.status = SlotStatus::Working)
+        .await
+        .unwrap();
+    let mut state = repo.factory_state().await.unwrap();
+    state.max_workers = 2;
+    repo.put(state).await.unwrap();
     let (a, b) = tokio::join!(
         claim_coder_slot(&repo, "p-001-demo/t-001"),
         claim_coder_slot(&repo, "p-001-demo/t-002")
     );
     let claimed: Vec<u32> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
-    assert_eq!(claimed, [1], "one idle coder slot, one claim");
+    assert_eq!(claimed, [1], "one place under the limit, one claim");
     let slot = fx.slot(1).await;
     assert_eq!(slot.status, SlotStatus::Working);
     assert!(slot.current_task.is_some());

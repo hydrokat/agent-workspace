@@ -139,6 +139,8 @@ fn slot(index: u32, task: Option<&str>, pid: Option<u32>) -> AgentSlot {
         tools: Vec::new(),
         bubble: None,
         convo_log: Vec::new(),
+        idle_since: None,
+        despawned_at: None,
     }
 }
 

@@ -452,6 +452,8 @@ async fn the_planner_slot_is_marked_working_during_the_run() {
         tools: Vec::new(),
         bubble: None,
         convo_log: Vec::new(),
+        idle_since: None,
+        despawned_at: None,
     };
     ws.repo.put(slot.clone()).await.unwrap();
     ws.agents.push_hold(vec![]);

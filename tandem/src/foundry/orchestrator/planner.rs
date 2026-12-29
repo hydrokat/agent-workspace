@@ -15,6 +15,8 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::contract::ESCALATION_POLICY;
+use super::idle::PLANNING_PREFIX;
+use super::staffing::assign;
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::runner::policy::READ_ONLY_TOOLS;
 use crate::foundry::runner::tree_guard::{Snapshot, changed_outside, snapshot};
@@ -294,9 +296,9 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
         else {
             return Ok(None);
         };
-        slot.status = SlotStatus::Working;
-        slot.current_task = Some(format!("planning: {}", mode.name()));
-        slot.activity = format!("planning: {}", mode.name());
+        let work = format!("{PLANNING_PREFIX}{}", mode.name());
+        assign(&mut slot, &work, SlotStatus::Working);
+        slot.activity = work;
         self.repo.put(slot.clone()).await?;
         Ok(Some(slot))
     }

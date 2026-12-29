@@ -40,7 +40,7 @@ fn none() -> PersonaOverrides {
 #[test]
 fn every_default_role_gets_its_dwarven_role_and_a_name_of_its_own() {
     let expected = [
-        ("orchestrator", "High Thane"),
+        ("orchestrator", "Guildmaster"),
         ("backend developer", "Forge Master"),
         ("api engineer", "Runesmith"),
         ("frontend developer", "Stonewright"),

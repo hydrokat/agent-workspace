@@ -73,6 +73,7 @@ const fn live_query(table: Table) -> &'static str {
         Table::DocLink => "LIVE SELECT * FROM doc_link",
         Table::Repo => "LIVE SELECT * FROM repo",
         Table::FoundryTuiState => "LIVE SELECT * FROM foundry_tui_state",
+        Table::Staffing => "LIVE SELECT * FROM staffing",
     }
 }
 

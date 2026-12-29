@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use super::{
-    CHANGE_BUFFER, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError,
+    CHANGE_BUFFER, CONFLICT, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError,
     MAX_DOCUMENT_BYTES, MAX_QUERY_BYTES, MAX_SEARCH_LIMIT, SearchHit, SearchQuery, SumFilter,
     Table, Write, check_batch, storable, validate_field, validate_id,
 };
@@ -125,6 +125,7 @@ pub struct FakeFoundryDb {
     watchers: Mutex<Vec<(Vec<Table>, mpsc::Sender<Change>)>>,
     fail_apply: AtomicBool,
     fail_upsert: AtomicBool,
+    checking: tokio::sync::Mutex<()>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -143,7 +144,8 @@ impl FakeFoundryDb {
         self.fail_upsert.store(true, Ordering::SeqCst);
     }
 
-    /// Makes the next `apply` fail without writing anything.
+    /// Makes the next batch fail without writing anything. Roster changes are spared,
+    /// as a running supervisor makes them at any moment.
     pub fn fail_next_apply(&self) {
         self.fail_apply.store(true, Ordering::SeqCst);
     }
@@ -218,7 +220,10 @@ impl FoundryDb for FakeFoundryDb {
 
     async fn apply(&self, writes: Vec<Write>) -> Result<(), FoundryDbError> {
         check_batch(&writes)?;
-        if self.fail_apply.swap(false, Ordering::SeqCst) {
+        let staffing = writes
+            .iter()
+            .any(|write| matches!(write, Write::Upsert { table, .. } if *table == Table::Staffing));
+        if !staffing && self.fail_apply.swap(false, Ordering::SeqCst) {
             return Err(FoundryDbError::InvalidInput("injected failure".to_string()));
         }
         let mut checked = Vec::with_capacity(writes.len());
@@ -239,6 +244,26 @@ impl FoundryDb for FakeFoundryDb {
             }
         }
         Ok(())
+    }
+
+    async fn apply_checked(
+        &self,
+        writes: Vec<Write>,
+        checks: Vec<(Table, String, Option<u64>)>,
+    ) -> Result<(), FoundryDbError> {
+        let _checking = self.checking.lock().await;
+        for (table, id, expected) in checks {
+            let current = self
+                .get(table, &id)
+                .await?
+                .and_then(|doc| doc.get("revision").and_then(Value::as_u64));
+            if current != expected {
+                return Err(FoundryDbError::Backend(format!(
+                    "document {id:?} {CONFLICT} {expected:?}, current revision is {current:?}"
+                )));
+            }
+        }
+        self.apply(writes).await
     }
 
     async fn sum(

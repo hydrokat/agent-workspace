@@ -102,6 +102,8 @@ async fn report_failure_writes_question_task_and_audit_atomically() {
         tools: Vec::new(),
         bubble: None,
         convo_log: Vec::new(),
+        idle_since: None,
+        despawned_at: None,
     })
     .await
     .unwrap();

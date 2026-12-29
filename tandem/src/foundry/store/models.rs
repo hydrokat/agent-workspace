@@ -484,6 +484,12 @@ pub struct AgentSlot {
     pub bubble: Option<String>,
     #[serde(default)]
     pub convo_log: Vec<String>,
+    /// Since when it has had nothing to do.
+    #[serde(default)]
+    pub idle_since: Option<f64>,
+    /// Set when it was despawned for idling; a slot the user dismissed has none.
+    #[serde(default)]
+    pub despawned_at: Option<f64>,
 }
 
 impl Record for AgentSlot {
@@ -505,8 +511,27 @@ impl Record for AgentSlot {
                 "convo_log exceeds 200 entries".to_string(),
             ));
         }
-        require_finite(&[self.heartbeat_at.unwrap_or(0.0)])
+        require_finite(&[
+            self.heartbeat_at.unwrap_or(0.0),
+            self.idle_since.unwrap_or(0.0),
+            self.despawned_at.unwrap_or(0.0),
+        ])
     }
+}
+
+pub const STAFFING_ID: &str = "main";
+
+/// Counts changes to the roster, so two processes never act on the same state of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StaffingRecord {
+    #[serde(default, skip_serializing)]
+    pub id: String,
+    pub revision: u64,
+}
+
+impl Record for StaffingRecord {
+    const TABLE: Table = Table::Staffing;
+    record_id!();
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

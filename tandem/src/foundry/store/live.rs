@@ -117,7 +117,8 @@ fn to_event(change: Change) -> Option<FoundryEvent> {
         | Table::DocumentRevision
         | Table::WorkspaceMeta
         | Table::KbChunk
-        | Table::DocLink => return None,
+        | Table::DocLink
+        | Table::Staffing => return None,
     };
     Some(event.unwrap_or(FoundryEvent::ResyncRequired))
 }
