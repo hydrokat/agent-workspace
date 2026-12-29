@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.7.0] — 2026-12-29
+
 Turns the Foundry floor into a living cave fortress, and lets the Foundry staff itself within the agent limit (`p-067`). **Version impact: Minor.**
 
 ### Added
@@ -17,6 +19,8 @@ Turns the Foundry floor into a living cave fortress, and lets the Foundry staff 
 ### Fixed
 
 - **Tasks no longer fail for want of an agent (Version impact: Patch)**: a delivery without a reviewer or integrator slot now gets one, or waits, instead of failing with "There is no reviewer slot".
+- **Reviews that start together (Version impact: Patch)**: the Foundry runs one git command on its worktree records at a time. Two at once could stop a delivery with "failed to read .git/worktrees/…/commondir".
+- **A planner at work is never taken for idle (Version impact: Patch)**: the planner takes and gives back its slot under the same lock as the idle check.
 
 ## [2.6.0] — 2026-12-29
 
