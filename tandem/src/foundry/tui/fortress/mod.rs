@@ -1,10 +1,14 @@
 //! The Foundry floor, its pub and its Quarters.
 
+pub mod cave;
+pub mod cave_floor;
+pub mod cave_render;
 pub mod floor6;
 pub mod map;
 pub mod pathfind;
 pub mod render;
 pub mod sim;
+pub mod walkers;
 
 pub use floor6::{Floor6Animator, Floor6State, FoundryRoom, render_floor6};
 

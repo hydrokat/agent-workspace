@@ -3,12 +3,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::factory::broker::git::{AllowedGitSubcommand, GitError, run_git_with_config};
 use crate::foundry::orchestrator::state_machine::OrchestratorError;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Adding, removing and pruning worktrees and deleting branches read the records of
+/// every worktree, and fail on one that another git is still writing or removing.
+static WORKTREE_RECORDS: Mutex<()> = Mutex::new(());
 
 /// Runs git for the manager; tests substitute a recorder.
 pub trait GitRunner: Send + Sync {
@@ -31,6 +35,15 @@ impl GitRunner for SystemGit {
         args: &[&str],
         cwd: &Path,
     ) -> Result<String, GitError> {
+        let _records = matches!(
+            subcommand,
+            AllowedGitSubcommand::Worktree | AllowedGitSubcommand::Branch
+        )
+        .then(|| {
+            WORKTREE_RECORDS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
         run_git_with_config(super::HARDENED_CONFIG, subcommand, args, cwd, GIT_TIMEOUT)
     }
 }
@@ -122,5 +135,31 @@ impl<G: GitRunner> WorktreeManager<G> {
             format!("foundry/hotfix-{id}"),
             base_ref,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn only_one_git_at_a_time_touches_the_worktree_records() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (ended, end) = mpsc::channel();
+        let held = WORKTREE_RECORDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let adding = std::thread::spawn(move || {
+            let _ = SystemGit.run(AllowedGitSubcommand::Worktree, &["list"], here);
+            ended.send(()).unwrap();
+        });
+        assert!(end.recv_timeout(Duration::from_secs(1)).is_err());
+        let _ = SystemGit.run(AllowedGitSubcommand::RevParse, &["HEAD"], here);
+
+        drop(held);
+        end.recv_timeout(GIT_TIMEOUT).unwrap();
+        adding.join().unwrap();
     }
 }

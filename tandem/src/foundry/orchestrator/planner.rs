@@ -15,6 +15,8 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::contract::ESCALATION_POLICY;
+use super::idle::PLANNING_PREFIX;
+use super::staffing::assign;
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::runner::policy::READ_ONLY_TOOLS;
 use crate::foundry::runner::tree_guard::{Snapshot, changed_outside, snapshot};
@@ -286,6 +288,7 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
     }
 
     async fn claim_slot(&self, mode: &PlannerMode) -> Result<Option<AgentSlot>, PlannerError> {
+        let _writes = self.repo.write_guard().await;
         let slots: Vec<AgentSlot> = self.repo.list().await?;
         let Some(mut slot) = slots
             .into_iter()
@@ -294,9 +297,9 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
         else {
             return Ok(None);
         };
-        slot.status = SlotStatus::Working;
-        slot.current_task = Some(format!("planning: {}", mode.name()));
-        slot.activity = format!("planning: {}", mode.name());
+        let work = format!("{PLANNING_PREFIX}{}", mode.name());
+        assign(&mut slot, &work, SlotStatus::Working);
+        slot.activity = work;
         self.repo.put(slot.clone()).await?;
         Ok(Some(slot))
     }
@@ -305,13 +308,13 @@ impl<D: FoundryDb, R: AgentRunner> Planner<D, R> {
         let Some(slot) = slot else {
             return Ok(());
         };
-        let Some(mut slot): Option<AgentSlot> = self.repo.get(&slot.id).await? else {
-            return Ok(());
-        };
-        slot.last_task = slot.current_task.take();
-        slot.status = SlotStatus::IdlePub;
-        slot.activity = "idle".into();
-        self.repo.put(slot).await?;
+        self.repo
+            .update::<AgentSlot>(&slot.id, |slot| {
+                slot.last_task = slot.current_task.take();
+                slot.status = SlotStatus::IdlePub;
+                slot.activity = "idle".into();
+            })
+            .await?;
         Ok(())
     }
 

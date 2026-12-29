@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use tandem::foundry::orchestrator::staffing::staff;
 use tandem::foundry::store::client::{RemoteDb, acquire_dashboard_lock};
 use tandem::foundry::store::live::{FoundryEvent, LiveBridge};
+use tandem::foundry::store::models::{AgentSlot, SlotRole};
+use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::service::{StoreClient, StoreService};
 use tandem::foundry::store::{ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table, Write};
 use tandem::foundry::tui::RemoteRuntime;
@@ -129,4 +132,57 @@ async fn live_bridge_signals_resync_when_service_restarts() {
         .expect("event bus closed");
     assert!(matches!(event, FoundryEvent::ResyncRequired), "{event:?}");
     bridge.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn separate_processes_never_staff_past_the_agent_limit() {
+    let ws = TempDir::new("staffing");
+    let service = StoreService::start(&ws.0, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let connect = || Repo::new(Arc::new(RemoteDb::connect(&ws.0).unwrap()));
+    let repo = connect();
+    let mut state = repo.factory_state().await.unwrap();
+    state.max_workers = 3;
+    repo.put(state).await.unwrap();
+
+    let mut racers = tokio::task::JoinSet::new();
+    for racer in 0..8 {
+        let process = connect();
+        racers.spawn(async move {
+            staff(&process, &format!("t-{racer}"), SlotRole::Coder)
+                .await
+                .unwrap()
+        });
+    }
+    let staffed: Vec<AgentSlot> = racers.join_all().await.into_iter().flatten().collect();
+
+    assert_eq!(staffed.len(), 3);
+    let stored: Vec<AgentSlot> = repo.list().await.unwrap();
+    assert_eq!(stored.len(), 3, "one agent per place: {stored:?}");
+    service.request_stop();
+    service.wait_for_shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guildmaster_stored_under_the_former_title_is_renamed() {
+    let ws = TempDir::new("title");
+    let service = StoreService::start(&ws.0, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let client = StoreClient::connect(&ws.0).unwrap();
+    let repo = Repo::new(Arc::new(RemoteDb::connect(&ws.0).unwrap()));
+    let runtime = RemoteRuntime::start(&ws.0, client.clone()).await.unwrap();
+    runtime.shutdown().await;
+    repo.update::<AgentSlot>("slot-0", |slot| slot.dwarf_role = "High Thane".into())
+        .await
+        .unwrap();
+
+    let runtime = RemoteRuntime::start(&ws.0, client).await.unwrap();
+    runtime.shutdown().await;
+
+    let master: AgentSlot = repo.get("slot-0").await.unwrap().unwrap();
+    assert_eq!(master.dwarf_role, "Guildmaster");
+    service.request_stop();
+    service.wait_for_shutdown().await;
 }

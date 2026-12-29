@@ -44,7 +44,7 @@ use self::actions::{Executor, Reply};
 use self::activities::Library;
 use self::app::{ANIMATION_TICK, FoundryApp, FrameClock, Snapshot};
 use self::footer::BudgetConfig;
-use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
+use self::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona, dwarf_title};
 use crate::foundry::config::{ConfigError, FactoryConfig, Seed};
 use crate::foundry::forge::{self, gh::GhCli, glab::GlabCli};
 use crate::foundry::git::GitManager;
@@ -58,6 +58,7 @@ use crate::foundry::orchestrator::kb_resolver::KbResolver;
 use crate::foundry::orchestrator::merge::{CiWatch, MergeProbe};
 use crate::foundry::orchestrator::pr_status::StatusPoller;
 use crate::foundry::orchestrator::recovery::Recovery;
+use crate::foundry::orchestrator::staffing::GUILDMASTER_SLOT;
 use crate::foundry::orchestrator::supervisor::{Supervisor, SupervisorConfig, TaskDelivery};
 use crate::foundry::orchestrator::vcs_poller::VcsPoller;
 use crate::foundry::orchestrator::verify::{DeployWatch, VerifyGate};
@@ -177,12 +178,26 @@ fn settings<T: Default>(
     parse(&text)
 }
 
-/// Gives a new workspace its dwarves. Existing slots are left as they are.
+/// The Guildmaster's title in rosters stored by earlier versions.
+const FORMER_TITLE: &str = "High Thane";
+
+/// Gives a new workspace its dwarves. Existing slots are left as they are, but for
+/// the Guildmaster's former title.
 async fn seed_roster<D: FoundryDb>(
     repo: &Repo<D>,
     overrides: &PersonaOverrides,
 ) -> Result<(), FoundryDbError> {
-    if !repo.list::<AgentSlot>().await?.is_empty() {
+    let slots = repo.list::<AgentSlot>().await?;
+    if let Some(master) = slots
+        .iter()
+        .find(|slot| slot.slot_index == GUILDMASTER_SLOT && slot.dwarf_role == FORMER_TITLE)
+    {
+        repo.update::<AgentSlot>(&master.id, |slot| {
+            slot.dwarf_role = dwarf_title("orchestrator").to_string();
+        })
+        .await?;
+    }
+    if !slots.is_empty() {
         return Ok(());
     }
     for (index, role) in (0u32..).zip(DEFAULT_ROLES) {
@@ -1332,9 +1347,12 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
     let mut terminal = Terminal::new(backend)?;
 
     let mut last_tick = Instant::now();
+    let mut last_frame = Instant::now();
     let result: Result<(), FoundryTuiError> = async {
         loop {
             dash.metrics = sampler.snapshot();
+            dash.animate(last_frame.elapsed());
+            last_frame = Instant::now();
             terminal.draw(|frame| {
                 dash.render(frame.area(), frame.buffer_mut());
             })?;

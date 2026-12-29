@@ -33,9 +33,7 @@ use super::kb_resolver::{KbResolver, Settled};
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::answers_for;
 use super::state_machine::OrchestratorError;
-use super::supervisor::{
-    DeliveryFuture, TaskDelivery, ask_the_user, claim_slot, release_slot, slot_role,
-};
+use super::supervisor::{DeliveryFuture, TaskDelivery, ask_the_user, claim_slot, release_slot};
 use super::vcs_poller::pull_request_id;
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
 use crate::factory::broker::checks::{CheckOutcome, CommandWrap, run_command_lists};
@@ -1204,8 +1202,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         Ok(Delivered::Escalated(id))
     }
 
-    /// Runs an agent with `role` on the task, in `worktree`, once a slot with that
-    /// role is free. `Err` (inside) when none could run it.
+    /// Runs an agent with `role` on the task, in `worktree`, once one is free.
+    /// `Err` (inside) when it could not run.
     async fn run_agent(
         &self,
         job: &Job,
@@ -1217,13 +1215,6 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         let slot = loop {
             if let Some(slot) = claim_slot(&self.repo, &task, role).await? {
                 break slot;
-            }
-            let slots: Vec<AgentSlot> = self.repo.list().await.map_err(storage)?;
-            if !slots
-                .iter()
-                .any(|s| slot_role(s) == Some(role) && s.status != SlotStatus::TerminatedQuarters)
-            {
-                return Ok(Err(format!("There is no {} slot.", role_name(role))));
             }
             tokio::time::sleep(self.config.tick).await;
         };
@@ -1337,16 +1328,6 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
                 Err(error) => Err(error.to_string()),
             }
         })
-    }
-}
-
-fn role_name(role: SlotRole) -> &'static str {
-    match role {
-        SlotRole::Coder => "coder",
-        SlotRole::Reviewer => "reviewer",
-        SlotRole::Planner => "planner",
-        SlotRole::Integrator => "integrator",
-        SlotRole::Hotfixer => "hotfixer",
     }
 }
 

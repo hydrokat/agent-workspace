@@ -88,10 +88,11 @@ pub enum Table {
     DocLink,
     Repo,
     FoundryTuiState,
+    Staffing,
 }
 
 impl Table {
-    pub const ALL: [Table; 23] = [
+    pub const ALL: [Table; 24] = [
         Table::FactoryState,
         Table::Spec,
         Table::Sprint,
@@ -115,6 +116,7 @@ impl Table {
         Table::DocLink,
         Table::Repo,
         Table::FoundryTuiState,
+        Table::Staffing,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -142,6 +144,7 @@ impl Table {
             Table::DocLink => "doc_link",
             Table::Repo => "repo",
             Table::FoundryTuiState => "foundry_tui_state",
+            Table::Staffing => "staffing",
         }
     }
 }
@@ -223,6 +226,17 @@ pub enum FoundryDbError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+/// How an [`FoundryDb::apply_checked`] that lost to another writer is worded, by
+/// the store service too.
+pub(crate) const CONFLICT: &str = "conflict: expected revision";
+
+impl FoundryDbError {
+    /// Another writer changed a checked record first: read again and retry.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Backend(text) | Self::InvalidInput(text) if text.contains(CONFLICT))
+    }
 }
 
 /// Records are JSON objects keyed by table and string id. Top-level `null`

@@ -75,6 +75,8 @@ fn sample_snapshot() -> Snapshot {
             tools: vec![],
             bubble: Some("build OK".into()),
             convo_log: vec![],
+            idle_since: None,
+            despawned_at: None,
         },
     );
     snap.progress.insert(

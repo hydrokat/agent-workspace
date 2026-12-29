@@ -227,7 +227,7 @@ fn the_fortress_shows_seven_rooms_and_each_dwarf_over_its_technical_role() {
 
     for room in [
         "SPEC ARCHIVES",
-        "ORCHESTRATOR HALL",
+        "GUILDMASTER HALL",
         "WORKTREE FORGES",
         "INTEGRATOR ANVIL",
         "STAGING DOCK",
@@ -438,9 +438,9 @@ fn a_narrow_screen_lists_the_rooms_with_the_same_roles() {
     app.handle_key(&KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
     let shown = read(&draw(&mut app, 70, 48));
     for part in [
-        "ORCHESTRATOR HALL",
+        "GUILDMASTER HALL",
         "COPPER TANKARD PUB",
-        "High Thane",
+        "Guildmaster",
         "└ orchestrator",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");

@@ -237,7 +237,7 @@ pub async fn record_orchestrator_activity<D: FoundryDb>(
             id: "slot-0".to_string(),
             slot_index: 0,
             dwarf_name: "Balin Copperbrow".to_string(),
-            dwarf_role: "High Thane".to_string(),
+            dwarf_role: "Guildmaster".to_string(),
             tech_role: "orchestrator".to_string(),
             role: SlotRole::for_tech_role("orchestrator"),
             status: SlotStatus::Working,
@@ -257,6 +257,8 @@ pub async fn record_orchestrator_activity<D: FoundryDb>(
             tools: Vec::new(),
             bubble: Some(bubble),
             convo_log: Vec::new(),
+            idle_since: None,
+            despawned_at: None,
         };
         let _ = repo.put(slot).await;
     }

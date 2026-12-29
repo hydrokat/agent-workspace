@@ -161,6 +161,8 @@ pub fn slot(index: u32, tech_role: &str) -> AgentSlot {
         tools: Vec::new(),
         bubble: None,
         convo_log: Vec::new(),
+        idle_since: None,
+        despawned_at: None,
     }
 }
 

@@ -95,7 +95,12 @@ DEFINE FIELD OVERWRITE model ON agent_slot TYPE option<string>;
 DEFINE FIELD OVERWRITE tools ON agent_slot TYPE option<array<string>>;
 DEFINE FIELD OVERWRITE bubble ON agent_slot TYPE option<string>;
 DEFINE FIELD OVERWRITE convo_log ON agent_slot TYPE option<array<string>>;
+DEFINE FIELD OVERWRITE idle_since ON agent_slot TYPE option<number>;
+DEFINE FIELD OVERWRITE despawned_at ON agent_slot TYPE option<number>;
 DEFINE INDEX IF NOT EXISTS agent_slot_slot_index ON agent_slot FIELDS slot_index UNIQUE;
+
+DEFINE TABLE OVERWRITE staffing SCHEMAFULL;
+DEFINE FIELD OVERWRITE revision ON staffing TYPE int;
 
 DEFINE TABLE OVERWRITE worker_run SCHEMAFULL;
 DEFINE FIELD OVERWRITE task ON worker_run TYPE string;

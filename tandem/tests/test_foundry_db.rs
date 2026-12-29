@@ -299,6 +299,8 @@ async fn every_record_type_round_trips_through_the_schema() {
         tools: Vec::new(),
         bubble: None,
         convo_log: Vec::new(),
+        idle_since: None,
+        despawned_at: None,
     });
     round_trip!(worker_run("run-1", "s-1", 10, 0.25));
     round_trip!(PullRequestRecord {

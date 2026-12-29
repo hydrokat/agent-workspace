@@ -453,6 +453,34 @@ async fn e2e_happy_path_stops_at_merge_ready_without_merging() {
 }
 
 #[tokio::test]
+async fn an_empty_fortress_is_staffed_for_the_whole_delivery() {
+    let mut rig = Rig::new(ScriptedChecks::default()).await;
+    for slot in rig.repo.list::<AgentSlot>().await.unwrap() {
+        if slot.slot_index != 0 {
+            rig.repo.delete::<AgentSlot>(&slot.id).await.unwrap();
+        }
+    }
+    rig.executing().await;
+    rig.coder_writes("hello\n");
+    rig.agents.push(approve());
+    rig.start();
+
+    rig.settles(TaskStatus::MergeReady).await;
+
+    rig.stop().await;
+    let mut roles: Vec<_> = rig
+        .repo
+        .list::<AgentSlot>()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|slot| slot.role)
+        .collect();
+    roles.sort_by_key(|role| format!("{role:?}"));
+    assert_eq!(roles, [SlotRole::Coder, SlotRole::Reviewer]);
+}
+
+#[tokio::test]
 async fn e2e_review_remediation_loop() {
     let mut rig = Rig::new(ScriptedChecks::default()).await;
     rig.coder_writes("pub fn hello() { todo!() }\n");

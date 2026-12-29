@@ -135,7 +135,8 @@ impl Snapshot {
             | Table::WorkspaceMeta
             | Table::KbChunk
             | Table::DocLink
-            | Table::FoundryTuiState => {}
+            | Table::FoundryTuiState
+            | Table::Staffing => {}
             Table::Repo => {
                 self.repos.remove(id);
             }

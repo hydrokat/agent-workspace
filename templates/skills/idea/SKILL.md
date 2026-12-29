@@ -9,7 +9,7 @@ description: Use when the user wants to take a raw feature or product idea throu
 
 `/idea` takes a raw idea through feasibility and planning with a deterministic verdict gate in between:
 - **Classic Mode** (default outside Factory/Foundry Mode): chains `/feasibility --save` and `/spec-planner`, producing a saved feasibility report under `specs/feasibility/` and a phase under `specs/p-###-…/`.
-- **Foundry Mode** (auto-detected when `TANDEM_FOUNDRY=1` or when `--foundry` is passed): creates or updates a Foundry Idea via MCP (`foundry_idea_create` / `foundry_idea_update`), supports conversational refinement with the Orchestrator, and rolls the approved idea down into Sprint (`sprint_new` / `sprint_update`) -> Specs (`spec_new` / `spec_write`) -> Tasks (`foundry_task_create`) so `/build` can execute it.
+- **Foundry Mode** (auto-detected when `TANDEM_FOUNDRY=1` or when `--foundry` is passed): creates or updates a Foundry Idea via MCP (`foundry_idea_create` / `foundry_idea_update`), supports conversational refinement with the Guildmaster (the Foundry orchestrator), and rolls the approved idea down into Sprint (`sprint_new` / `sprint_update`) -> Specs (`spec_new` / `spec_write`) -> Tasks (`foundry_task_create`) so `/build` can execute it.
 - **Factory Mode** (deprecated; auto-detected when `TANDEM_FACTORY=1`, `TANDEM_ROLE=orchestrator`, `TANDEM_FACTORY_IDEA`, or an active Factory session is running, or when `--factory` is passed): creates a new Factory idea (or reuses a bound blank `Inbox` placeholder) via `factory.py ensure-idea`, stores the feasibility study, advances Gate 1 (`select-direction`), stores the 5-section Factory plan in `Planning` state, and stops at user-only **Gate 2** (`Ready for development`), after which the Factory runner and Orchestrator worker team execute the workflow stages.
 
 ```text
@@ -107,10 +107,10 @@ Invoke `/spec-planner` with:
 
 ### Foundry Mode (`mode == "foundry"`)
 
-**Delegation rule (mandatory)**: In Foundry Mode, the Orchestrator coordinates — it must **not** perform feasibility research, spec planning, or sprint rolldown inline by itself.
+**Delegation rule (mandatory)**: In Foundry Mode, the Guildmaster (the Foundry orchestrator) coordinates — it must **not** perform feasibility research, spec planning, or sprint rolldown inline by itself.
 
 1. Record or update the idea via Foundry MCP (`foundry_idea_create` or `foundry_idea_update`), capturing `idea_id`, and keep the Fortress live (`foundry_tui_state_update`).
-2. Check existing workers with `foundry_agent_list`. If no planner/researcher worker is already assigned to `idea_id`, spawn one in `ARCHIVES` via `foundry_agent_spawn` (e.g., `role: "planner"`, `room: "ARCHIVES"`, `task_id: "<idea_id>"`, `activity: "Feasibility & planning for <idea_id>"`, leaving `dwarf_name` omitted so a unique Dwarven name is assigned automatically) and dispatch it with `foundry_agent_dispatch`.
+2. Check existing workers with `foundry_agent_list`. If no planner/researcher worker is already assigned to `idea_id`, dispatch an idle or auto-despawned one with `foundry_agent_dispatch`, or spawn one in `ARCHIVES` via `foundry_agent_spawn` when there is none (e.g., `role: "planner"`, `room: "ARCHIVES"`, `task_id: "<idea_id>"`, `activity: "Feasibility & planning for <idea_id>"`, leaving `dwarf_name` omitted so a unique Dwarven name is assigned automatically). On `max_workers_reached`, wait for an agent to finish.
 3. Hand the idea text, target repository, and constraints to the spawned worker to perform `/feasibility --save` and the Idea -> Sprint (`sprint_plan` / `sprint_update`) -> Specs (`spec_new` / `spec_write`) -> Tasks (`foundry_task_create`) rolldown inside `ARCHIVES`, returning open questions via `foundry_query_create` if blocked.
 4. Monitor the spawned worker (`foundry_agent_list`, `foundry_agent_logs`, `foundry_query_list`), relay any user questions without blocking unrelated work, and verify the finished Sprint, Specs, and Tasks before reporting readiness for `/build`.
 5. If the user asks to modify or enhance the idea in chat, update the Idea record first via `foundry_idea_update`, then dispatch the delta to the planner worker rather than rewriting specs solo.

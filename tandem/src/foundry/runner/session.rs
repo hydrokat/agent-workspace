@@ -684,6 +684,8 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             .update::<AgentSlot>(&sid, |slot| {
                 slot.status = SlotStatus::TerminatedQuarters;
                 slot.pid = None;
+                slot.idle_since = None;
+                slot.despawned_at = None;
                 if control.is_none() {
                     slot.current_task = None;
                 }
@@ -704,10 +706,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
     pub async fn wake_slot(&self, index: u32) -> Result<(), WorkerError> {
         self.slot(index).await?;
         let sid = self.slot_id(index).await;
+        let now = self.repo.now();
         self.repo
             .update::<AgentSlot>(&sid, |slot| {
                 if slot.status == SlotStatus::TerminatedQuarters {
                     slot.status = SlotStatus::WakingUp;
+                    slot.despawned_at = None;
+                    slot.heartbeat_at = Some(now);
                 }
             })
             .await

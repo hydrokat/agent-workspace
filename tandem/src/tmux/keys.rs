@@ -441,7 +441,7 @@ pub fn foundry_keymap() -> Vec<Binding> {
         Binding::new(
             FOUNDRY_FOCUS_TOGGLE_KEY,
             "Foundry",
-            "switch focus between Orchestrator CLI and Foundry dashboard",
+            "switch focus between the Guildmaster and the Foundry dashboard",
             "Switch Pane",
             "if-shell -F \"#{window_zoomed_flag}\" \"resize-pane -Z ; select-pane -t :.+\" \"if-shell -F '#{<:#{window_width},110}' 'select-pane -t :.+ ; resize-pane -Z' 'select-pane -t :.+'\"",
         )
