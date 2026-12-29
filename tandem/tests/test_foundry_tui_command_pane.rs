@@ -147,3 +147,17 @@ fn dashboard_command_pane_focus_rendering_click_and_ctrl_g() {
     dash.command_pane.end_command();
     assert!(!dash.command_pane.is_running());
 }
+
+#[test]
+fn a_command_that_does_not_parse_shows_under_any_repo_scope() {
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.repo_scope = "proving-grounds".to_string();
+    dash.focus = FocusZone::Command;
+    type_str(&mut dash, "/bogus");
+    dash.handle_key(key(KeyCode::Enter));
+    let shown = dash.logs.visible(&dash.repo_scope);
+    assert!(
+        shown.iter().any(|entry| entry.message.contains("/bogus")),
+        "{shown:?}"
+    );
+}
