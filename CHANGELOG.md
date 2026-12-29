@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+Turns the Foundry floor into a living cave fortress, and lets the Foundry staff itself within the agent limit (`p-067`). **Version impact: Minor.**
+
+### Added
+
+- **Cave fortress (Version impact: Minor)**: draws the Foundry floor as six caverns joined by tunnels under a surface with a gate, in all four themes and with `TANDEM_ASCII=1`. Panes too small for it keep the six boxes.
+- **Agents live on the map (Version impact: Minor)**: idle agents walk out to the surface and wait there with their idle time, walk back in when given a task, and are despawned after more than 10 idle minutes. New and called-back agents walk in from the surface. Reduced motion skips the walking.
+- **Staffing within the limit (Version impact: Minor)**: a task takes an idle agent with its role, else calls back a despawned one, else spawns one while fewer than `max_workers` are working, else waits. `foundry_agent_spawn` and `foundry_agent_dispatch` follow the same rules and answer `max_workers_reached`, `agent_available`, `busy` or `dismissed` when they refuse. Roster changes are compare-and-set, so separate processes cannot exceed the limit.
+
+### Changed
+
+- **The Guildmaster (Version impact: Patch)**: the Foundry's Orchestrator, formerly titled "High Thane", is now called the Guildmaster in the dashboard, pane titles, docs and skills. Ids, settings keys and `TANDEM_ROLE` keep the name `orchestrator`, and Factory Mode is unchanged.
+
+### Fixed
+
+- **Tasks no longer fail for want of an agent (Version impact: Patch)**: a delivery without a reviewer or integrator slot now gets one, or waits, instead of failing with "There is no reviewer slot".
+
 ## [2.5.0] — 2026-12-29
 
 Completes the switch-over of Foundry planning, review, drift checks, `init`, and `doctor` to the shared tandem SurrealDB store, adds server-side atomic CAS on `RemoteDb` document writes, and hardens workspace migration and branch import (`p-054`). **Version impact: Minor.**

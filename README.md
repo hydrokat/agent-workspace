@@ -580,13 +580,13 @@ never holds a key or password.
 | `gemini_sdk_enabled` | `false` | allow Gemini roles to run on the Antigravity SDK with an API key (paid) |
 | `agy_enabled` | `false` | allow Gemini non-planner roles to run on your signed-in `agy` login |
 | `gemini_prices` | built-in dated rates | optional `[[gemini_prices]]` overrides for Gemini API cost estimates |
-| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the left Orchestrator pane |
+| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the Guildmaster in the left pane |
 | `theme` | `"foundry"` | `"foundry"`, `"phosphor"`, `"ice"`, or `"crimson"` |
 | `show_bubbles` | `true` | show speech bubbles on the Foundry floor |
 | `show_trails` | `true` | show corridor trails on the Foundry floor |
 | `show_packets` | `true` | show animated X-Repo Sync Corridor packets |
 | `auto_assign` | `true` | automatically assign ready tasks |
-| `max_workers` | 5 | agents at once, 1 to 16 |
+| `max_workers` | 5 | agents working at once, 1 to 16; more are spawned as needed up to this |
 | `token_budget` | 500000 | tokens a sprint before the footer warns. Cached input counts, so one small idea can use millions |
 | `review_cycle_cap` | 3 | review rounds before you are asked |
 | `ci_fix_cap` | 3 | tries at fixing CI before you are asked |

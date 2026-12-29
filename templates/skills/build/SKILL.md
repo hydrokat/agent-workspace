@@ -5,7 +5,7 @@ description: Execute an approved Foundry idea's sprint end-to-end via Foundry MC
 
 # Build
 
-Execute the sprint associated with an approved Foundry idea (or the currently active sprint) through the Foundry Orchestrator and MCP control plane.
+Execute the sprint associated with an approved Foundry idea (or the currently active sprint) through the Guildmaster (the Foundry orchestrator) and MCP control plane.
 
 ## Usage
 
@@ -25,7 +25,8 @@ Execute the sprint associated with an approved Foundry idea (or the currently ac
    - Check `spec_waves` for parallel wave ordering and non-overlapping paths.
 3. **Dispatch wave by wave**:
    - Focus the Foundry TUI on the active sprint (`foundry_tui_state_update`).
-   - For each ready task in the current wave, spawn or dispatch an agent (`foundry_agent_spawn` / `foundry_agent_dispatch`) with the right repo, room, and model.
+   - For each ready task in the current wave, dispatch an idle or auto-despawned agent with the right role (`foundry_agent_dispatch`), or spawn one when there is none (`foundry_agent_spawn`), with the right repo, room, and model.
+   - On `max_workers_reached`, leave the task queued and wait for an agent to finish. Never stop a working agent to make room.
    - Record progress and handoffs via `foundry_activity_create` and `foundry_task_update`.
 4. **Handle queries and PRs**:
    - Surface pending user decisions (`foundry_query_list`) immediately and pause only affected tasks while continuing independent work.

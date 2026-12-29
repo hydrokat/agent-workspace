@@ -8,17 +8,17 @@ is deprecated and keeps working until [it can be removed](#removing-factory-mode
 
 The Foundry is a terminal workspace launched with `./run.sh --foundry` (or
 `tandem --foundry`). It opens a **2-pane tmux session**:
-- **Left pane**: your native Orchestrator CLI (`agy`, `claude`, or `opencode`,
+- **Left pane**: the **Guildmaster**, your native CLI (`agy`, `claude`, or `opencode`,
   chosen at first start or configured under `[orchestrator]` in
   `.factory/config.toml`). It chats with you and operates the Foundry through
   the Foundry MCP server.
 - **Right pane**: the live Foundry Ratatui dashboard (`./run.sh foundry --dashboard`),
   synced in real time over SurrealDB `LIVE SELECT`. Press `Ctrl+g` to switch
-  focus between the Orchestrator CLI and the dashboard (auto-zooms below 110
+  focus between the Guildmaster and the dashboard (auto-zooms below 110
   columns).
 
 ```bash
-./run.sh --foundry                  # 2-pane Orchestrator CLI + Foundry dashboard
+./run.sh --foundry                  # 2-pane Guildmaster CLI + Foundry dashboard
 ./run.sh foundry --dashboard        # open the dashboard directly
 ./run.sh foundry --reduced-motion   # no flicker, no walking
 ```
@@ -27,18 +27,51 @@ The redesigned dashboard is organized around:
 - **Topbar**: `╔═ FOUNDRY ═╗`, `REPO:` scope filter (workspace + `codebase-symlinks/`),
   tabs `[1] FORTRESS`, `[2] QUERIES` (with pending/processing badge), `[3] SPRINTS`,
   `[4] SPECS`, `[5] TASKS`, `[6] PRS`, `[RUNNING]`/`[PAUSED]`, and `[⚙ SETTINGS]`.
-- **Center**: 70% active viewport (6-room Foundry floor: `FORGE`, `WORKSHOP`,
-  `ARCHIVES`, `TAVERN`, `DEPOT`, `BASTION` connected by the `X-REPO SYNC CORRIDOR`;
-  or the active secondary tab) and 30% real-time redacted agent logs.
+- **Center**: 70% active viewport (the [cave fortress](#the-cave-fortress): `FORGE`,
+  `WORKSHOP`, `ARCHIVES`, `TAVERN`, `DEPOT`, `BASTION` connected by the
+  `X-REPO SYNC CORRIDOR`, under the surface; or the active secondary tab) and 30% real-time redacted agent logs.
 - **Right column**: live host CPU/RAM and token budget telemetry with sprint/spec/task
   jump links, Repositories, Active Agents, and the Contextual Inspector (with
   redacted, bounded PR diff previews).
 
-Every control works interchangeably via **Orchestrator MCP chat**, **mouse clicks**,
+Every control works interchangeably via **Guildmaster MCP chat**, **mouse clicks**,
 or **keyboard-only navigation** (`1`–`6`, `,` Settings, `Space` run/pause, `r` cycle
 repo scope, `Tab`/`Shift+Tab` focus ring, `j`/`k`/Arrows, `Enter`, `Esc`). When a
 text input is active (`r` reply in Queries, `n` new task, Add Repository, or `CONFIRM`
 gate), shortcut keys type literally.
+
+### The cave fortress
+
+The six rooms are caverns joined by tunnels. A road leads from the surface through the
+`SURFACE GATE` down into them, and agents walk it:
+
+- An agent with work is in its room. An agent without work walks out and waits on
+  the surface, with how long it has been idle beside its name.
+- Given a task, an idle agent walks back in. The task starts at once: work never
+  waits for the walk.
+- An agent idle for more than 10 minutes is **despawned**: it leaves the map and the
+  agent list. Its record and its logs stay, and work for its role calls it back.
+- A new agent, or one called back, walks in from the surface.
+
+The 10 minutes start over when the Foundry is paused or reopened, so time it was
+closed does not count. The Guildmaster never leaves. Agents you sent away with
+`/dismiss` stay away until you `/wake` them.
+
+A pane too small for the caverns shows the rooms as six boxes. With reduced motion,
+agents appear where they belong without walking.
+
+### Staffing
+
+When a task needs a role, the Foundry takes the first of these it can:
+
+1. an idle agent with that role;
+2. a despawned agent with that role, called back;
+3. a new agent, when fewer than `max_workers` agents are working.
+
+With `max_workers` agents working, the task waits and the Guildmaster shows
+`waiting for a free slot`. Nobody is stopped to make room. The Guildmaster follows the
+same rules when it spawns or dispatches agents for you, and does not count towards
+the limit.
 
 Related skills: `/tandem-mode [tandem|foundry]`, `/foundry-orchestrator`, `/idea`,
 `/build`, `/kb-add`, `/kb-ask`, and `/kb-forget`.
@@ -320,8 +353,8 @@ branches are ever deleted.
 While a sprint is executing, the dashboard hands its ready tasks to coders: a
 task whose dependencies are merged and whose paths no unmerged task holds. A
 path is compared by its fixed part (`src/**/*.rs` is `src`), and a task that
-lists no paths runs alone. Coders run side by side, up to `max_workers` and the
-idle coder slots; a reviewer and an integrator slot are kept free only while
+lists no paths runs alone. Coders run side by side, up to `max_workers`,
+and agents are [spawned when none is free](#staffing); a reviewer and an integrator slot are kept free only while
 requests wait for them. A task that waits for your answer frees its slot, so
 the others carry on, and the answer puts it back in the queue. Each coder gets
 its own worktree. The slot shows what the coder last said it was doing, and its token use is
@@ -825,7 +858,7 @@ Foundry is next opened.
 |---|---|---|
 | `sign_in` | `"api_key"` | `"api_key"` (`ANTHROPIC_API_KEY`), `"bedrock"`, `"vertex"`, `"subscription"` (Claude login) |
 | `[models]` | each role's own | `planner`, `coder`, `reviewer`, `integrator`, `hotfixer`: a model the Foundry knows |
-| `max_workers` | 5 | 1 to 16 agents at once, the integrator included |
+| `max_workers` | 5 | 1 to 16 agents working at once, the integrator included and the Guildmaster not |
 | `token_budget` | 500000 | 1 to 1 000 000 000 tokens a sprint |
 | `review_cycle_cap` | 3 | 1 to 10 review rounds before a pull request waits for you |
 | `ci_fix_cap` | 3 | 1 to 10 tries at fixing CI before a pull request waits for you |
@@ -833,10 +866,10 @@ Foundry is next opened.
 | `forge` | `"auto"` | `"auto"` (read from `origin`), `"github"`, `"gitlab"` |
 | `agy_permissions` | `"sandboxed"` | what `agy` may do without asking. `"auto"` can overwrite files outside the worktree and `"skip"` blocks almost nothing; both count as `"sandboxed"` until you confirm them |
 | `auto_merge` | `false` | `true` merges requests that passed everything, once you confirm it; see [Auto-merge](#auto-merge) |
-| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the left Orchestrator pane |
+| `[orchestrator]` | none | `cli` (`"agy"`, `"claude"`, `"opencode"`) and optional `model` for the Guildmaster in the left pane |
 | `theme` | `"foundry"` | `"foundry"`, `"phosphor"`, `"ice"`, or `"crimson"` |
-| `show_bubbles` | `true` | show speech bubbles on the 6-room Foundry floor |
-| `show_trails` | `true` | show corridor trails on the 6-room Foundry floor |
+| `show_bubbles` | `true` | show what agents say in the caverns |
+| `show_trails` | `true` | show the trails agents leave as they walk |
 | `show_packets` | `true` | show animated packets in the X-Repo Sync Corridor |
 | `auto_assign` | `true` | automatically assign ready tasks in Foundry |
 | `base_branch` | the repository's default | a plain branch name |
