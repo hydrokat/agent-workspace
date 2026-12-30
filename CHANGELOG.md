@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.9.0] — 2026-12-30
+
+Adds a window that shows one spec, task, sprint or idea in full, to read, comment on and edit (`p-071`, PR #128). **Version impact: Minor.**
+
 ### Added
 
 - **Reading window (Version impact: Minor)**: `Enter`, or a click on the selected row, opens a spec, task, sprint or idea in a window with its whole text, wrapped and scrollable. In the Foundry it opens from the Inbox, Sprints, Specs and Tasks tabs; in tandem mode from the Specs, Tasks & Sprints browser. `c` comments and `e` edits, both with several lines and paste, and `Ctrl+S` saves.
