@@ -1901,7 +1901,7 @@ impl FoundryDashboard {
         render_logs(
             logs_area,
             buf,
-            &self.logs,
+            &mut self.logs,
             &self.repo_scope,
             &palette,
             self.focus == FocusZone::Logs,

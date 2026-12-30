@@ -227,6 +227,8 @@ DEFINE FIELD OVERWRITE chosen_option ON idea TYPE option<int>;
 DEFINE FIELD OVERWRITE spec ON idea TYPE option<string>;
 DEFINE FIELD OVERWRITE sprint ON idea TYPE option<string>;
 DEFINE FIELD OVERWRITE task_ids ON idea TYPE option<array<string>>;
+DEFINE FIELD OVERWRITE comments ON idea TYPE option<array<object>>;
+DEFINE FIELD OVERWRITE comments.* ON idea TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE actor ON idea TYPE object FLEXIBLE;
 DEFINE FIELD OVERWRITE created_at ON idea TYPE number;
 
