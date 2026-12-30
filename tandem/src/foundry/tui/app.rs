@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, Widget};
 use super::actions::{Action, Reply};
 use super::activities::Library;
 use super::activity_panel::{ActivityPanel, PanelAct};
-use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command};
+use super::chat_pane::{Chat, LineKind, SlashCommand, parse_command, resolve_choice};
 use super::footer::{BudgetConfig, FooterLine, footer_lines, strip_with, total_tokens};
 use super::force_merge_modal::{ForceMergeModal, ModalOutcome};
 use super::fortress::Fortress;
@@ -1050,6 +1050,12 @@ impl FoundryApp {
         let action = match command {
             SlashCommand::Idea(text) => Action::Idea(text),
             SlashCommand::Retry(idea) => Action::Retry(idea),
+            SlashCommand::Choose { idea, option } => {
+                match resolve_choice(&self.snapshot.ideas, idea.as_deref(), option) {
+                    Ok((idea, option)) => Action::Choose { idea, option },
+                    Err(reason) => return self.say(LineKind::Alert, &reason),
+                }
+            }
             SlashCommand::Revise(note) => Action::Revise(note),
             SlashCommand::Reject => Action::Reject,
             SlashCommand::Settings => Action::OpenSettings,

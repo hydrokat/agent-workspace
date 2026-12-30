@@ -280,3 +280,200 @@ fn inbox_menu_syncs_selection_clears_when_empty_and_keeps_retry_visible() {
         "stale idea selection should clear when inbox is empty"
     );
 }
+
+fn choosing(options: &[&str]) -> FoundryDashboard {
+    let mut idea = sample_idea("idea-1", "Add --json", IdeaStatus::Assessed);
+    idea.options = options.iter().map(|o| o.to_string()).collect();
+    let mut snap = Snapshot::default();
+    snap.ideas.insert("idea-1".into(), idea);
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.load(snap);
+    dash.handle_key(key(KeyCode::Char('i')));
+    dash
+}
+
+fn drawn(dash: &mut FoundryDashboard, width: u16, height: u16) -> String {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    dash.render(area, &mut buf);
+    buffer_text(&buf)
+}
+
+#[test]
+fn a_number_picks_a_direction_and_only_enter_confirms_it() {
+    let mut dash = choosing(&["Extend main", "Use argparse", "Reject the idea"]);
+    let screen = drawn(&mut dash, 140, 40);
+    for expected in [
+        "I#1 CHOOSE A DIRECTION",
+        "[1] Extend main",
+        "[2] Use argparse",
+        "[3] Reject the idea",
+    ] {
+        assert!(screen.contains(expected), "{expected}: {screen}");
+    }
+
+    assert_eq!(
+        dash.handle_key(key(KeyCode::Char('2'))),
+        DashboardEffect::None
+    );
+    assert_eq!(dash.active_tab, FoundryTab::Inbox);
+    assert!(dash.is_text_input_active());
+    assert!(drawn(&mut dash, 140, 40).contains("Choose for I#1: Use argparse? Enter yes"));
+    assert_eq!(dash.handle_key(key(KeyCode::Esc)), DashboardEffect::None);
+    assert_eq!(dash.pending_choice, None);
+
+    dash.handle_key(key(KeyCode::Char('2')));
+    assert_eq!(
+        dash.handle_key(key(KeyCode::Enter)),
+        DashboardEffect::ChooseIdea {
+            id: "idea-1".into(),
+            option: "Use argparse".into(),
+        }
+    );
+    assert_eq!(dash.pending_choice, None);
+}
+
+#[test]
+fn a_pick_keeps_its_option_and_is_dropped_when_it_leaves_the_screen() {
+    let mut dash = choosing(&["First", "Second"]);
+    dash.handle_key(key(KeyCode::Char('1')));
+    dash.snapshot.ideas.get_mut("idea-1").unwrap().options = vec!["Swapped".into()];
+    assert_eq!(
+        dash.handle_key(key(KeyCode::Enter)),
+        DashboardEffect::ChooseIdea {
+            id: "idea-1".into(),
+            option: "First".into(),
+        }
+    );
+
+    let mut dash = choosing(&["First"]);
+    dash.handle_key(key(KeyCode::Char('1')));
+    dash.active_tab = FoundryTab::Specs;
+    assert!(!matches!(
+        dash.handle_key(key(KeyCode::Enter)),
+        DashboardEffect::ChooseIdea { .. }
+    ));
+}
+
+#[test]
+fn clicking_an_option_picks_it_and_a_missing_number_does_not_leave_the_inbox() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut dash = choosing(&["Extend main", "Use argparse"]);
+    let screen = drawn(&mut dash, 140, 40);
+    let shown: Vec<(u16, u16)> = screen
+        .lines()
+        .enumerate()
+        .flat_map(|(row, line)| {
+            line.match_indices("[2] Use argparse")
+                .map(|(at, _)| (line[..at].chars().count() as u16, row as u16))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(shown.len(), 2, "the list and the right column: {screen}");
+    for (column, row) in shown {
+        dash.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(
+            dash.pending_choice,
+            Some(("idea-1".into(), "Use argparse".into()))
+        );
+        dash.handle_key(key(KeyCode::Esc));
+    }
+
+    dash.handle_key(key(KeyCode::Char('7')));
+    assert_eq!(dash.pending_choice, None);
+    assert_eq!(dash.notice.as_deref(), Some("Pick an option from 1 to 2."));
+
+    dash.snapshot.ideas.get_mut("idea-1").unwrap().status = IdeaStatus::Chosen;
+    dash.handle_key(key(KeyCode::Char('4')));
+    assert_eq!(dash.active_tab, FoundryTab::Specs);
+}
+
+#[test]
+fn every_option_is_numbered_on_a_small_screen_and_secrets_are_hidden() {
+    let long = "a long description of this direction ".repeat(6);
+    let mut dash = choosing(&[
+        &long,
+        "note sk-ant-api03-SECRETOPTIONTOKEN1234567890abcdef",
+        "Third",
+        "Reject the idea",
+    ]);
+    let screen = drawn(&mut dash, 80, 24);
+    for number in 1..=4 {
+        assert!(screen.contains(&format!("[{number}] ")), "{screen}");
+    }
+    assert!(!screen.contains("SECRETOPTIONTOKEN"), "{screen}");
+    for (width, height) in [(20, 8), (30, 12), (10, 4), (1, 1)] {
+        drawn(&mut dash, width, height);
+    }
+}
+
+#[test]
+fn the_dashboard_says_where_to_choose_when_an_assessment_ends() {
+    use tandem::foundry::store::live::FoundryEvent;
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.apply_event(FoundryEvent::IdeaUpdated(sample_idea(
+        "idea-1",
+        "Add --json",
+        IdeaStatus::Assessing,
+    )));
+    assert_eq!(dash.notice, None);
+    for _ in 0..2 {
+        dash.apply_event(FoundryEvent::IdeaUpdated(sample_idea(
+            "idea-1",
+            "Add --json",
+            IdeaStatus::Assessed,
+        )));
+    }
+    let entries = dash.logs.visible("ALL");
+    let asked = entries
+        .iter()
+        .filter(|e| e.message.contains("I#1: choose a direction. Press i"))
+        .count();
+    assert_eq!(asked, 1);
+    assert_eq!(
+        tandem::foundry::tui::views::inbox::inbox_badge_count(&dash.snapshot),
+        1
+    );
+}
+
+#[test]
+fn choose_finds_the_idea_and_explains_what_is_wrong() {
+    use tandem::foundry::tui::chat_pane::{SlashCommand, parse_command, resolve_choice};
+    let pick = |idea: Option<&str>, option| {
+        Ok(SlashCommand::Choose {
+            idea: idea.map(str::to_string),
+            option,
+        })
+    };
+    assert_eq!(parse_command("/choose I#1 2"), pick(Some("I#1"), 2));
+    assert_eq!(parse_command("/choose 2"), pick(None, 2));
+    assert_eq!(parse_command("2"), pick(None, 2));
+    for bad in [
+        "/choose",
+        "/choose I#1",
+        "/choose I#1 2 3",
+        "/choose 0",
+        "0",
+        "2 now",
+    ] {
+        assert!(parse_command(bad).is_err(), "{bad}");
+    }
+
+    let mut ideas = choosing(&["First", "Second"]).snapshot.ideas;
+    let second = Ok(("idea-1".to_string(), "Second".to_string()));
+    assert_eq!(resolve_choice(&ideas, None, 2), second);
+    assert_eq!(resolve_choice(&ideas, Some("i#1"), 2), second);
+    assert!(resolve_choice(&ideas, None, 3).is_err());
+    assert!(resolve_choice(&ideas, Some("I#9"), 1).is_err());
+    ideas.insert(
+        "idea-2".into(),
+        sample_idea("idea-2", "Other", IdeaStatus::Assessed),
+    );
+    let two = resolve_choice(&ideas, None, 1).unwrap_err();
+    assert!(two.contains("I#1, I#2"), "{two}");
+}

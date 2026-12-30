@@ -65,6 +65,20 @@ The Specs, Tasks & Sprints browser of tandem mode opens the same window.
 
 On a task, `c` in the list and `[CYCLE]` change its status.
 
+### Choosing and answering
+
+When an idea's assessment ends, the log says which idea waits for a direction. Press
+`i` for the Inbox and select the idea: its options are listed with numbers. Press a
+number or click an option, then `Enter` to confirm it or `Esc` to cancel. Planning
+starts, and the last option rejects the idea. `/choose I#1 2` does the same from the
+Command Pane, without asking again, and `/choose 2` or just `2` is enough while only
+one idea is waiting.
+
+Questions, such as the one `/build` asks when no sprint holds the plan, are in Queries
+(`2`). A number or a click answers the selected one at once, and `r` types an answer.
+The build then starts, or the task that was waiting runs again. An answer an agent
+suggested is only shown, and yours is the one that counts.
+
 ### The cave fortress
 
 The six rooms are caverns joined by tunnels. A road leads from the surface through the
@@ -278,6 +292,7 @@ reviewer and `@A1`, `@A2`… for the other workers.
 |---|---|
 | `/idea <text>` | records a new idea and queues it for assessment |
 | `/retry <I#n>` | assesses an idea again after a failed or unreadable run |
+| `/choose [I#n] <number>` | picks the direction of an assessed idea; the idea can be left out while only one is waiting |
 | `/revise <note>` | sends the plan under review back to the planner with your note |
 | `/reject` | drops the plan under review, and rejects its idea |
 | `/plan [spec]` | marks a spec you wrote yourself ready for planning; on the plan under review, records it as reviewed again |
@@ -688,7 +703,9 @@ is a link, is larger than 256 KiB or was not written in `specs/feasibility/` is
 not read: an alert says why, and `/retry I#1` assesses the idea again. No choice
 is ever guessed.
 
-Press a number on an empty line to pick an option. Only you can pick: a pick from
+In the dashboard, pick an option in the Inbox (see
+[Choosing and answering](#choosing-and-answering)). On the older full screen, press a
+number on an empty line. Only you can pick: a pick from
 an agent's terminal is refused and recorded as `orchestrator.refused`. The last
 option rejects the idea. Any other option reserves the next phase id (one past
 every `p-###` folder in `specs/` and every id already reserved) and starts

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [2.9.1] — 2026-12-31
+
+Lets you choose an idea's direction and answer questions in the Foundry dashboard (`p-072`). **Version impact: Patch.**
+
+### Fixed
+
+- **No way to choose an idea's direction in the Foundry dashboard (Version impact: Patch)**: an assessed idea's options are now listed in the Inbox. A number or a click picks one, and `Enter` confirms it. `/choose [I#n] <number>` does the same from the Command Pane, and the log says when an idea is waiting.
+- **Answers in Queries had no effect (Version impact: Patch)**: an answer now unblocks its task, and answering the sprint question starts the build. Questions show their full text and up to nine options. A `/build` question that an agent had answered can be answered by you.
+- **Plans were hard to read in the log (Version impact: Patch)**: replies with several lines now show one log line for each.
+
 ## [2.9.0] — 2026-12-30
 
 Adds a window that shows one spec, task, sprint or idea in full, to read, comment on and edit (`p-071`, PR #128). **Version impact: Minor.**

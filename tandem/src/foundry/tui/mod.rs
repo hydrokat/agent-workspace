@@ -1395,6 +1395,9 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     }
                     _ => DashboardEffect::None,
                 };
+                if let Some(action) = decision(&mut dash, &effect) {
+                    run_action(&mut dash, &executor, action, cmd_tx.clone());
+                }
                 match effect {
                     DashboardEffect::Quit => {
                         let _ = execute_save_session(&repo, dash.current_tui_state()).await;
@@ -1466,14 +1469,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             }
                         }
                     }
-                    DashboardEffect::AnswerQuery { query_id, answer } => {
-                        if let Ok(Some(mut q)) = repo.get::<QuestionRecord>(&query_id).await {
-                            q.status = QuestionStatus::Processing;
-                            q.answer = Some(answer);
-                            q.progress_pct = 10;
-                            let _ = repo.put(q).await;
-                        }
-                    }
+                    DashboardEffect::AnswerQuery { .. } | DashboardEffect::ChooseIdea { .. } => {}
                     DashboardEffect::CreateTask { title, repo_id, room_id } => {
                         let next_num = repo.list::<TaskRecord>().await.map(|v| v.len() + 1).unwrap_or(1);
                         let id = format!("task-{next_num}");
@@ -1739,23 +1735,28 @@ fn apply_command_reply(
     let redaction = crate::factory::redact::RedactContext::from_env();
     let safe =
         crate::factory::redact::redact(&crate::sanitize::clean(line), &redaction).into_string();
-    dash.log_command(level, &safe);
+    let mut lines = safe.lines().filter(|line| !line.trim().is_empty());
+    let first = lines.next().unwrap_or_default();
+    dash.log_command(level, first);
+    for line in lines {
+        dash.log_command(level, line);
+    }
     if done {
         dash.command_pane.end_command();
-        dash.notice = Some(safe);
+        dash.notice = Some(first.to_string());
     }
 }
 
 #[cfg(unix)]
-async fn execute_dashboard_command<D: FoundryDb + 'static>(
+async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'static>(
     raw: &str,
     dash: &mut self::dashboard::FoundryDashboard,
     _repo: &Repo<D>,
-    executor: &Arc<Executor<D>>,
+    executor: &Arc<Executor<D, R>>,
     cmd_tx: mpsc::Sender<(self::logs_panel::LogLevel, String, bool)>,
 ) {
     use self::actions::Action;
-    use self::chat_pane::{SlashCommand, parse_command};
+    use self::chat_pane::{SlashCommand, parse_command, resolve_choice};
     use self::command_pane::COMMAND_HELP;
     use self::logs_panel::LogLevel;
     use self::right_column::InspectorTarget;
@@ -1823,6 +1824,16 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
         }
         SlashCommand::Idea(text) => Action::Idea(text),
         SlashCommand::Retry(idea) => Action::Retry(idea),
+        SlashCommand::Choose { idea, option } => {
+            match resolve_choice(&dash.snapshot.ideas, idea.as_deref(), option) {
+                Ok((idea, option)) => choose_action(dash, idea, option),
+                Err(reason) => {
+                    dash.log_command(LogLevel::Warn, &reason);
+                    dash.notice = Some(reason);
+                    return;
+                }
+            }
+        }
         SlashCommand::Revise(note) => Action::Revise(note),
         SlashCommand::Reject => Action::Reject,
         SlashCommand::Plan(spec) => Action::Plan(spec),
@@ -1910,6 +1921,66 @@ async fn execute_dashboard_command<D: FoundryDb + 'static>(
             }
         }
     };
+
+    run_action(dash, executor, action, cmd_tx);
+}
+
+/// The user's answer or pick as the action that makes it take effect.
+#[cfg(unix)]
+fn decision(
+    dash: &mut self::dashboard::FoundryDashboard,
+    effect: &self::dashboard::DashboardEffect,
+) -> Option<self::actions::Action> {
+    use self::dashboard::DashboardEffect;
+
+    match effect {
+        DashboardEffect::AnswerQuery { query_id, answer } => {
+            dash.log_command(
+                self::logs_panel::LogLevel::Info,
+                &format!("Answer to {query_id}: {answer}"),
+            );
+            Some(self::actions::Action::Answer {
+                question: query_id.clone(),
+                answer: answer.clone(),
+            })
+        }
+        DashboardEffect::ChooseIdea { id, option } => {
+            Some(choose_action(dash, id.clone(), option.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The action for a picked direction, after saying in Logs what happens next.
+#[cfg(unix)]
+fn choose_action(
+    dash: &mut self::dashboard::FoundryDashboard,
+    idea: String,
+    option: String,
+) -> self::actions::Action {
+    use crate::foundry::orchestrator::intake::{REJECT_OPTION, label};
+
+    let next = if option == REJECT_OPTION {
+        ""
+    } else {
+        " Planning starts now and can take a few minutes."
+    };
+    dash.log_command(
+        self::logs_panel::LogLevel::Info,
+        &format!("{}: \"{option}\".{next}", label(&idea)),
+    );
+    self::actions::Action::Choose { idea, option }
+}
+
+/// Runs `action` in the background and sends its replies to the dashboard.
+#[cfg(unix)]
+fn run_action<D: FoundryDb + 'static, R: AgentRunner + 'static>(
+    dash: &mut self::dashboard::FoundryDashboard,
+    executor: &Arc<Executor<D, R>>,
+    action: self::actions::Action,
+    cmd_tx: mpsc::Sender<(self::logs_panel::LogLevel, String, bool)>,
+) {
+    use self::logs_panel::LogLevel;
 
     dash.command_pane.begin_command();
     let executor = executor.clone();
@@ -2950,10 +3021,15 @@ mod tui_pr_action_tests {
 #[cfg(all(test, unix))]
 mod command_log_tests {
     use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use crate::foundry::runner::RunnerEvent;
     use crate::foundry::runner::env::SignIn;
     use crate::foundry::runner::installed::InstalledRunner;
+    use crate::foundry::runner::mock::MockAgentRunner;
     use crate::foundry::store::FakeFoundryDb;
-    use crate::foundry::tui::dashboard::FoundryDashboard;
+    use crate::foundry::store::models::FactoryStatus;
+    use crate::foundry::tui::dashboard::{DashboardEffect, FocusZone, FoundryDashboard};
     use crate::foundry::tui::logs_panel::LogLevel;
 
     #[tokio::test]
@@ -3002,5 +3078,256 @@ mod command_log_tests {
         assert!(!all.contains("elsewhere"), "{all}");
         assert!(!all.contains("SECRETCOMMANDTOKEN"), "{all}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const REPORT: &str = "# Feasibility: dark mode\n<!-- feasibility: {\"verdict\": \"feasible\", \"effort\": \"M\", \"recommended\": \"A\", \"unknowns\": 0} -->\n\n**Verdict**: Feasible — one stylesheet\n**Effort**: M — three components\n\n## Approaches\n| | Approach | Pros | Cons | Effort |\n|---|---|---|---|---|\n| A (Recommended) | CSS variables | a | b | M |\n\n## Risks & regressions\n- none known\n";
+    const TASK: &str = "# t-001: Theme tokens\n\n## Objectives\n- [ ] do it\n\n## Affected Paths\n- `web/theme`\n\n## Depends On\n- None\n\n## Status\n- [ ] Pending\n";
+
+    type Replies = mpsc::Receiver<(LogLevel, String, bool)>;
+    type MockExecutor = Arc<Executor<FakeFoundryDb, MockAgentRunner>>;
+
+    struct Screen {
+        dash: FoundryDashboard,
+        repo: Repo<FakeFoundryDb>,
+        executor: MockExecutor,
+        tx: mpsc::Sender<(LogLevel, String, bool)>,
+        rx: Replies,
+    }
+
+    impl Screen {
+        /// Presses `code`, then does what the dashboard's loop does with the effect.
+        async fn press(&mut self, code: KeyCode) {
+            let effect = self
+                .dash
+                .handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            if let Some(action) = decision(&mut self.dash, &effect) {
+                run_action(&mut self.dash, &self.executor, action, self.tx.clone());
+                self.settle().await;
+            } else if let DashboardEffect::RunCommand(raw) = effect {
+                execute_dashboard_command(
+                    &raw,
+                    &mut self.dash,
+                    &self.repo,
+                    &self.executor,
+                    self.tx.clone(),
+                )
+                .await;
+                if self.dash.command_pane.is_running() {
+                    self.settle().await;
+                }
+            }
+        }
+
+        async fn command(&mut self, text: &str) {
+            self.dash.focus = FocusZone::Command;
+            for c in text.chars() {
+                self.press(KeyCode::Char(c)).await;
+            }
+            self.press(KeyCode::Enter).await;
+            self.press(KeyCode::Esc).await;
+        }
+
+        /// Waits for the running action's last reply, then reloads from the store.
+        async fn settle(&mut self) {
+            loop {
+                let (level, line, done) =
+                    tokio::time::timeout(Duration::from_secs(60), self.rx.recv())
+                        .await
+                        .expect("a reply")
+                        .unwrap();
+                apply_command_reply(&mut self.dash, level, &line, done);
+                if done {
+                    break;
+                }
+            }
+            self.dash.snapshot = load_snapshot(&self.repo).await.unwrap();
+        }
+
+        fn text(&mut self) -> String {
+            let area = ratatui::layout::Rect::new(0, 0, 160, 50);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            self.dash.render(area, &mut buf);
+            (0..area.height)
+                .map(|y| {
+                    (0..area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        fn logs(&self) -> String {
+            let entries = self.dash.logs.visible("ALL");
+            let lines: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+            lines.join("\n")
+        }
+    }
+
+    fn screen(root: &Path, agents: &MockAgentRunner, repo: Repo<FakeFoundryDb>) -> Screen {
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), root));
+        let executor = Executor::with_agents(
+            repo.clone(),
+            sync,
+            root.to_path_buf(),
+            Arc::new(agents.clone()),
+        )
+        .with_lint(Arc::new(|_, _| Ok(())))
+        .with_env(Arc::new(|_| None));
+        let (tx, rx) = mpsc::channel(64);
+        Screen {
+            dash: FoundryDashboard::new(FactoryConfig::default(), true),
+            repo,
+            executor: Arc::new(executor),
+            tx,
+            rx,
+        }
+    }
+
+    fn done() -> Vec<RunnerEvent> {
+        vec![RunnerEvent::Completed {
+            summary: "Done.".into(),
+            files_changed: vec![],
+        }]
+    }
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn workspace() -> (Folder, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tandem-dash-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let dir = Folder(root.clone());
+        for sub in ["specs/feasibility", "sprints"] {
+            std::fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        let skills = Path::new(env!("CARGO_MANIFEST_DIR")).join("../templates/skills");
+        for sub in ["pm-new-sprint/scripts", "pm-new-sprint/assets"] {
+            let to = root.join(".agents/skills").join(sub);
+            std::fs::create_dir_all(&to).unwrap();
+            for entry in std::fs::read_dir(skills.join(sub)).unwrap().flatten() {
+                if entry.file_type().unwrap().is_file() {
+                    std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+                }
+            }
+        }
+        for sub in ["objects", "refs/heads"] {
+            std::fs::create_dir_all(root.join(".git").join(sub)).unwrap();
+        }
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        (dir, root)
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_takes_an_idea_to_a_started_sprint() {
+        let (_dir, root) = workspace();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let agents = MockAgentRunner::new().recording(repo.clone());
+        let mut screen = screen(&root, &agents, repo);
+
+        let report = root.join("specs/feasibility/dark.md");
+        agents.push_effect(done(), move || std::fs::write(report, REPORT).unwrap());
+        screen.command("/idea add dark mode").await;
+
+        screen.press(KeyCode::Char('i')).await;
+        let shown = screen.text();
+        assert!(shown.contains("I#1 CHOOSE A DIRECTION"), "{shown}");
+        assert!(shown.contains("[1] CSS variables"), "{shown}");
+
+        let plan = root.join("specs/p-001-web");
+        agents.push_effect(done(), move || {
+            std::fs::create_dir_all(&plan).unwrap();
+            let body = "# Implementation Plan: Dark mode\n\n## Tasks\n- [ ] t-001: [New Feature] Theme tokens\n\n## Open Questions\n- None\n";
+            std::fs::write(plan.join("impl.md"), body).unwrap();
+            std::fs::write(plan.join("t-001.md"), TASK).unwrap();
+            let tasks = json!({ "tasks": [{
+                "code": "t-001", "title": "Theme tokens", "owned_paths": ["web/theme"],
+                "depends_on": [], "verify_cmd": null
+            }] });
+            std::fs::write(plan.join("tasks.json"), tasks.to_string()).unwrap();
+        });
+        screen.press(KeyCode::Char('1')).await;
+        assert!(screen.text().contains("Choose for I#1: CSS variables"));
+        screen.press(KeyCode::Enter).await;
+        let logs = screen.logs();
+        assert!(logs.contains("[PLAN REVIEW] p-001-web"), "{logs}");
+        assert!(logs.contains("t-001 Theme tokens"), "{logs}");
+
+        screen.command("/build").await;
+        screen.press(KeyCode::Char('2')).await;
+        let shown = screen.text();
+        assert!(shown.contains("[1] Yes, create a sprint for"), "{shown}");
+        assert!(shown.contains("[2] No"), "{shown}");
+        screen.press(KeyCode::Char('1')).await;
+
+        let state = screen.repo.factory_state().await.unwrap();
+        assert_eq!(
+            state.status,
+            FactoryStatus::ExecutingSprint,
+            "{}",
+            screen.logs()
+        );
+        let audits: Vec<AuditRecord> = screen.repo.list().await.unwrap();
+        for expected in ["choose", "answer", "build"] {
+            assert!(
+                audits
+                    .iter()
+                    .any(|a| a.action == "foundry.command" && a.subject == expected),
+                "{expected} is not in the audit log"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_puts_the_blocked_task_back_in_the_queue() {
+        let (_dir, root) = workspace();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let task = json!({
+            "code": "t-001", "title": "Blocked", "owned_paths": [], "depends_on": [],
+            "status": "BLOCKED_USER", "objectives_done": 0, "objectives_total": 0,
+            "progress_pct": 0.0, "retry_count": 0, "review_rounds": 0
+        });
+        let mut task: TaskRecord = serde_json::from_value(task).unwrap();
+        task.id = "p-001-web/t-001".into();
+        repo.put(task).await.unwrap();
+        repo.put(QuestionRecord {
+            id: "question-1".into(),
+            sprint: None,
+            task: Some("p-001-web/t-001".into()),
+            kind: crate::foundry::store::models::QuestionKind::Decision,
+            prompt: "Which colour?".into(),
+            options: vec!["Blue".into(), "Green".into(), "Red".into(), "Grey".into()],
+            answer: None,
+            kb_checked_paths: Vec::new(),
+            kb_vagueness_reason: None,
+            status: QuestionStatus::Pending,
+            actor: dashboard_user_actor(),
+            severity: None,
+            progress_pct: 0,
+            resolved_at: None,
+            repo_id: None,
+            room_id: None,
+            priority: None,
+        })
+        .await
+        .unwrap();
+        let mut screen = screen(&root, &MockAgentRunner::new(), repo);
+        screen.dash.snapshot = load_snapshot(&screen.repo).await.unwrap();
+
+        screen.press(KeyCode::Char('2')).await;
+        assert!(screen.text().contains("[4] Grey"));
+        screen.press(KeyCode::Char('4')).await;
+
+        let question: QuestionRecord = screen.repo.get("question-1").await.unwrap().unwrap();
+        assert_eq!(question.status, QuestionStatus::Answered);
+        assert_eq!(question.answer.as_deref(), Some("Grey"));
+        let task: TaskRecord = screen.repo.get("p-001-web/t-001").await.unwrap().unwrap();
+        assert_eq!(task.status, TaskStatus::Queued);
     }
 }

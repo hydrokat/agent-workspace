@@ -5,7 +5,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, fill_void, first_row};
+use super::{
+    HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, draw_options, fill_void, first_row, option_rows,
+};
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::orchestrator::intake::label;
 use crate::foundry::store::models::{IdeaRecord, IdeaStatus};
@@ -89,6 +91,8 @@ pub struct InboxViewState<'a> {
     pub confirm_target: Option<&'a str>,
     pub confirm_input: &'a str,
     pub show_inline_detail: bool,
+    /// The picked direction waiting for Enter: the idea's id and the option.
+    pub pending_choice: Option<(&'a str, &'a str)>,
     pub palette: &'a Palette,
 }
 
@@ -112,8 +116,25 @@ pub fn inbox_badge_count(snapshot: &Snapshot) -> usize {
     snapshot
         .ideas
         .values()
-        .filter(|i| matches!(i.status, IdeaStatus::Inbox | IdeaStatus::Assessing))
+        .filter(|i| {
+            matches!(
+                i.status,
+                IdeaStatus::Inbox | IdeaStatus::Assessing | IdeaStatus::Assessed
+            )
+        })
         .count()
+}
+
+/// The idea at `selected`, when it waits for the user to choose a direction.
+pub fn idea_to_choose(
+    snapshot: &Snapshot,
+    filter: IdeaFilter,
+    selected: usize,
+) -> Option<&IdeaRecord> {
+    filtered_ideas(snapshot, filter)
+        .get(selected)
+        .copied()
+        .filter(|idea| idea.status == IdeaStatus::Assessed && !idea.options.is_empty())
 }
 
 pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hits: &mut HitMap) {
@@ -170,7 +191,15 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
             Style::default().bg(p.bg_void).fg(p.slate),
         );
     } else {
-        let detail_reserve = if state.show_inline_detail && list_bottom > y + 4 {
+        let width = usize::from(area.width.saturating_sub(2)).max(8);
+        let rows = usize::from(list_bottom.saturating_sub(y));
+        let choosing = idea_to_choose(state.snapshot, state.filter, state.selected);
+        let options = choosing
+            .map(|idea| option_rows(&idea.options, width, rows.saturating_sub(3)))
+            .unwrap_or_default();
+        let detail_reserve = if choosing.is_some() {
+            (options.len() + 2) as u16
+        } else if state.show_inline_detail && list_bottom > y + 4 {
             ((list_bottom - y) / 2).min(6)
         } else {
             0
@@ -219,10 +248,26 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
             y += 1;
         }
 
-        if detail_reserve > 0
+        if let Some(idea) = choosing {
+            let mut head = format!("{} CHOOSE A DIRECTION", label(&idea.id));
+            for part in [&idea.verdict, &idea.effort].into_iter().flatten() {
+                head.push_str(&format!(" · {}", redact(&clean(part), &ctx).into_string()));
+            }
+            let head_y = row_limit + 1;
+            buf.set_stringn(
+                area.x + 1,
+                head_y,
+                &head,
+                width,
+                Style::default()
+                    .bg(p.bg_void)
+                    .fg(p.amber)
+                    .add_modifier(Modifier::BOLD),
+            );
+            draw_options(area, head_y + 1, buf, &options, p, hits);
+        } else if detail_reserve > 0
             && let Some(sel) = items.get(state.selected)
         {
-            let width = usize::from(area.width.saturating_sub(2)).max(8);
             let safe_text = redact(&clean(&sel.text), &ctx).into_string();
             for (dy, line) in (row_limit + 1..).zip(wrap(&safe_text, width)) {
                 if dy >= list_bottom {
@@ -292,7 +337,39 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
         );
         return;
     }
+    if let Some((idea, option)) = state.pending_choice {
+        let end = "? Enter yes · Esc no";
+        let start = format!("> Choose for {}: ", label(idea));
+        let room = usize::from(area.width.saturating_sub(2))
+            .saturating_sub(start.chars().count() + end.chars().count());
+        let option = redact(&clean(option), &ctx).into_string();
+        let shown: String = if option.chars().count() > room {
+            option
+                .chars()
+                .take(room.saturating_sub(1))
+                .chain(['…'])
+                .collect()
+        } else {
+            option
+        };
+        buf.set_stringn(
+            area.x + 1,
+            prompt_y,
+            format!("{start}{shown}{end}"),
+            usize::from(area.width.saturating_sub(2)),
+            Style::default()
+                .bg(p.bg_header)
+                .fg(p.amber)
+                .add_modifier(Modifier::BOLD),
+        );
+        return;
+    }
+    let to_choose = idea_to_choose(state.snapshot, state.filter, state.selected).is_some();
     let prompt = match state.input_mode {
+        None if to_choose => {
+            "Press an option's number, or click it, to choose a direction · Enter open · r retry"
+                .to_string()
+        }
         Some(InboxInputMode::NewTitle) => {
             format!(
                 "> NEW TITLE: {}_ (Enter next · Esc cancel)",

@@ -8,7 +8,9 @@ use super::app::Snapshot;
 use super::fortress::floor6::whereabouts;
 use super::right_column::{InspectorTarget, render_header};
 use super::theme::Palette;
+use super::views::HIT_VIEW_OPTION_BASE;
 use crate::factory::redact::{RedactContext, redact};
+use crate::foundry::store::models::IdeaStatus;
 use crate::foundry::tui::chat_pane::wrap;
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
@@ -450,14 +452,29 @@ pub fn render_inspector(
                     );
                 }
                 if !idea.options.is_empty() && y < area.bottom() {
-                    draw_text(
-                        area,
-                        &mut y,
-                        buf,
-                        &format!("Options: {}", idea.options.len()),
-                        palette.cyan,
-                        palette,
-                    );
+                    let chosen = idea.chosen_option.map(|n| n as usize);
+                    for (at, option) in idea.options.iter().enumerate() {
+                        if y >= area.bottom() {
+                            break;
+                        }
+                        let mark = if chosen == Some(at + 1) { ">" } else { " " };
+                        let text = redact(&clean(option), &ctx).into_string();
+                        let top = y;
+                        draw_text(
+                            area,
+                            &mut y,
+                            buf,
+                            &format!("{mark}[{}] {text}", at + 1),
+                            palette.cyan,
+                            palette,
+                        );
+                        if idea.status == IdeaStatus::Assessed && at < 9 {
+                            hits.push(
+                                Rect::new(area.x + 1, top, area.width.saturating_sub(2), y - top),
+                                Hit::Row(HIT_VIEW_OPTION_BASE + at),
+                            );
+                        }
+                    }
                 }
                 if y < area.bottom() {
                     kv(

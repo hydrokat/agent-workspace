@@ -1161,6 +1161,39 @@ async fn no_changes_nothing_and_only_a_listed_choice_from_you_counts() {
 }
 
 #[tokio::test]
+async fn an_answer_an_agent_suggested_still_waits_for_yours() {
+    let desk = desk();
+    in_review(&desk).await;
+    let gate = gate(&desk, no_tool());
+    let BuildStep::Offered { question, .. } = gate.build(None, &user()).await.unwrap() else {
+        panic!()
+    };
+    desk.repo
+        .update::<QuestionRecord>(&question, |q| {
+            q.status = QuestionStatus::Processing;
+            q.answer = Some(format!("Yes, create a sprint for {SPEC}"));
+        })
+        .await
+        .unwrap();
+    let agent = Actor {
+        kind: ActorKind::Agent,
+        id: "guildmaster".into(),
+    };
+    assert!(matches!(
+        gate.settle(&question, "No", &agent).await,
+        Err(BuildError::UserOnly)
+    ));
+
+    let step = gate.settle(&question, "No", &user()).await.unwrap();
+
+    assert_eq!(step, Some(BuildStep::Declined { spec: SPEC.into() }));
+    assert!(
+        gate.settle(&question, "No", &user()).await.is_err(),
+        "a question is answered once"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_import_undoes_the_new_sprint_and_leaves_the_plan_in_review() {
     let desk = desk();
     in_review(&desk).await;

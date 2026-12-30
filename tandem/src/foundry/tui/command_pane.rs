@@ -17,8 +17,9 @@ pub const HIT_COMMAND_PANE: usize = 10_200;
 pub const MAX_CMD_CHARS: usize = 2_000;
 pub const MAX_CMD_HISTORY: usize = 50;
 
-pub const COMMAND_HELP: [&str; 10] = [
-    "/idea <text> | /retry <I#n> | /plan [spec] | /revise <note> | /reject",
+pub const COMMAND_HELP: [&str; 11] = [
+    "/idea <text> | /retry <I#n> | /choose [I#n] <option number>",
+    "/plan [spec] | /revise <note> | /reject",
     "/build [sprint] | /hotfix <what> | /abort",
     "/merge <#pr|!mr> (readiness check) | /force-merge <#pr|!mr> (confirm in PRS tab)",
     "/status | /prs | /activity | /settings",
