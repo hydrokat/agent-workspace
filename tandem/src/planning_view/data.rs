@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use crate::factory::redact::{RedactContext, redact};
 use crate::factory::store::write_atomic;
+use crate::foundry::store::FoundryDb;
+#[cfg(unix)]
+use crate::foundry::store::client::RemoteDb;
 use crate::foundry::store::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
 use crate::foundry::store::models::{Actor, ActorKind, DocumentKind, DocumentMediaType};
 use crate::foundry::store::repo::Repo;
@@ -263,7 +266,7 @@ pub async fn load_from_docs<D: Documents>(
     Ok(snap)
 }
 
-fn current_timestamp() -> String {
+pub(super) fn current_timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
@@ -296,7 +299,9 @@ pub fn save_comment(workspace: &Path, doc_id: &str, comment: &str) -> Result<(),
     if database_is_in_charge(workspace) {
         #[cfg(unix)]
         {
-            return save_comment_store(workspace, doc_id, comment, &ts);
+            return with_store(workspace, |repo| async move {
+                comment_stored(&repo, doc_id, comment, &ts).await
+            });
         }
         #[cfg(not(unix))]
         {
@@ -315,9 +320,15 @@ pub fn save_comment(workspace: &Path, doc_id: &str, comment: &str) -> Result<(),
     Ok(())
 }
 
+/// Runs `work` on the workspace store, starting its service when needed.
 #[cfg(unix)]
-fn load_workspace_store(workspace: &Path) -> Result<PlanningSnapshot, String> {
-    use crate::foundry::store::client::RemoteDb;
+pub(super) fn with_store<T, F>(
+    workspace: &Path,
+    work: impl FnOnce(Repo<RemoteDb>) -> F,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
     use crate::foundry::store::service::ensure_service_running_with;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -332,28 +343,24 @@ fn load_workspace_store(workspace: &Path) -> Result<PlanningSnapshot, String> {
         )
         .await
         .map_err(|e| e.to_string())?;
-        let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
-        let store = DocumentStore::new(repo);
-        let actor = Actor {
-            kind: ActorKind::User,
-            id: "planning-view".into(),
-        };
-        let docs = StoreDocuments::new(store, actor);
-        load_from_docs(&docs, true).await
+        work(Repo::new(Arc::new(RemoteDb::from_client(client)))).await
     })
 }
 
 #[cfg(unix)]
-fn save_comment_store(
-    workspace: &Path,
-    doc_id: &str,
-    comment: &str,
-    timestamp: &str,
-) -> Result<(), String> {
-    use crate::foundry::store::client::RemoteDb;
-    use crate::foundry::store::service::ensure_service_running_with;
+fn load_workspace_store(workspace: &Path) -> Result<PlanningSnapshot, String> {
+    with_store(workspace, |repo| async {
+        let actor = Actor {
+            kind: ActorKind::User,
+            id: "planning-view".into(),
+        };
+        let docs = StoreDocuments::new(DocumentStore::new(repo), actor);
+        load_from_docs(&docs, true).await
+    })
+}
 
-    let kind = if doc_id.starts_with("sprints/") {
+pub(super) fn document_kind(doc_id: &str) -> DocumentKind {
+    if doc_id.starts_with("sprints/") {
         if doc_id.ends_with("/sprint.md") {
             DocumentKind::Sprint
         } else {
@@ -363,45 +370,38 @@ fn save_comment_store(
         DocumentKind::SpecImpl
     } else {
         DocumentKind::SpecTask
-    };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(async {
-        let client = ensure_service_running_with(
-            workspace,
-            env!("CARGO_PKG_VERSION"),
-            crate::store_cmd::spawn_service,
-        )
+    }
+}
+
+pub(super) fn user() -> Actor {
+    Actor {
+        kind: ActorKind::User,
+        id: std::env::var("USER").unwrap_or_else(|_| "user".into()),
+    }
+}
+
+/// Adds a review comment to the current revision of a stored document.
+pub async fn comment_stored<D: FoundryDb>(
+    repo: &Repo<D>,
+    doc_id: &str,
+    comment: &str,
+    timestamp: &str,
+) -> Result<(), String> {
+    let store = DocumentStore::new(repo.clone());
+    let doc = store
+        .get(doc_id)
         .await
-        .map_err(|e| e.to_string())?;
-        let repo = Repo::new(Arc::new(RemoteDb::from_client(client)));
-        let store = DocumentStore::new(repo);
-        let doc = store
-            .get(doc_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        let updated = append_review_comment(&doc.body, comment, timestamp)?;
-        let actor = Actor {
-            kind: ActorKind::User,
-            id: std::env::var("USER").unwrap_or_else(|_| "user".into()),
-        };
-        store
-            .put(
-                DocWriteOp {
-                    id: doc_id.to_string(),
-                    kind,
-                    media_type: DocumentMediaType::Markdown,
-                    body: updated,
-                    meta: doc.meta,
-                    expected: ExpectedRevision::Exact(doc.revision),
-                },
-                actor,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    })
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+    let updated = append_review_comment(&doc.body, comment, timestamp)?;
+    let op = DocWriteOp {
+        id: doc_id.to_string(),
+        kind: document_kind(doc_id),
+        media_type: DocumentMediaType::Markdown,
+        body: updated,
+        meta: doc.meta,
+        expected: ExpectedRevision::Exact(doc.revision),
+    };
+    store.put(op, user()).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
