@@ -129,7 +129,11 @@ impl<D: FoundryDb> BuildGate<D> {
             .get(question)
             .await?
             .ok_or_else(|| BuildError::NotReady(format!("There is no question {question}.")))?;
-        if record.status != QuestionStatus::Pending {
+        // An agent's suggested answer leaves the question in progress; the user still decides.
+        if !matches!(
+            record.status,
+            QuestionStatus::Pending | QuestionStatus::Processing
+        ) {
             return Err(BuildError::NotReady(
                 "That question is already answered.".into(),
             ));

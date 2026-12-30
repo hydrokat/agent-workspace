@@ -845,7 +845,7 @@ fn assessed(done: Vec<Assessment>) -> (Vec<String>, bool) {
     for assessment in done {
         match assessment {
             Assessment::Ready { idea } => said.push(format!(
-                "{} is assessed: pick an option on its card.",
+                "{} is assessed: pick one of its options by number.",
                 label(&idea)
             )),
             Assessment::Unreadable { idea, reason } => {

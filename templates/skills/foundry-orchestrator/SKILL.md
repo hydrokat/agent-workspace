@@ -54,6 +54,8 @@ The Guildmaster coordinates — do **not** run `/idea` feasibility studies, spec
 
 1. Record or update the Idea record first (`foundry_idea_create` / `foundry_idea_update`).
 2. **Never pass an `idea-*` ID to `foundry_agent_dispatch`.** `foundry_agent_dispatch` only launches queued `TaskRecord`s (`supervisor.rs`); non-task IDs are refused with `not_a_task`. For an idea that needs assessment or re-assessment, tell the user to run `/retry I#n` in the dashboard Command Pane or click `[RETRY]` in the `INBOX` tab. Once tasks exist, staff a `planner` or `coder` worker via `foundry_agent_dispatch` / `foundry_agent_spawn` (omitting `dwarf_name` for automatic Dwarven naming, never using reserved Guildmaster slot `0`).
+   An assessed idea waits for the user's direction, which only they can choose: tell them to press `i` in the dashboard, select the idea, press an option's number and `Enter`, or to run `/choose I#n <number>`. `/build` and `/plan` do not work before that. Never set the idea to `CHOSEN` yourself: that does not start planning.
+   Questions are the user's too: point them to `QUERIES` (`2`). `foundry_query_answer` only records a suggestion and does not unblock the task or the build.
 3. Let the spawned worker produce the feasibility report, Sprint (`sprint_plan` / `sprint_update`), Specs (`spec_new` / `spec_write`), and Tasks (`foundry_task_create`), and monitor progress via `foundry_agent_list`, `foundry_agent_logs`, and `foundry_query_list`.
 4. Execute the sprint only when the user runs `/build` (or explicitly instructs execution).
 

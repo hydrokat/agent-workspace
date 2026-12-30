@@ -39,22 +39,29 @@ use super::topbar::{
 };
 use super::views::inbox::{
     HIT_INBOX_COMMENT, HIT_INBOX_DELETE, HIT_INBOX_EDIT, HIT_INBOX_NEW, HIT_INBOX_RETRY,
-    IdeaFilter, InboxInputMode, InboxViewState, filtered_ideas, inbox_badge_count, render_inbox,
+    IdeaFilter, InboxInputMode, InboxViewState, filtered_ideas, idea_to_choose, inbox_badge_count,
+    render_inbox,
 };
 use super::views::prs::{HIT_PR_LINK_BASE, filtered_prs, render_prs};
-use super::views::queries::{QueriesViewState, QueryFilter, filtered_queries, render_queries};
+use super::views::queries::{
+    QueriesViewState, QueryFilter, awaits_answer, filtered_queries, render_queries,
+};
 use super::views::settings_tab::{SETTINGS_ROWS, SettingsTabState, render_settings_tab};
 use super::views::specs::{filtered_specs, render_specs};
 use super::views::sprints::{listed_sprints, render_sprints};
 use super::views::tasks::{TasksViewState, filtered_tasks, render_tasks};
 use super::views::{
-    HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE,
+    HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_OPTION_BASE,
+    HIT_VIEW_ROW_BASE,
 };
 use crate::factory::redact::RedactContext;
 use crate::foundry::config::FactoryConfig;
+use crate::foundry::orchestrator::intake::label;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
-use crate::foundry::store::models::{FoundryTuiState, QuestionStatus, TaskRecord, TaskStatus};
+use crate::foundry::store::models::{
+    FoundryTuiState, IdeaStatus, QuestionStatus, TaskRecord, TaskStatus,
+};
 use crate::foundry::store::repo::system_clock;
 use crate::planning_view::texts::{SaveOutcome, TextTarget};
 use crate::sanitize::clean;
@@ -154,6 +161,11 @@ pub enum DashboardEffect {
         id: String,
         text: String,
     },
+    /// The user's confirmed pick of an idea's direction.
+    ChooseIdea {
+        id: String,
+        option: String,
+    },
     RetryIdea {
         id: String,
     },
@@ -224,6 +236,10 @@ impl std::fmt::Debug for DashboardEffect {
             Self::CreateIdea { .. } => f.write_str("CreateIdea(<redacted>)"),
             Self::UpdateIdea { id, .. } => f.debug_struct("UpdateIdea").field("id", id).finish(),
             Self::CommentIdea { id, .. } => f.debug_struct("CommentIdea").field("id", id).finish(),
+            Self::ChooseIdea { id, .. } => f
+                .debug_struct("ChooseIdea")
+                .field("id", id)
+                .finish_non_exhaustive(),
             Self::RetryIdea { id } => f.debug_struct("RetryIdea").field("id", id).finish(),
             Self::DeleteIdea { id } => f.debug_struct("DeleteIdea").field("id", id).finish(),
             Self::OpenText(target) => f.debug_tuple("OpenText").field(target).finish(),
@@ -266,7 +282,11 @@ pub struct FoundryDashboard {
     pub inbox_input_mode: Option<InboxInputMode>,
     pub inbox_title_input: String,
     pub inbox_text_input: String,
+    /// The picked direction waiting for Enter: the idea's id and the option's text.
+    pub pending_choice: Option<(String, String)>,
     pub typing_reply: bool,
+    /// The question being replied to, which may move in the list meanwhile.
+    pub reply_target: Option<String>,
     pub reply_input: String,
     pub creating_task: bool,
     pub new_task_title: String,
@@ -320,7 +340,9 @@ impl FoundryDashboard {
             inbox_input_mode: None,
             inbox_title_input: String::new(),
             inbox_text_input: String::new(),
+            pending_choice: None,
             typing_reply: false,
+            reply_target: None,
             reply_input: String::new(),
             creating_task: false,
             new_task_title: String::new(),
@@ -356,6 +378,22 @@ impl FoundryDashboard {
             "x-repo",
             "Foundry dashboard online.",
         );
+        let waiting: Vec<String> = self
+            .snapshot
+            .ideas
+            .values()
+            .filter(|idea| idea.status == IdeaStatus::Assessed)
+            .map(|idea| label(&idea.id))
+            .collect();
+        if !waiting.is_empty() {
+            self.ask_direction(&waiting.join(", "));
+        }
+    }
+
+    fn ask_direction(&mut self, ideas: &str) {
+        self.notify(&format!(
+            "{ideas}: choose a direction. Press i, select the idea, then press an option's number."
+        ));
     }
 
     /// A line about the user's own command, shown whatever the repo scope.
@@ -383,7 +421,7 @@ impl FoundryDashboard {
                     "LIVE",
                     LogLevel::Query,
                     q.repo_id.as_deref().unwrap_or("x-repo"),
-                    &format!("Question posted: {}", q.id),
+                    &format!("Question posted: {}. Press 2 to answer it.", q.id),
                 );
                 self.snapshot.questions.insert(q.id.clone(), q);
             }
@@ -412,7 +450,12 @@ impl FoundryDashboard {
                 self.snapshot.prs.insert(pr.id.clone(), pr);
             }
             FoundryEvent::IdeaUpdated(idea) => {
-                self.snapshot.ideas.insert(idea.id.clone(), idea);
+                let assessed = idea.status == IdeaStatus::Assessed;
+                let name = label(&idea.id);
+                let before = self.snapshot.ideas.insert(idea.id.clone(), idea);
+                if assessed && before.is_none_or(|i| i.status != IdeaStatus::Assessed) {
+                    self.ask_direction(&name);
+                }
             }
             FoundryEvent::WorkerRunUpdated(run) => {
                 self.snapshot.runs.insert(run.id.clone(), run);
@@ -541,6 +584,7 @@ impl FoundryDashboard {
     pub fn is_text_input_active(&self) -> bool {
         self.focus == FocusZone::Command
             || self.inbox_input_mode.is_some()
+            || self.pending_choice.is_some()
             || self.typing_reply
             || self.creating_task
             || self.adding_repo
@@ -680,6 +724,7 @@ impl FoundryDashboard {
         self.inbox_input_mode = None;
         self.inbox_title_input.clear();
         self.inbox_text_input.clear();
+        self.pending_choice = None;
         self.typing_reply = false;
         self.creating_task = false;
         self.adding_repo = false;
@@ -802,27 +847,16 @@ impl FoundryDashboard {
             }
             KeyCode::Char('r') => {
                 if self.active_tab == FoundryTab::Queries {
-                    self.typing_reply = true;
-                    self.reply_input.clear();
-                    DashboardEffect::None
+                    self.start_reply()
                 } else if self.active_tab == FoundryTab::Inbox {
                     self.retry_selected_idea()
                 } else {
                     self.cycle_repo_scope()
                 }
             }
-            KeyCode::Char(d @ '1'..='7') => {
-                if self.active_tab == FoundryTab::Queries
-                    && matches!(d, '1'..='3')
-                    && let Some(q) =
-                        filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
-                            .get(self.list_index)
-                    && let Some(opt) = q.options.get((d as u8 - b'1') as usize)
-                {
-                    return DashboardEffect::AnswerQuery {
-                        query_id: q.id.clone(),
-                        answer: opt.clone(),
-                    };
+            KeyCode::Char(d @ '1'..='9') => {
+                if let Some(effect) = self.pick_option(usize::from(d as u8 - b'1')) {
+                    return effect;
                 }
                 if let Some(tab) = FoundryTab::from_digit(d) {
                     let eff = self.set_tab(tab);
@@ -929,7 +963,71 @@ impl FoundryDashboard {
         }
     }
 
+    /// Takes option `at` of the selected idea or question. `None` when the
+    /// selection has no options, so that the number switches tabs.
+    fn pick_option(&mut self, at: usize) -> Option<DashboardEffect> {
+        match self.active_tab {
+            FoundryTab::Inbox => {
+                let idea = idea_to_choose(&self.snapshot, self.idea_filter, self.list_index)?;
+                match idea.options.get(at) {
+                    Some(option) => {
+                        self.pending_choice = Some((idea.id.clone(), option.clone()));
+                        self.focus = FocusZone::Viewport;
+                    }
+                    None => {
+                        let last = idea.options.len();
+                        self.notify(&format!("Pick an option from 1 to {last}."));
+                    }
+                }
+                Some(DashboardEffect::None)
+            }
+            FoundryTab::Queries => {
+                let items = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter);
+                let question = items.get(self.list_index)?;
+                if !awaits_answer(question) {
+                    return None;
+                }
+                question
+                    .options
+                    .get(at)
+                    .map(|option| DashboardEffect::AnswerQuery {
+                        query_id: question.id.clone(),
+                        answer: option.clone(),
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    fn start_reply(&mut self) -> DashboardEffect {
+        self.reply_target = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
+            .get(self.list_index)
+            .filter(|question| awaits_answer(question))
+            .map(|question| question.id.clone());
+        self.typing_reply = self.reply_target.is_some();
+        self.reply_input.clear();
+        DashboardEffect::None
+    }
+
     fn handle_text_input_key(&mut self, key: KeyEvent) -> Option<DashboardEffect> {
+        // The question is only on screen in the Inbox, so it cannot be confirmed elsewhere.
+        if self.active_tab != FoundryTab::Inbox {
+            self.pending_choice = None;
+        }
+        if let Some((id, option)) = self.pending_choice.clone() {
+            return Some(match key.code {
+                KeyCode::Enter => {
+                    self.pending_choice = None;
+                    DashboardEffect::ChooseIdea { id, option }
+                }
+                KeyCode::Esc => {
+                    self.pending_choice = None;
+                    self.notice = Some("Cancelled.".into());
+                    DashboardEffect::None
+                }
+                _ => DashboardEffect::None,
+            });
+        }
         if self.focus == FocusZone::Command && self.confirm_pending.is_none() {
             return Some(match key.code {
                 KeyCode::Esc => {
@@ -1194,14 +1292,17 @@ impl FoundryDashboard {
                     let answer = self.reply_input.trim().to_string();
                     self.typing_reply = false;
                     self.reply_input.clear();
+                    let target = self.reply_target.take();
                     if !answer.is_empty()
-                        && let Some(q) =
-                            filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
-                                .get(self.list_index)
+                        && let Some(q) = target.and_then(|id| self.snapshot.questions.get(&id))
                     {
+                        let numbered = answer
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|n| q.options.get(n.checked_sub(1)?));
                         return Some(DashboardEffect::AnswerQuery {
                             query_id: q.id.clone(),
-                            answer,
+                            answer: numbered.cloned().unwrap_or(answer),
                         });
                     }
                     return Some(DashboardEffect::None);
@@ -1348,6 +1449,7 @@ impl FoundryDashboard {
         let MouseEventKind::Down(MouseButton::Left) = mouse.kind else {
             return DashboardEffect::None;
         };
+        self.pending_choice = None;
         let Some(Hit::Row(id)) = self.hits.at(mouse.column, mouse.row) else {
             return DashboardEffect::None;
         };
@@ -1386,6 +1488,9 @@ impl FoundryDashboard {
                 DashboardEffect::None
             }
             HIT_INBOX_RETRY => self.retry_selected_idea(),
+            x if (HIT_VIEW_OPTION_BASE..HIT_VIEW_OPTION_BASE + 9).contains(&x) => self
+                .pick_option(x - HIT_VIEW_OPTION_BASE)
+                .unwrap_or(DashboardEffect::None),
             HIT_INBOX_DELETE => {
                 self.request_delete_idea();
                 DashboardEffect::None
@@ -1506,18 +1611,6 @@ impl FoundryDashboard {
 
     fn handle_view_act_click(&mut self, idx: usize, secondary: bool) -> DashboardEffect {
         match self.active_tab {
-            FoundryTab::Queries => {
-                if let Some(q) =
-                    filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter).get(idx)
-                    && let Some(opt) = q.options.first()
-                {
-                    return DashboardEffect::AnswerQuery {
-                        query_id: q.id.clone(),
-                        answer: opt.clone(),
-                    };
-                }
-                DashboardEffect::None
-            }
             FoundryTab::Specs => {
                 let specs = filtered_specs(&self.snapshot, &self.repo_scope);
                 if let Some((spec, _)) = specs.get(idx) {
@@ -1615,12 +1708,12 @@ impl FoundryDashboard {
                 }
             }
             FoundryTab::Queries => {
-                if let Some(q) =
-                    filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter)
-                        .get(self.list_index)
-                {
-                    self.selected = InspectorTarget::Query(q.id.clone());
-                }
+                let queries = filtered_queries(&self.snapshot, &self.repo_scope, self.query_filter);
+                let at = self.list_index.min(queries.len().saturating_sub(1));
+                let selected = queries
+                    .get(at)
+                    .map(|q| InspectorTarget::Query(q.id.clone()));
+                self.select(at, selected);
             }
             FoundryTab::Tasks => {
                 let tasks = self.listed_tasks();
@@ -1713,11 +1806,7 @@ impl FoundryDashboard {
     fn activate_selected(&mut self) -> DashboardEffect {
         match self.active_tab {
             FoundryTab::Settings => self.activate_settings_row(),
-            FoundryTab::Queries => {
-                self.typing_reply = true;
-                self.reply_input.clear();
-                DashboardEffect::None
-            }
+            FoundryTab::Queries => self.start_reply(),
             FoundryTab::Inbox | FoundryTab::Sprints | FoundryTab::Specs | FoundryTab::Tasks => self
                 .selected_text()
                 .map_or(DashboardEffect::None, DashboardEffect::OpenText),
@@ -1947,6 +2036,10 @@ impl FoundryDashboard {
                         confirm_target: self.confirm_target_id.as_deref(),
                         confirm_input: &self.confirm_input,
                         show_inline_detail: !show_right,
+                        pending_choice: self
+                            .pending_choice
+                            .as_ref()
+                            .map(|(id, option)| (id.as_str(), option.as_str())),
                         palette: &palette,
                     },
                     &mut self.hits,

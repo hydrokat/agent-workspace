@@ -21,9 +21,10 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 18] = [
+const HELP: [&str; 19] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
+    "/choose [I#n] <number>   pick its direction",
     "/plan [spec]   review a plan",
     "/revise <note>   send the plan back",
     "/reject   drop the plan",
@@ -46,6 +47,11 @@ const HELP: [&str; 18] = [
 pub enum SlashCommand {
     Idea(String),
     Retry(String),
+    /// `/choose [I#n] <number>`: the user's pick of an assessed idea's direction.
+    Choose {
+        idea: Option<String>,
+        option: usize,
+    },
     Revise(String),
     Reject,
     Plan(Option<String>),
@@ -117,6 +123,7 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
     match name {
         "/idea" => required("/idea <text>").map(SlashCommand::Idea),
         "/retry" => required("/retry <I#n>").map(SlashCommand::Retry),
+        "/choose" => choice(rest).ok_or_else(|| "Usage: /choose [I#n] <option number>".to_string()),
         "/revise" => required("/revise <what to change>").map(SlashCommand::Revise),
         "/reject" => Ok(SlashCommand::Reject),
         "/plan" => Ok(SlashCommand::Plan(optional())),
@@ -140,8 +147,67 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
         "/settings" => Ok(SlashCommand::Settings),
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
+        number if rest.is_empty() && option_number(number).is_some() => {
+            choice(number).ok_or_else(|| "There is no such option.".to_string())
+        }
         _ => Err(format!(
-            "Unknown command. Try /idea, /retry, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /prs, /activity, /logs, /inspect, /abort, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /choose, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /prs, /activity, /logs, /inspect, /abort, /wake or /dismiss (not {name})."
+        )),
+    }
+}
+
+fn option_number(text: &str) -> Option<usize> {
+    text.parse().ok().filter(|n| (1..=99).contains(n))
+}
+
+fn choice(text: &str) -> Option<SlashCommand> {
+    let mut words = text.split_whitespace();
+    let (first, second) = (words.next()?, words.next());
+    if words.next().is_some() {
+        return None;
+    }
+    let (idea, number) = match second {
+        Some(number) => (Some(first.to_string()), number),
+        None => (None, first),
+    };
+    Some(SlashCommand::Choose {
+        idea,
+        option: option_number(number)?,
+    })
+}
+
+/// The idea and the option text `/choose` means. Without an idea, exactly one
+/// must be waiting for a direction.
+pub fn resolve_choice(
+    ideas: &BTreeMap<String, IdeaRecord>,
+    idea: Option<&str>,
+    option: usize,
+) -> Result<(String, String), String> {
+    let waiting = ideas_in(ideas, IdeaStatus::Assessed);
+    let found = match (idea, waiting.as_slice()) {
+        (Some(wanted), _) => waiting
+            .iter()
+            .find(|i| {
+                i.id.eq_ignore_ascii_case(wanted) || label(&i.id).eq_ignore_ascii_case(wanted)
+            })
+            .ok_or_else(|| format!("{wanted} is not waiting for a direction."))?,
+        (None, [only]) => only,
+        (None, []) => return Err("No idea is waiting for a direction.".to_string()),
+        (None, many) => {
+            let labels: Vec<String> = many.iter().map(|i| label(&i.id)).collect();
+            return Err(format!(
+                "{} are waiting for a direction. Say which: /choose {} {option}",
+                labels.join(", "),
+                labels[0]
+            ));
+        }
+    };
+    match option.checked_sub(1).and_then(|at| found.options.get(at)) {
+        Some(text) => Ok((found.id.clone(), text.clone())),
+        None => Err(format!(
+            "{} has {} options, so there is no option {option}.",
+            label(&found.id),
+            found.options.len()
         )),
     }
 }

@@ -431,8 +431,8 @@ Verdict: Feasible · effort S
   [2] Reject the idea
 ```
 
-Press the number of a direction. The last one rejects the idea. Text instead of a
-number adds a note to the idea. If the assessment failed, `/retry I#1` runs it again.
+Press `i` for the Inbox, select the idea and press the number of a direction, then
+`Enter`. The last one rejects the idea. `/choose 1` does the same from the Command Pane. If the assessment failed, `/retry I#1` runs it again.
 
 #### Step 4: review the plan
 
@@ -446,8 +446,8 @@ the tasks:
 
 Read the files if you want the detail. Then:
 
-- `/build` approves it. The plan needs a sprint, so press `1` when it offers to make one
-  or add it to the open one.
+- `/build` approves it. The plan needs a sprint: when it offers to make one or to add the
+  plan to the open one, press `2` for Queries, then the number of your answer.
 - `/revise use argparse` sends it back with your note, five times at most.
 - `/reject` drops the plan and its idea.
 - `/plan` records the plan as reviewed again after you edited its files yourself.
@@ -540,6 +540,7 @@ lint = [["npm", "run", "lint"]]
 |---|---|
 | `/idea <text>` | adds an idea, even while a question or card is waiting |
 | `/retry <I#n>` | assesses an idea again |
+| `/choose [I#n] <number>` | picks an assessed idea's direction |
 | `/plan [spec]` | reviews the plan again after you edited it, or takes a spec you wrote yourself |
 | `/revise <note>` | sends the plan back with your note |
 | `/reject` | drops the plan and its idea |
