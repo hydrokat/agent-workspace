@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.8.2] — 2026-12-30
+
+Fixes ideas that could not be saved and agent logs that were cut off (`p-070`, PR #126). **Version impact: Patch.**
+
 ### Fixed
 
 - **Ideas could not be saved (Version impact: Patch)**: since `v2.8.0`, `foundry_idea_create`, `/idea` and every edit or comment in the Inbox failed with "Found field 'comments', but no such field exists for table 'idea'", because the database schema lacked the field. It is now defined, and ideas saved before `v2.8.0` load as they are. A new test saves every record type in the real database, so a field missing from the schema fails in CI. Quit and reopen a running session to pick up the fix.
