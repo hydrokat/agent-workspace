@@ -1662,7 +1662,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             _ => comment_text(workspace, &repo, &target, &text).await,
                         };
                         let result = match kept {
-                            Ok(()) => open_text(workspace, &repo, &target).await,
+                            Ok(()) => Ok(open_text(workspace, &repo, &target).await),
                             Err(reason) => Err(reason),
                         };
                         dash.text_commented(result);

@@ -570,13 +570,13 @@ impl FoundryDashboard {
         }
     }
 
-    /// Takes the text with its new comment, or why the comment was not kept.
-    pub fn text_commented(&mut self, result: Result<ReaderDoc, String>) {
+    /// Takes the text read after its comment was kept, or why it was not kept.
+    pub fn text_commented(&mut self, result: Result<Result<ReaderDoc, String>, String>) {
         let Some((_, reader)) = self.reader.as_mut() else {
             return;
         };
         match result {
-            Ok(doc) => reader.replace(doc, "Comment saved."),
+            Ok(text) => reader.commented(text),
             Err(reason) => reader.failed(&reason),
         }
     }

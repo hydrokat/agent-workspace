@@ -115,12 +115,10 @@ impl PlanningApp {
                 Ok(doc) => reader.replace(doc, "Reloaded."),
                 Err(reason) => reader.failed(&reason),
             },
-            ReaderAction::Comment(text) => {
-                match (self.saver)(id, &text).and_then(|()| (self.opener)(id)) {
-                    Ok(doc) => reader.replace(doc, "Comment saved for the next agent pass."),
-                    Err(reason) => reader.failed(&reason),
-                }
-            }
+            ReaderAction::Comment(text) => match (self.saver)(id, &text) {
+                Ok(()) => reader.commented((self.opener)(id)),
+                Err(reason) => reader.failed(&reason),
+            },
             ReaderAction::Save { body, version, .. } => {
                 match (self.text_saver)(id, &body, &version) {
                     Ok(SaveOutcome::Saved(doc)) => reader.replace(doc, "Saved."),

@@ -59,7 +59,7 @@ The Specs, Tasks & Sprints browser of tandem mode opens the same window.
 - **Read-only texts:** a text with something that looks like a secret, or with control
   characters, can be read and commented on but not edited here.
 - **Reviewed specs:** `/build` refuses a spec that changed after its review, so the window
-  warns before saving one. Run `/plan` to review it again. In a workspace that keeps its plans
+  warns before saving an edit or a comment to one. Run `/plan` to review it again. In a workspace that keeps its plans
   in folders, tandem mode's browser does not show this warning.
 - **Tasks without a document**, such as those made with `n`, only have a title to edit.
 

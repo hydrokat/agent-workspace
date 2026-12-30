@@ -68,11 +68,11 @@ pub fn render_specs(
     );
 
     let specs = filtered_specs(snapshot, repo_scope);
-    let mut y = area.y + 1;
+    let top = area.y + 1;
     if specs.is_empty() {
         buf.set_stringn(
             area.x + 1,
-            y,
+            top,
             "No specs tracked yet.",
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_void).fg(p.slate),
@@ -82,10 +82,8 @@ pub fn render_specs(
 
     list_hint(area, buf, "Enter open · ↑/↓ select", p);
     let first = first_row(selected, specs.len(), area.height - 2);
-    for (idx, (id, prog)) in specs.iter().enumerate().skip(first) {
-        if y >= area.bottom().saturating_sub(1) {
-            break;
-        }
+    let rows = specs.iter().enumerate().skip(first);
+    for (y, (idx, (id, prog))) in (top..area.bottom() - 1).zip(rows) {
         let repos = spec_repos(snapshot, id);
         let scope_badge = if repos.len() > 1 {
             "MULTI-REPO"
@@ -131,6 +129,5 @@ pub fn render_specs(
             Rect::new(area.x + 1, y, area.width.saturating_sub(aw + 3), 1),
             Hit::Row(HIT_VIEW_ROW_BASE + idx),
         );
-        y += 1;
     }
 }

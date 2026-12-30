@@ -236,7 +236,7 @@ fn a_comment_and_an_edit_are_handed_on_with_their_target() {
             text: "look".into()
         }
     );
-    dash.text_commented(Ok(doc("body\nlook")));
+    dash.text_commented(Ok(Ok(doc("body\nlook"))));
     assert!(screen(&mut dash).join("\n").contains("Comment saved."));
 
     dash.handle_key(key(KeyCode::Char('e')));

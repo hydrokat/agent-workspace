@@ -6,7 +6,7 @@
 
 - **Reading window (Version impact: Minor)**: `Enter`, or a click on the selected row, opens a spec, task, sprint or idea in a window with its whole text, wrapped and scrollable. In the Foundry it opens from the Inbox, Sprints, Specs and Tasks tabs; in tandem mode from the Specs, Tasks & Sprints browser. `c` comments and `e` edits, both with several lines and paste, and `Ctrl+S` saves.
   - A save is refused when the text changed since it was opened. The draft is kept, `Ctrl+R` shows the newer text, and only a confirmed second save replaces it.
-  - Leaving with unsaved changes asks first. Editing a spec that was already reviewed warns that it may need `/plan` again.
+  - Leaving with unsaved changes asks first. Changing a spec that was already reviewed, or commenting on it, warns that it may need `/plan` again.
   - A text with hidden secrets or control characters is read-only here, so a save can't replace what is hidden. A task without a document can only have its title edited.
 
 ### Changed

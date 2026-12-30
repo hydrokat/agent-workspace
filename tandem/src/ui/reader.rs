@@ -37,7 +37,7 @@ pub struct ReaderDoc {
     pub editable: Editable,
     /// Why the text takes no comments, when it does not.
     pub no_comments: Option<String>,
-    /// What the user must agree to before an edit is saved.
+    /// What the user must agree to before an edit or a comment is saved.
     pub save_warning: Option<String>,
     /// Names the version that was read. It is handed back with a save.
     pub version: String,
@@ -214,6 +214,18 @@ impl Reader {
         self.notice = Some(notice.to_string());
     }
 
+    /// Leaves the comment, which was kept, and shows the text with it: `text` is
+    /// that text, or why it could not be read again.
+    pub fn commented(&mut self, text: Result<ReaderDoc, String>) {
+        match text {
+            Ok(doc) => self.replace(doc, "Comment saved."),
+            Err(reason) => {
+                let notice = format!("Comment saved, but the text was not read again: {reason}");
+                self.replace(self.doc.clone(), &notice);
+            }
+        }
+    }
+
     /// Reports a failed action. What the user typed is kept.
     pub fn failed(&mut self, reason: &str) {
         self.notice = Some(reason.to_string());
@@ -369,10 +381,8 @@ impl Reader {
             self.notice = Some("Nothing to save.".to_string());
             return ReaderAction::None;
         }
-        if self.mode == Mode::Comment {
-            return ReaderAction::Comment(self.comment.text().trim().to_string());
-        }
-        if self.newer.is_some() || self.doc.save_warning.is_some() {
+        let replaces = self.mode == Mode::Edit && self.newer.is_some();
+        if replaces || self.doc.save_warning.is_some() {
             self.question = Some(Question::Save);
             return ReaderAction::None;
         }
@@ -380,6 +390,9 @@ impl Reader {
     }
 
     fn save(&self) -> ReaderAction {
+        if self.mode == Mode::Comment {
+            return ReaderAction::Comment(self.comment.text().trim().to_string());
+        }
         ReaderAction::Save {
             title: self.title.text(),
             body: self.body.text(),

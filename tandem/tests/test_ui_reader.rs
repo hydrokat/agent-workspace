@@ -224,6 +224,32 @@ fn a_warning_is_confirmed_before_saving() {
 }
 
 #[test]
+fn a_warning_is_confirmed_before_a_comment_too() {
+    let mut warned = doc("body");
+    warned.save_warning = Some("This plan is approved.".into());
+    let mut reader = Reader::new(warned);
+    reader.handle_key(&key(KeyCode::Char('c')));
+    type_text(&mut reader, "hi");
+    assert_eq!(reader.handle_key(&ctrl('s')), ReaderAction::None);
+    assert_eq!(
+        reader.handle_key(&key(KeyCode::Char('y'))),
+        ReaderAction::Comment("hi".into())
+    );
+}
+
+#[test]
+fn a_kept_comment_is_not_offered_again_when_the_text_cannot_be_read() {
+    let mut reader = Reader::new(doc("body"));
+    reader.handle_key(&key(KeyCode::Char('c')));
+    type_text(&mut reader, "hi");
+    reader.handle_key(&ctrl('s'));
+    reader.commented(Err("gone".into()));
+    assert!(!reader.is_busy());
+    let shown = draw(&mut reader, 100, 24);
+    assert!(shown.contains("Comment saved, but") && shown.contains("gone"));
+}
+
+#[test]
 fn a_read_only_text_says_why_and_still_takes_comments() {
     let mut locked = doc("body");
     locked.editable = Editable::No("It contains hidden secrets.".into());
