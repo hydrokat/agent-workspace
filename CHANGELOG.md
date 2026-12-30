@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Reading window (Version impact: Minor)**: `Enter`, or a click on the selected row, opens a spec, task, sprint or idea in a window with its whole text, wrapped and scrollable. In the Foundry it opens from the Inbox, Sprints, Specs and Tasks tabs; in tandem mode from the Specs, Tasks & Sprints browser. `c` comments and `e` edits, both with several lines and paste, and `Ctrl+S` saves.
+  - A save is refused when the text changed since it was opened. The draft is kept, `Ctrl+R` shows the newer text, and only a confirmed second save replaces it.
+  - Leaving with unsaved changes asks first. Editing a spec that was already reviewed warns that it may need `/plan` again.
+  - A text with hidden secrets or control characters is read-only here, so a save can't replace what is hidden. A task without a document can only have its title edited.
+
+### Changed
+
+- **`Enter` on a Foundry task opens it (Version impact: Minor)**: it no longer changes the task's status. `c` and `[CYCLE]` still do.
+- **Pasting in the Foundry dashboard (Version impact: Patch)**: pasted text only goes to an open input and no longer triggers shortcuts. A pasted line break no longer submits the input.
+
+### Fixed
+
+- **Foundry lists did not scroll (Version impact: Patch)**: the Inbox, Sprints, Specs and Tasks lists now follow the selection, which stops at the last row. Specs and Sprints rows can be selected, and with a repo scope set, `[FILTER TASKS →]` and the selection match the spec shown.
+- **Clipped text in the Specs, Tasks & Sprints browser (Version impact: Patch)**: the detail pane wraps long lines.
+
 ## [2.8.2] — 2026-12-30
 
 Fixes ideas that could not be saved and agent logs that were cut off (`p-070`, PR #126). **Version impact: Patch.**

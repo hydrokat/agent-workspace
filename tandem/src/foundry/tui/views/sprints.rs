@@ -6,13 +6,25 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{HIT_VIEW_ROW_BASE, fill_void, in_scope};
+use super::{HIT_VIEW_ROW_BASE, fill_void, first_row, in_scope, list_hint};
 use crate::foundry::store::Table;
-use crate::foundry::tui::app::Snapshot;
+use crate::foundry::tui::app::{Progress, Snapshot};
 use crate::foundry::tui::telemetry::ascii_bar;
 use crate::foundry::tui::theme::Palette;
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
+
+/// The sprints in the order they are listed.
+pub fn listed_sprints(snapshot: &Snapshot) -> Vec<(&str, &Progress)> {
+    let mut sprints: Vec<_> = snapshot
+        .progress
+        .iter()
+        .filter(|((table, _), _)| *table == Table::Sprint)
+        .map(|((_, id), prog)| (id.as_str(), prog))
+        .collect();
+    sprints.sort_by_key(|(id, _)| *id);
+    sprints
+}
 
 pub fn render_sprints(
     area: Rect,
@@ -28,14 +40,7 @@ pub fn render_sprints(
         return;
     }
 
-    let mut sprints: Vec<_> = snapshot
-        .progress
-        .iter()
-        .filter(|((table, _), _)| *table == Table::Sprint)
-        .map(|((_, id), prog)| (id.as_str(), prog))
-        .collect();
-    sprints.sort_by_key(|(id, _)| *id);
-
+    let sprints = listed_sprints(snapshot);
     let mut y = area.y + 1;
     buf.set_stringn(
         area.x + 1,
@@ -59,8 +64,12 @@ pub fn render_sprints(
         return;
     }
 
-    for (idx, (id, prog)) in sprints.iter().enumerate() {
-        if y >= area.bottom().saturating_sub(3) {
+    list_hint(area, buf, "Enter open · ↑/↓ select", p);
+    let rows = area.height.saturating_sub(4).max(1);
+    let first = first_row(selected, sprints.len(), rows);
+    let list_end = y + rows;
+    for (idx, (id, prog)) in sprints.iter().enumerate().skip(first) {
+        if y >= list_end {
             break;
         }
         let tasks: Vec<_> = snapshot
@@ -105,7 +114,7 @@ pub fn render_sprints(
     }
 
     y += 1;
-    if y < area.bottom() {
+    if y + 1 < area.bottom() {
         let mut by_room: BTreeMap<&str, usize> = BTreeMap::new();
         for task in snapshot.tasks.values() {
             if in_scope(repo_scope, task.repo_id.as_deref()) {

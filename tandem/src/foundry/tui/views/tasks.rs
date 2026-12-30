@@ -4,7 +4,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{HIT_VIEW_ACT_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, fill_void, in_scope};
+use super::{
+    HIT_VIEW_ACT_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, fill_void, first_row, in_scope,
+};
 use crate::foundry::store::models::{TaskRecord, TaskStatus};
 use crate::foundry::tui::app::Snapshot;
 use crate::foundry::tui::theme::Palette;
@@ -110,7 +112,8 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
             Style::default().bg(p.bg_void).fg(p.slate),
         );
     } else {
-        for (idx, t) in items.iter().enumerate() {
+        let first = first_row(state.selected, items.len(), area.height - 3);
+        for (idx, t) in items.iter().enumerate().skip(first) {
             if y >= area.bottom().saturating_sub(1) {
                 break;
             }
@@ -168,7 +171,7 @@ pub fn render_tasks(area: Rect, buf: &mut Buffer, state: &TasksViewState<'_>, hi
             clean(state.new_task_title)
         )
     } else {
-        "n new task · c cycle status · x clear filters".to_string()
+        "Enter open · n new task · c cycle status · x clear filters".to_string()
     };
     buf.set_stringn(
         area.x + 1,

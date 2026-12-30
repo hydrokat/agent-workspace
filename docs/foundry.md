@@ -40,6 +40,31 @@ repo scope, `Tab`/`Shift+Tab` focus ring, `j`/`k`/Arrows, `Enter`, `Esc`). When 
 text input is active (`r` reply in Queries, `n` new task, Add Repository, or `CONFIRM`
 gate), shortcut keys type literally.
 
+### The reading window
+
+`Enter`, or a click on the selected row, opens an idea, sprint, spec or task in a window.
+The Specs, Tasks & Sprints browser of tandem mode opens the same window.
+
+| Key | What it does |
+|---|---|
+| `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`, wheel | Scroll |
+| `c` | Comment |
+| `e` | Edit; for an idea, `Tab` moves between title and text |
+| `Ctrl+S` | Save the comment or edit |
+| `r` | Read the text again |
+| `Esc` | Leave the comment or edit, then close; asks before it drops changes |
+
+- **Someone else changed it:** the save is refused and your draft is kept. `Ctrl+R` shows the
+  newer text. Saving again replaces it only after you confirm.
+- **Read-only texts:** a text with something that looks like a secret, or with control
+  characters, can be read and commented on but not edited here.
+- **Reviewed specs:** `/build` refuses a spec that changed after its review, so the window
+  warns before saving one. Run `/plan` to review it again. In a workspace that keeps its plans
+  in folders, tandem mode's browser does not show this warning.
+- **Tasks without a document**, such as those made with `n`, only have a title to edit.
+
+On a task, `c` in the list and `[CYCLE]` change its status.
+
 ### The cave fortress
 
 The six rooms are caverns joined by tunnels. A road leads from the surface through the
