@@ -4,14 +4,19 @@ use std::collections::VecDeque;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
+use super::chat_pane::wrap;
 use super::theme::Palette;
 use crate::factory::redact::{RedactContext, redact};
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
 
 pub const MAX_LOG_ENTRIES: usize = 500;
+/// With less room than this beside its labels, a message starts under them.
+const MIN_MESSAGE_WIDTH: usize = 20;
+const NARROW_INDENT: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -73,12 +78,57 @@ pub struct LogEntry {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    Time,
+    Level(LogLevel),
+    Repo,
+    Message,
+}
+
+type Row = Vec<(String, Part)>;
+
+impl LogEntry {
+    fn rows(&self, width: usize) -> Vec<Row> {
+        let labels = vec![
+            (format!("[{}] ", self.ts), Part::Time),
+            (
+                format!("[{:<7}] ", self.level.as_str()),
+                Part::Level(self.level),
+            ),
+            (format!("[{}] ", self.repo), Part::Repo),
+        ];
+        let used: usize = labels.iter().map(|(text, _)| text.width()).sum();
+        let beside = width >= used + MIN_MESSAGE_WIDTH;
+        let indent = if beside { used } else { NARROW_INDENT };
+
+        let mut rows = vec![labels];
+        for (index, line) in wrap(&self.message, width.saturating_sub(indent))
+            .into_iter()
+            .enumerate()
+        {
+            if index == 0 && beside {
+                rows[0].push((line, Part::Message));
+            } else {
+                rows.push(vec![
+                    (" ".repeat(indent), Part::Message),
+                    (line, Part::Message),
+                ]);
+            }
+        }
+        rows
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LogRing {
     entries: VecDeque<LogEntry>,
     pub filter: Option<LogLevel>,
     pub auto_scroll: bool,
+    /// Rows between the end of the log and the end of the view.
     pub scroll_offset: usize,
+    /// Entries added since the last render while the view was held still.
+    unseen: usize,
 }
 
 impl Default for LogRing {
@@ -88,6 +138,7 @@ impl Default for LogRing {
             filter: None,
             auto_scroll: true,
             scroll_offset: 0,
+            unseen: 0,
         }
     }
 }
@@ -117,12 +168,15 @@ impl LogRing {
         }
         if self.auto_scroll {
             self.scroll_offset = 0;
+        } else {
+            self.unseen = (self.unseen + 1).min(self.entries.len());
         }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.scroll_offset = 0;
+        self.unseen = 0;
     }
 
     pub fn len(&self) -> usize {
@@ -136,12 +190,13 @@ impl LogRing {
     pub fn set_filter(&mut self, filter: Option<LogLevel>) {
         self.filter = filter;
         self.scroll_offset = 0;
+        self.unseen = 0;
     }
 
     pub fn toggle_auto_scroll(&mut self) {
         self.auto_scroll = !self.auto_scroll;
         if self.auto_scroll {
-            self.scroll_offset = 0;
+            self.follow();
         }
     }
 
@@ -152,34 +207,63 @@ impl LogRing {
         } else {
             self.scroll_offset = self.scroll_offset.saturating_sub((-delta) as usize);
             if self.scroll_offset == 0 {
-                self.auto_scroll = true;
+                self.follow();
             }
         }
     }
 
+    fn follow(&mut self) {
+        self.auto_scroll = true;
+        self.scroll_offset = 0;
+        self.unseen = 0;
+    }
+
+    fn shows(&self, entry: &LogEntry, repo_scope: &str) -> bool {
+        self.filter.is_none_or(|level| entry.level == level)
+            && (repo_scope == "ALL" || entry.repo == repo_scope || entry.repo == "x-repo")
+    }
+
     pub fn visible<'a>(&'a self, repo_scope: &str) -> Vec<&'a LogEntry> {
-        let scoped = repo_scope != "ALL";
         self.entries
             .iter()
-            .filter(|e| {
-                if let Some(level) = self.filter
-                    && e.level != level
-                {
-                    return false;
-                }
-                if scoped && e.repo != repo_scope && e.repo != "x-repo" {
-                    return false;
-                }
-                true
-            })
+            .filter(|entry| self.shows(entry, repo_scope))
             .collect()
+    }
+
+    /// The rows to draw, top first. Only entries from the end of the log up to the
+    /// top of the view are laid out.
+    fn rows_in_view(&mut self, repo_scope: &str, width: usize, height: usize) -> Vec<Row> {
+        let unseen = std::mem::take(&mut self.unseen);
+        let mut offset = self.scroll_offset;
+        let mut from_end: Vec<Row> = Vec::new();
+        for (age, entry) in self.entries.iter().rev().enumerate() {
+            if age >= unseen && from_end.len() >= offset.saturating_add(height) {
+                break;
+            }
+            if !self.shows(entry, repo_scope) {
+                continue;
+            }
+            let rows = entry.rows(width);
+            if age < unseen {
+                offset = offset.saturating_add(rows.len());
+            }
+            from_end.extend(rows.into_iter().rev());
+        }
+        self.scroll_offset = offset.min(from_end.len().saturating_sub(height));
+        let mut view: Vec<Row> = from_end
+            .into_iter()
+            .skip(self.scroll_offset)
+            .take(height)
+            .collect();
+        view.reverse();
+        view
     }
 }
 
 pub fn render_logs(
     area: Rect,
     buf: &mut Buffer,
-    ring: &LogRing,
+    ring: &mut LogRing,
     repo_scope: &str,
     palette: &Palette,
     focused: bool,
@@ -293,57 +377,31 @@ pub fn render_logs(
         return;
     }
 
-    let end = items.len().saturating_sub(ring.scroll_offset);
-    let start = end.saturating_sub(max_rows);
-    for (row_idx, entry) in items[start..end].iter().enumerate() {
-        let y = body.y + row_idx as u16;
-        let lvl_color = match entry.level {
-            LogLevel::Info => palette.emerald,
-            LogLevel::Handoff => palette.cyan,
-            LogLevel::Query => palette.amber,
-            LogLevel::Warn => palette.yellow,
-            LogLevel::Error => palette.crimson,
-        };
-        let mut cx = body.x + 1;
-        let ts = format!("[{}] ", entry.ts);
-        buf.set_stringn(
-            cx,
-            y,
-            &ts,
-            usize::from(body.right().saturating_sub(cx)),
-            Style::default().bg(palette.bg_void).fg(palette.slate),
-        );
-        cx = cx.saturating_add(ts.len() as u16);
+    let width = usize::from(body.width.saturating_sub(1)).max(1);
+    let height = usize::from(body.height);
+    for (y, row) in (body.y..).zip(ring.rows_in_view(repo_scope, width, height)) {
+        let mut x = body.x + 1;
+        for (text, part) in row {
+            let style = match part {
+                Part::Time => bg.fg(palette.slate),
+                Part::Level(level) => bg
+                    .fg(level_color(level, palette))
+                    .add_modifier(Modifier::BOLD),
+                Part::Repo => bg.fg(palette.cyan),
+                Part::Message => bg,
+            };
+            let room = usize::from(body.right().saturating_sub(x));
+            (x, _) = buf.set_stringn(x, y, &text, room, style);
+        }
+    }
+}
 
-        let lvl = format!("[{:<7}] ", entry.level.as_str());
-        buf.set_stringn(
-            cx,
-            y,
-            &lvl,
-            usize::from(body.right().saturating_sub(cx)),
-            Style::default()
-                .bg(palette.bg_void)
-                .fg(lvl_color)
-                .add_modifier(Modifier::BOLD),
-        );
-        cx = cx.saturating_add(lvl.len() as u16);
-
-        let repo = format!("[{}] ", entry.repo);
-        buf.set_stringn(
-            cx,
-            y,
-            &repo,
-            usize::from(body.right().saturating_sub(cx)),
-            Style::default().bg(palette.bg_void).fg(palette.cyan),
-        );
-        cx = cx.saturating_add(repo.len() as u16);
-
-        buf.set_stringn(
-            cx,
-            y,
-            &entry.message,
-            usize::from(body.right().saturating_sub(cx)),
-            bg,
-        );
+fn level_color(level: LogLevel, palette: &Palette) -> Color {
+    match level {
+        LogLevel::Info => palette.emerald,
+        LogLevel::Handoff => palette.cyan,
+        LogLevel::Query => palette.amber,
+        LogLevel::Warn => palette.yellow,
+        LogLevel::Error => palette.crimson,
     }
 }
