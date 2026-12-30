@@ -5,7 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, fill_void};
+use super::{HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, fill_void, first_row};
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::orchestrator::intake::label;
 use crate::foundry::store::models::{IdeaRecord, IdeaStatus};
@@ -176,7 +176,8 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
             0
         };
         let row_limit = list_bottom.saturating_sub(detail_reserve);
-        for (idx, idea) in items.iter().enumerate() {
+        let first = first_row(state.selected, items.len(), row_limit.saturating_sub(y));
+        for (idx, idea) in items.iter().enumerate().skip(first) {
             if y >= row_limit {
                 break;
             }
@@ -325,7 +326,7 @@ pub fn render_inbox(area: Rect, buf: &mut Buffer, state: &InboxViewState<'_>, hi
                 clean(state.text_input)
             )
         }
-        None => "j/k select · f filter · n new · e edit · c comment · r retry · d delete (CONFIRM)"
+        None => "Enter open · j/k select · f filter · n new · e edit · c comment · r retry · d delete (CONFIRM)"
             .to_string(),
     };
     buf.set_stringn(

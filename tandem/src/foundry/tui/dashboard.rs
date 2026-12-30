@@ -15,6 +15,7 @@ use crossterm::event::{
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
 
 use super::app::Snapshot;
 use super::command_pane::{CommandPane, CommandSubmit, HIT_COMMAND_PANE, render_command_pane};
@@ -43,8 +44,8 @@ use super::views::inbox::{
 use super::views::prs::{HIT_PR_LINK_BASE, filtered_prs, render_prs};
 use super::views::queries::{QueriesViewState, QueryFilter, filtered_queries, render_queries};
 use super::views::settings_tab::{SETTINGS_ROWS, SettingsTabState, render_settings_tab};
-use super::views::specs::render_specs;
-use super::views::sprints::render_sprints;
+use super::views::specs::{filtered_specs, render_specs};
+use super::views::sprints::{listed_sprints, render_sprints};
 use super::views::tasks::{TasksViewState, filtered_tasks, render_tasks};
 use super::views::{
     HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE,
@@ -53,10 +54,12 @@ use crate::factory::redact::RedactContext;
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
-use crate::foundry::store::models::{FoundryTuiState, QuestionStatus, TaskStatus};
+use crate::foundry::store::models::{FoundryTuiState, QuestionStatus, TaskRecord, TaskStatus};
 use crate::foundry::store::repo::system_clock;
+use crate::planning_view::texts::{SaveOutcome, TextTarget};
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
+use crate::ui::reader::{Reader, ReaderAction, ReaderDoc, ReaderTheme};
 
 pub const DASHBOARD_RIGHT_SHARE: u16 = 28;
 pub const DASHBOARD_MIN_RIGHT_COLS: u16 = 28;
@@ -157,6 +160,17 @@ pub enum DashboardEffect {
     DeleteIdea {
         id: String,
     },
+    OpenText(TextTarget),
+    CommentText {
+        target: TextTarget,
+        text: String,
+    },
+    SaveText {
+        target: TextTarget,
+        title: String,
+        body: String,
+        version: String,
+    },
 }
 
 impl std::fmt::Debug for DashboardEffect {
@@ -212,6 +226,15 @@ impl std::fmt::Debug for DashboardEffect {
             Self::CommentIdea { id, .. } => f.debug_struct("CommentIdea").field("id", id).finish(),
             Self::RetryIdea { id } => f.debug_struct("RetryIdea").field("id", id).finish(),
             Self::DeleteIdea { id } => f.debug_struct("DeleteIdea").field("id", id).finish(),
+            Self::OpenText(target) => f.debug_tuple("OpenText").field(target).finish(),
+            Self::CommentText { target, .. } => f
+                .debug_struct("CommentText")
+                .field("target", target)
+                .finish_non_exhaustive(),
+            Self::SaveText { target, .. } => f
+                .debug_struct("SaveText")
+                .field("target", target)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -260,6 +283,7 @@ pub struct FoundryDashboard {
     pub pr_diff_preview: Option<String>,
     pub menu_modal: Option<MenuModal>,
     pub quota_modal: Option<QuotaModal>,
+    pub reader: Option<(TextTarget, Reader)>,
     pub floor_animator: Floor6Animator,
     pub tick: u64,
     pub should_quit: bool,
@@ -313,6 +337,7 @@ impl FoundryDashboard {
             pr_diff_preview: None,
             menu_modal: None,
             quota_modal: None,
+            reader: None,
             floor_animator: Floor6Animator::new(reduced_motion),
             tick: 0,
             should_quit: false,
@@ -521,6 +546,116 @@ impl FoundryDashboard {
             || self.adding_repo
             || self.typing_gemini_key
             || self.confirm_pending.is_some()
+            || self.reader.as_ref().is_some_and(|(_, r)| r.is_busy())
+    }
+
+    /// Shows a text that was read for `OpenText`, or why it could not be read.
+    pub fn text_opened(&mut self, target: TextTarget, result: Result<ReaderDoc, String>) {
+        match (result, self.reader.as_mut()) {
+            (Ok(doc), Some((open, reader))) if *open == target => reader.replace(doc, "Reloaded."),
+            (Err(reason), Some((_, reader))) => reader.failed(&reason),
+            (Ok(doc), _) => self.reader = Some((target, Reader::new(doc))),
+            (Err(reason), None) => self.notify(&format!("Could not open it: {reason}")),
+        }
+    }
+
+    pub fn text_saved(&mut self, result: Result<SaveOutcome, String>) {
+        let Some((_, reader)) = self.reader.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(SaveOutcome::Saved(doc)) => reader.replace(doc, "Saved."),
+            Ok(SaveOutcome::Conflict(newer)) => reader.conflict(newer),
+            Err(reason) => reader.failed(&format!("Not saved: {reason}")),
+        }
+    }
+
+    /// Takes the text read after its comment was kept, or why it was not kept.
+    pub fn text_commented(&mut self, result: Result<Result<ReaderDoc, String>, String>) {
+        let Some((_, reader)) = self.reader.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(text) => reader.commented(text),
+            Err(reason) => reader.failed(&reason),
+        }
+    }
+
+    fn notify(&mut self, message: &str) {
+        self.log_command(LogLevel::Warn, message);
+        self.notice = Some(message.to_string());
+    }
+
+    fn reader_action(&mut self, action: ReaderAction) -> DashboardEffect {
+        let Some((target, _)) = &self.reader else {
+            return DashboardEffect::None;
+        };
+        let target = target.clone();
+        match action {
+            ReaderAction::None => DashboardEffect::None,
+            ReaderAction::Close => {
+                self.reader = None;
+                DashboardEffect::None
+            }
+            ReaderAction::Reload => DashboardEffect::OpenText(target),
+            ReaderAction::Comment(text) => DashboardEffect::CommentText { target, text },
+            ReaderAction::Save {
+                title,
+                body,
+                version,
+            } => DashboardEffect::SaveText {
+                target,
+                title,
+                body,
+                version,
+            },
+        }
+    }
+
+    /// Pasted text goes to whatever takes typing. It never acts as a shortcut.
+    pub fn handle_paste(&mut self, text: &str) {
+        if let Some((_, reader)) = self.reader.as_mut() {
+            reader.handle_paste(text);
+            return;
+        }
+        let line = clean(&text.trim_end().replace(['\r', '\n', '\t'], " "));
+        for c in line.chars() {
+            let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            if self.handle_text_input_key(key).is_none() {
+                return;
+            }
+        }
+    }
+
+    /// What `Enter` opens in the current tab.
+    fn selected_text(&self) -> Option<TextTarget> {
+        let at = self.list_index;
+        match self.active_tab {
+            FoundryTab::Inbox => filtered_ideas(&self.snapshot, self.idea_filter)
+                .get(at)
+                .map(|idea| TextTarget::Idea(idea.id.clone())),
+            FoundryTab::Sprints => listed_sprints(&self.snapshot)
+                .get(at)
+                .map(|(id, _)| TextTarget::Sprint(id.to_string())),
+            FoundryTab::Specs => filtered_specs(&self.snapshot, &self.repo_scope)
+                .get(at)
+                .map(|(id, _)| TextTarget::Spec(id.to_string())),
+            FoundryTab::Tasks => self
+                .listed_tasks()
+                .get(at)
+                .map(|task| TextTarget::Task(task.id.clone())),
+            _ => None,
+        }
+    }
+
+    fn listed_tasks(&self) -> Vec<&TaskRecord> {
+        filtered_tasks(
+            &self.snapshot,
+            &self.repo_scope,
+            self.spec_filter.as_deref(),
+            self.room_filter.as_deref(),
+            self.status_filter,
+        )
     }
 
     pub fn tick(&mut self) {
@@ -575,6 +710,10 @@ impl FoundryDashboard {
     pub fn handle_key(&mut self, key: KeyEvent) -> DashboardEffect {
         if key.kind == KeyEventKind::Release {
             return DashboardEffect::None;
+        }
+        if let Some((_, reader)) = self.reader.as_mut() {
+            let action = reader.handle_key(&key);
+            return self.reader_action(action);
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.should_quit = true;
@@ -1177,6 +1316,10 @@ impl FoundryDashboard {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> DashboardEffect {
+        if let Some((_, reader)) = self.reader.as_mut() {
+            let action = reader.handle_mouse(&mouse);
+            return self.reader_action(action);
+        }
         if let Some(modal) = self.quota_modal.as_mut() {
             return match modal.handle_mouse(mouse, &self.hits) {
                 QuotaModalAction::None => DashboardEffect::None,
@@ -1281,11 +1424,15 @@ impl FoundryDashboard {
             }
             HIT_INSP_PRIMARY => self.inspector_primary(),
             HIT_INSP_SECONDARY => self.inspector_secondary(),
-            x if (HIT_VIEW_FILTER_BASE..HIT_VIEW_ROW_BASE).contains(&x) => {
+            x if (HIT_VIEW_FILTER_BASE..HIT_VIEW_FILTER_BASE + 100).contains(&x) => {
                 self.handle_view_filter_click(x - HIT_VIEW_FILTER_BASE)
             }
             x if (HIT_VIEW_ROW_BASE..HIT_VIEW_ACT_BASE).contains(&x) => {
+                let again = self.list_index == x - HIT_VIEW_ROW_BASE;
                 self.list_index = x - HIT_VIEW_ROW_BASE;
+                if again && let Some(target) = self.selected_text() {
+                    return DashboardEffect::OpenText(target);
+                }
                 if self.active_tab == FoundryTab::Settings {
                     self.activate_settings_row()
                 } else {
@@ -1296,7 +1443,7 @@ impl FoundryDashboard {
             x if (HIT_VIEW_ACT_BASE..HIT_VIEW_ACT2_BASE).contains(&x) => {
                 self.handle_view_act_click(x - HIT_VIEW_ACT_BASE, false)
             }
-            x if (HIT_VIEW_ACT2_BASE..HIT_VIEW_ACT2_BASE + 200).contains(&x) => {
+            x if x >= HIT_VIEW_ACT2_BASE => {
                 self.handle_view_act_click(x - HIT_VIEW_ACT2_BASE, true)
             }
             x if (HIT_PR_LINK_BASE..HIT_PR_LINK_BASE + 200).contains(&x) => {
@@ -1372,16 +1519,9 @@ impl FoundryDashboard {
                 DashboardEffect::None
             }
             FoundryTab::Specs => {
-                let mut specs: Vec<_> = self
-                    .snapshot
-                    .progress
-                    .keys()
-                    .filter(|(t, _)| *t == Table::Spec)
-                    .map(|(_, id)| id.clone())
-                    .collect();
-                specs.sort();
-                if let Some(spec) = specs.get(idx) {
-                    self.spec_filter = Some(spec.clone());
+                let specs = filtered_specs(&self.snapshot, &self.repo_scope);
+                if let Some((spec, _)) = specs.get(idx) {
+                    self.spec_filter = Some(spec.to_string());
                     return self.set_tab(FoundryTab::Tasks);
                 }
                 DashboardEffect::None
@@ -1447,15 +1587,7 @@ impl FoundryDashboard {
     }
 
     fn cycle_selected_task(&mut self) -> DashboardEffect {
-        if let Some(task) = filtered_tasks(
-            &self.snapshot,
-            &self.repo_scope,
-            self.spec_filter.as_deref(),
-            self.room_filter.as_deref(),
-            self.status_filter,
-        )
-        .get(self.list_index)
-        {
+        if let Some(task) = self.listed_tasks().get(self.list_index) {
             return DashboardEffect::CycleTaskStatus {
                 task_id: task.id.clone(),
                 next: next_task_status(task.status),
@@ -1491,17 +1623,26 @@ impl FoundryDashboard {
                 }
             }
             FoundryTab::Tasks => {
-                if let Some(t) = filtered_tasks(
-                    &self.snapshot,
-                    &self.repo_scope,
-                    self.spec_filter.as_deref(),
-                    self.room_filter.as_deref(),
-                    self.status_filter,
-                )
-                .get(self.list_index)
-                {
-                    self.selected = InspectorTarget::Task(t.id.clone());
-                }
+                let tasks = self.listed_tasks();
+                let at = self.list_index.min(tasks.len().saturating_sub(1));
+                let selected = tasks.get(at).map(|t| InspectorTarget::Task(t.id.clone()));
+                self.select(at, selected);
+            }
+            FoundryTab::Sprints => {
+                let sprints = listed_sprints(&self.snapshot);
+                let at = self.list_index.min(sprints.len().saturating_sub(1));
+                let selected = sprints
+                    .get(at)
+                    .map(|(id, _)| InspectorTarget::Sprint(id.to_string()));
+                self.select(at, selected);
+            }
+            FoundryTab::Specs => {
+                let specs = filtered_specs(&self.snapshot, &self.repo_scope);
+                let at = self.list_index.min(specs.len().saturating_sub(1));
+                let selected = specs
+                    .get(at)
+                    .map(|(id, _)| InspectorTarget::Spec(id.to_string()));
+                self.select(at, selected);
             }
             FoundryTab::Prs => {
                 if let Some(pr) =
@@ -1513,7 +1654,13 @@ impl FoundryDashboard {
             FoundryTab::Settings => {
                 self.list_index = self.list_index.min(SETTINGS_ROWS - 1);
             }
-            _ => {}
+        }
+    }
+
+    fn select(&mut self, at: usize, target: Option<InspectorTarget>) {
+        self.list_index = at;
+        if let Some(target) = target {
+            self.selected = target;
         }
     }
 
@@ -1571,7 +1718,9 @@ impl FoundryDashboard {
                 self.reply_input.clear();
                 DashboardEffect::None
             }
-            FoundryTab::Tasks => self.cycle_selected_task(),
+            FoundryTab::Inbox | FoundryTab::Sprints | FoundryTab::Specs | FoundryTab::Tasks => self
+                .selected_text()
+                .map_or(DashboardEffect::None, DashboardEffect::OpenText),
             _ => {
                 self.sync_selection_from_index();
                 DashboardEffect::PersistTuiState(self.current_tui_state())
@@ -1950,6 +2099,17 @@ impl FoundryDashboard {
         if let Some(modal) = self.quota_modal.as_mut() {
             let breakdown = quota_breakdown(&self.snapshot, &self.config, &self.budget);
             modal.render(area, buf, &breakdown, &palette);
+        }
+        if let Some((_, reader)) = self.reader.as_mut() {
+            let base = Style::default().bg(palette.bg_panel);
+            let theme = ReaderTheme {
+                text: base.fg(palette.white),
+                dim: base.fg(palette.slate),
+                accent: base.fg(palette.cyan),
+                heading: base.fg(palette.amber).add_modifier(Modifier::BOLD),
+                alert: base.fg(palette.yellow),
+            };
+            reader.render(area, buf, &theme);
         }
     }
 }

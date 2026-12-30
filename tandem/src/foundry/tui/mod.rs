@@ -1303,10 +1303,14 @@ pub fn clear_factory_logs(logs_dir: &Path) -> Result<usize, std::io::Error> {
 
 #[cfg(unix)]
 async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
-    use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    use crossterm::event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    };
     use crossterm::terminal::{
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
     };
+
+    use crate::planning_view::texts::{TextTarget, comment_text, open_text, save_text};
 
     use self::dashboard::{DASHBOARD_TICK, DashboardEffect, FoundryDashboard};
     use self::telemetry::TelemetrySampler;
@@ -1346,7 +1350,12 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
 
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    crossterm::execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    crossterm::execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -1380,6 +1389,10 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                 let effect = match crossterm::event::read()? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => dash.handle_key(key),
                     Event::Mouse(mouse) => dash.handle_mouse(mouse),
+                    Event::Paste(text) => {
+                        dash.handle_paste(&text);
+                        DashboardEffect::None
+                    }
                     _ => DashboardEffect::None,
                 };
                 match effect {
@@ -1634,6 +1647,26 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     DashboardEffect::CommentIdea { id, text } => {
                         dash.notice = Some(execute_tui_comment_idea(&repo, &id, text).await);
                     }
+                    DashboardEffect::OpenText(target) => {
+                        let result = open_text(workspace, &repo, &target).await;
+                        dash.text_opened(target, result);
+                    }
+                    DashboardEffect::SaveText { target, title, body, version } => {
+                        dash.text_saved(
+                            save_text(workspace, &repo, &target, &title, &body, &version).await,
+                        );
+                    }
+                    DashboardEffect::CommentText { target, text } => {
+                        let kept = match &target {
+                            TextTarget::Idea(id) => comment_idea(&repo, id, text).await.map(|_| ()),
+                            _ => comment_text(workspace, &repo, &target, &text).await,
+                        };
+                        let result = match kept {
+                            Ok(()) => Ok(open_text(workspace, &repo, &target).await),
+                            Err(reason) => Err(reason),
+                        };
+                        dash.text_commented(result);
+                    }
                     DashboardEffect::RetryIdea { id } => {
                         let label = crate::foundry::orchestrator::intake::label(&id);
                         execute_dashboard_command(
@@ -1680,7 +1713,8 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
     let _ = crossterm::execute!(
         terminal.backend_mut(),
         LeaveAlternateScreen,
-        DisableMouseCapture
+        DisableMouseCapture,
+        DisableBracketedPaste
     );
     let _ = terminal.show_cursor();
     drop((executor, events));
@@ -2079,9 +2113,21 @@ async fn execute_tui_update_idea<D: FoundryDb>(
 
 #[cfg(unix)]
 async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: String) -> String {
+    comment_idea(repo, id, text).await.unwrap_or_else(|e| e)
+}
+
+/// Adds the user's comment to an idea. Both results are messages for the user.
+#[cfg(unix)]
+async fn comment_idea<D: FoundryDb>(
+    repo: &Repo<D>,
+    id: &str,
+    text: String,
+) -> Result<String, String> {
     let text = crate::sanitize::clean(&text).trim().to_string();
     if text.is_empty() || text.chars().count() > MAX_COMMENT_TEXT {
-        return format!("Comment must be 1..={MAX_COMMENT_TEXT} characters.");
+        return Err(format!(
+            "Comment must be 1..={MAX_COMMENT_TEXT} characters."
+        ));
     }
     let actor = dashboard_user_actor();
     let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
@@ -2102,9 +2148,9 @@ async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: 
         })
         .await
     {
-        Ok(Some(_)) if limit_reached => {
-            format!("Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit.")
-        }
+        Ok(Some(_)) if limit_reached => Err(format!(
+            "Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit."
+        )),
         Ok(Some(_)) => {
             let _ = repo
                 .audit(
@@ -2114,10 +2160,10 @@ async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: 
                     json!({ "comment_id": comment_id }),
                 )
                 .await;
-            format!("Comment added to {id}.")
+            Ok(format!("Comment added to {id}."))
         }
-        Ok(None) => format!("Idea {id} not found."),
-        Err(err) => format!("Failed to comment on {id}: {err}"),
+        Ok(None) => Err(format!("Idea {id} not found.")),
+        Err(err) => Err(format!("Failed to comment on {id}: {err}")),
     }
 }
 

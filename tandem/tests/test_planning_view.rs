@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use tandem::coordination::store::CoordStore;
 use tandem::planning_view::PlanningApp;
 use tandem::planning_view::data::{
@@ -193,4 +194,81 @@ fn review_comment_validation_and_append_are_safe() {
 
     let temp = TempDir::new();
     assert!(save_comment(temp.path(), "../escape.md", "hi").is_err());
+}
+
+fn open_app(root: &std::path::Path) -> PlanningApp {
+    seed_workspace(root);
+    let mut app = PlanningApp::new(root.to_path_buf());
+    app.handle_key(&key(KeyCode::Char('3')));
+    app
+}
+
+fn draw(app: &mut PlanningApp, width: u16, height: u16) -> String {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    app.render(area, &mut buf);
+    screen_text(&buf)
+}
+
+fn ctrl_s() -> KeyEvent {
+    KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+}
+
+#[test]
+fn enter_opens_a_document_that_can_be_edited_and_commented_on() {
+    let dir = TempDir::new();
+    let mut app = open_app(dir.path());
+    let file = dir.path().join(&app.current_item().unwrap().doc_id);
+    let before = std::fs::read_to_string(&file).unwrap();
+
+    app.handle_key(&key(KeyCode::Enter));
+    assert!(draw(&mut app, 100, 30).contains("e edit"));
+    app.handle_key(&key(KeyCode::Char('e')));
+    app.handle_paste("EDITED ");
+    app.handle_key(&ctrl_s());
+    let edited = format!("EDITED {before}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    assert_eq!(app.current_item().unwrap().body, edited);
+
+    app.handle_key(&key(KeyCode::Char('c')));
+    app.handle_paste("from the window");
+    app.handle_key(&ctrl_s());
+    let commented = std::fs::read_to_string(&file).unwrap();
+    assert!(commented.contains("(user, open): from the window"));
+
+    app.handle_key(&key(KeyCode::Esc));
+    assert!(app.reader.is_none() && !app.should_quit());
+}
+
+#[test]
+fn a_stale_save_keeps_the_draft_and_the_newer_file() {
+    let dir = TempDir::new();
+    let mut app = open_app(dir.path());
+    let file = dir.path().join(&app.current_item().unwrap().doc_id);
+    app.handle_key(&key(KeyCode::Enter));
+    app.handle_key(&key(KeyCode::Char('e')));
+    app.handle_paste("DRAFT ");
+    std::fs::write(&file, "newer\n").unwrap();
+    app.handle_key(&ctrl_s());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "newer\n");
+    let shown = draw(&mut app, 100, 30);
+    assert!(shown.contains("DRAFT") && shown.contains("Not saved"));
+}
+
+#[test]
+fn the_detail_pane_wraps_and_stops_at_its_end() {
+    let dir = TempDir::new();
+    let mut app = open_app(dir.path());
+    let file = dir.path().join(&app.current_item().unwrap().doc_id);
+    std::fs::write(
+        &file,
+        format!("# t-001: Long\n\n{}LASTWORD\n", "word ".repeat(60)),
+    )
+    .unwrap();
+    app.reload();
+    assert!(draw(&mut app, 100, 30).contains("LASTWORD"));
+    for _ in 0..50 {
+        app.handle_key(&key(KeyCode::PageDown));
+    }
+    assert!(draw(&mut app, 100, 12).contains("LASTWORD"));
 }

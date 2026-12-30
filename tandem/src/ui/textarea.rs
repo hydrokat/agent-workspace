@@ -4,6 +4,17 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Widget};
 
+use super::text::{char_cols, wrap_ranges};
+use crate::sanitize::clean;
+
+/// One screen row of a wrapped text: a byte range of one of its lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VisualRow {
+    line: usize,
+    start: usize,
+    end: usize,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextArea {
     pub lines: Vec<String>,
@@ -11,6 +22,13 @@ pub struct TextArea {
     pub cursor_col: usize,
     pub focused: bool,
     pub read_only: bool,
+    rows: Vec<VisualRow>,
+    /// The width `rows` was laid out for; zero when the text changed since.
+    laid_out: usize,
+    width: usize,
+    scroll: usize,
+    /// Whether the next frame scrolls to the cursor.
+    follow: bool,
 }
 
 impl TextArea {
@@ -21,6 +39,11 @@ impl TextArea {
             cursor_col: 0,
             focused: false,
             read_only: false,
+            rows: Vec::new(),
+            laid_out: 0,
+            width: 0,
+            scroll: 0,
+            follow: true,
         }
     }
 
@@ -36,10 +59,62 @@ impl TextArea {
             self.lines = lines;
         }
         self.cursor_row = self.lines.len() - 1;
-        self.cursor_col = self.lines[self.cursor_row].len();
+        self.cursor_col = self.lines[self.cursor_row].chars().count();
+        self.changed();
+    }
+
+    /// Loads a text to edit, keeping its last newline, with the cursor at its start.
+    pub fn set_document(&mut self, text: &str) {
+        self.lines = text.split('\n').map(str::to_string).collect();
+        self.cursor_row = 0;
+        self.cursor_col = 0;
+        self.scroll = 0;
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        self.laid_out = 0;
+        self.follow = true;
+    }
+
+    fn cursor_byte(&self) -> usize {
+        let line = &self.lines[self.cursor_row];
+        line.char_indices()
+            .nth(self.cursor_col)
+            .map_or(line.len(), |(i, _)| i)
+    }
+
+    /// Inserts pasted text. Terminals send a pasted line break as `\r`.
+    pub fn insert_str(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        let text = clean(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        let at = self.cursor_byte();
+        let tail = self.lines[self.cursor_row].split_off(at);
+        let mut parts = text.split('\n');
+        self.lines[self.cursor_row].push_str(parts.next().unwrap_or_default());
+        let added: Vec<String> = parts.map(str::to_string).collect();
+        let next = self.cursor_row + 1;
+        self.cursor_row += added.len();
+        self.lines.splice(next..next, added);
+        self.cursor_col = self.lines[self.cursor_row].chars().count();
+        self.lines[self.cursor_row].push_str(&tail);
+        self.changed();
     }
 
     pub fn handle_key(&mut self, event: &KeyEvent) -> bool {
+        let handled = self.apply_key(event);
+        if handled {
+            self.changed();
+        }
+        handled
+    }
+
+    fn apply_key(&mut self, event: &KeyEvent) -> bool {
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
@@ -47,7 +122,7 @@ impl TextArea {
         if self.read_only
             && matches!(
                 event.code,
-                KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace
+                KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace | KeyCode::Delete
             )
         {
             return false;
@@ -104,6 +179,27 @@ impl TextArea {
                     false
                 }
             }
+            KeyCode::Delete => {
+                let at = self.cursor_byte();
+                if at < self.lines[self.cursor_row].len() {
+                    self.lines[self.cursor_row].remove(at);
+                    true
+                } else if self.cursor_row + 1 < self.lines.len() {
+                    let next = self.lines.remove(self.cursor_row + 1);
+                    self.lines[self.cursor_row].push_str(&next);
+                    true
+                } else {
+                    false
+                }
+            }
+            KeyCode::Home => {
+                self.cursor_col = 0;
+                true
+            }
+            KeyCode::End => {
+                self.cursor_col = self.lines[self.cursor_row].chars().count();
+                true
+            }
             KeyCode::Left => {
                 if self.cursor_col > 0 {
                     self.cursor_col -= 1;
@@ -142,6 +238,111 @@ impl TextArea {
                 true
             }
             _ => false,
+        }
+    }
+
+    fn lay_out(&mut self) {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        if self.width == 0 || self.laid_out == self.width {
+            return;
+        }
+        self.rows.clear();
+        for (line, text) in self.lines.iter().enumerate() {
+            let rows = wrap_ranges(text, self.width);
+            self.rows.extend(rows.into_iter().map(|r| VisualRow {
+                line,
+                start: r.start,
+                end: r.end,
+            }));
+        }
+        self.laid_out = self.width;
+    }
+
+    /// The screen row and column of the cursor in the wrapped text.
+    fn cursor_cell(&self) -> (usize, usize) {
+        let at = self.cursor_byte();
+        let row = self
+            .rows
+            .partition_point(|r| (r.line, r.start) <= (self.cursor_row, at))
+            .saturating_sub(1);
+        let col = self.rows.get(row).map_or(0, |r| {
+            self.lines[r.line][r.start..at].chars().map(char_cols).sum()
+        });
+        (row, col)
+    }
+
+    fn put_cursor(&mut self, row: usize, col: usize) {
+        let Some(row) = self.rows.get(row.min(self.rows.len().saturating_sub(1))) else {
+            return;
+        };
+        let line = &self.lines[row.line];
+        let mut chars = line[..row.start].chars().count();
+        let mut used = 0;
+        let wraps_on = row.end < line.len();
+        let count = line[row.start..row.end].chars().count();
+        for (i, c) in line[row.start..row.end].chars().enumerate() {
+            used += char_cols(c);
+            if used > col || (wraps_on && i + 1 == count) {
+                break;
+            }
+            chars += 1;
+        }
+        self.cursor_row = row.line;
+        self.cursor_col = chars;
+        self.follow = true;
+    }
+
+    /// Moves the cursor by rows as drawn by the last `render_wrapped`.
+    pub fn move_rows(&mut self, rows: isize) {
+        self.lay_out();
+        let (row, col) = self.cursor_cell();
+        self.put_cursor(row.saturating_add_signed(rows), col);
+    }
+
+    /// Scrolls the view and leaves the cursor where it is.
+    pub fn scroll_rows(&mut self, rows: isize) {
+        self.scroll = self.scroll.saturating_add_signed(rows);
+        self.follow = false;
+    }
+
+    /// Puts the cursor at a cell of the area given to the last `render_wrapped`.
+    pub fn click_wrapped(&mut self, col: u16, row: u16) {
+        self.lay_out();
+        self.put_cursor(self.scroll + usize::from(row), usize::from(col));
+        self.focused = true;
+    }
+
+    /// The first row in view and the number of rows, for a scroll bar.
+    pub fn scroll_state(&self) -> (usize, usize) {
+        (self.scroll, self.rows.len())
+    }
+
+    /// Draws the text wrapped to `area`, scrolled so that the cursor is in view.
+    /// The last column is kept free for a cursor after a full row.
+    pub fn render_wrapped(&mut self, area: Rect, buf: &mut Buffer, style: Style) {
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        self.width = usize::from(area.width).saturating_sub(1).max(1);
+        self.lay_out();
+        let height = usize::from(area.height);
+        let (cursor_row, cursor_col) = self.cursor_cell();
+        if self.follow {
+            self.scroll = self
+                .scroll
+                .clamp((cursor_row + 1).saturating_sub(height), cursor_row);
+        }
+        self.scroll = self.scroll.min(self.rows.len().saturating_sub(height));
+        for (i, row) in self.rows.iter().skip(self.scroll).take(height).enumerate() {
+            let text = self.lines[row.line][row.start..row.end].replace('\t', " ");
+            let y = area.y + i as u16;
+            buf.set_stringn(area.x, y, text, usize::from(area.width), style);
+            if self.focused && self.scroll + i == cursor_row {
+                let x = area.x + (cursor_col as u16).min(area.width - 1);
+                buf[(x, y)].set_style(style.add_modifier(Modifier::REVERSED));
+            }
         }
     }
 

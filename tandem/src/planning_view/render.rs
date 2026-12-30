@@ -9,7 +9,8 @@ use super::app::PlanningApp;
 use super::data::PlanningTab;
 use crate::factory::redact::{RedactContext, redact};
 use crate::sanitize::clean;
-use crate::ui::text::truncate_to_width;
+use crate::ui::reader::ReaderTheme;
+use crate::ui::text::{truncate_to_width, wrap_ranges};
 
 const ROW_HEIGHT: u16 = 2;
 
@@ -26,6 +27,7 @@ impl PlanningApp {
                 truncate_to_width("Specs, Tasks & Sprints", area.width as usize),
                 Style::default().add_modifier(Modifier::BOLD),
             );
+            self.render_reader(area, buf);
             return;
         }
         let w = area.width as usize;
@@ -105,6 +107,13 @@ impl PlanningApp {
         self.render_list(self.list_area, buf);
         self.render_detail(self.detail_area, buf);
         self.render_footer(area.x, footer_y, area.width, buf);
+        self.render_reader(area, buf);
+    }
+
+    fn render_reader(&mut self, area: Rect, buf: &mut Buffer) {
+        if let Some((_, reader)) = self.reader.as_mut() {
+            reader.render(area, buf, &ReaderTheme::default());
+        }
     }
 
     fn render_list(&mut self, area: Rect, buf: &mut Buffer) {
@@ -173,7 +182,7 @@ impl PlanningApp {
         }
     }
 
-    fn render_detail(&self, area: Rect, buf: &mut Buffer) {
+    fn render_detail(&mut self, area: Rect, buf: &mut Buffer) {
         if area.width < 8 || area.height == 0 {
             return;
         }
@@ -227,7 +236,20 @@ impl PlanningApp {
             lines.push((safe, style));
         }
 
-        for (i, (text, style)) in lines
+        let rows: Vec<(String, Style)> = lines
+            .into_iter()
+            .flat_map(|(text, style)| {
+                let text = text.replace('\t', "    ");
+                wrap_ranges(&text, dw)
+                    .into_iter()
+                    .map(|range| (text[range].to_string(), style))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.detail_scroll = self
+            .detail_scroll
+            .min(rows.len().saturating_sub(usize::from(area.height)));
+        for (i, (text, style)) in rows
             .into_iter()
             .skip(self.detail_scroll)
             .take(area.height as usize)
@@ -270,7 +292,7 @@ impl PlanningApp {
             let msg = self
                 .status_msg
                 .as_deref()
-                .unwrap_or("↑↓ select · J/K scroll · Tab/1-3 switch · q quit");
+                .unwrap_or("Enter open · ↑↓ select · J/K scroll · Tab/1-3 switch · q quit");
             buf.set_string(
                 msg_x,
                 y,

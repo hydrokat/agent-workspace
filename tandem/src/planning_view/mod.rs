@@ -4,6 +4,7 @@
 pub mod app;
 pub mod data;
 pub mod render;
+pub mod texts;
 
 pub use app::PlanningApp;
 
@@ -23,7 +24,8 @@ pub fn run_planning(workspace: &Path) -> Result<(), std::io::Error> {
     crossterm::execute!(
         stdout,
         crossterm::terminal::EnterAlternateScreen,
-        crossterm::event::EnableMouseCapture
+        crossterm::event::EnableMouseCapture,
+        crossterm::event::EnableBracketedPaste
     )?;
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
@@ -34,7 +36,8 @@ pub fn run_planning(workspace: &Path) -> Result<(), std::io::Error> {
     let _ = crossterm::execute!(
         terminal.backend_mut(),
         crossterm::terminal::LeaveAlternateScreen,
-        crossterm::event::DisableMouseCapture
+        crossterm::event::DisableMouseCapture,
+        crossterm::event::DisableBracketedPaste
     );
     let _ = terminal.show_cursor();
 
@@ -54,6 +57,7 @@ fn event_loop<B: ratatui::backend::Backend>(
             match crossterm::event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.handle_key(&key),
                 Event::Mouse(mouse) => app.handle_mouse(&mouse),
+                Event::Paste(text) => app.handle_paste(&text),
                 Event::Resize(_, _) => app.mark_dirty(),
                 _ => {}
             }

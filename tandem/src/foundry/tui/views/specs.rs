@@ -6,13 +6,41 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::{HIT_VIEW_ACT_BASE, HIT_VIEW_ROW_BASE, fill_void, in_scope};
+use super::{HIT_VIEW_ACT_BASE, HIT_VIEW_ROW_BASE, fill_void, first_row, list_hint};
 use crate::foundry::store::Table;
-use crate::foundry::tui::app::Snapshot;
+use crate::foundry::tui::app::{Progress, Snapshot};
 use crate::foundry::tui::telemetry::ascii_bar;
 use crate::foundry::tui::theme::Palette;
 use crate::sanitize::clean;
 use crate::ui::hits::{Hit, HitMap};
+
+fn spec_repos<'a>(snapshot: &'a Snapshot, spec: &str) -> BTreeSet<&'a str> {
+    snapshot
+        .tasks
+        .values()
+        .filter(|t| t.spec.as_deref() == Some(spec))
+        .filter_map(|t| t.repo_id.as_deref())
+        .collect()
+}
+
+/// The specs in scope, in the order they are listed.
+pub fn filtered_specs<'a>(
+    snapshot: &'a Snapshot,
+    repo_scope: &str,
+) -> Vec<(&'a str, &'a Progress)> {
+    let mut specs: Vec<_> = snapshot
+        .progress
+        .iter()
+        .filter(|((table, _), _)| *table == Table::Spec)
+        .map(|((_, id), prog)| (id.as_str(), prog))
+        .filter(|(id, _)| {
+            let repos = spec_repos(snapshot, id);
+            repo_scope == "ALL" || repos.is_empty() || repos.contains(repo_scope)
+        })
+        .collect();
+    specs.sort_by_key(|(id, _)| *id);
+    specs
+}
 
 pub fn render_specs(
     area: Rect,
@@ -39,19 +67,12 @@ pub fn render_specs(
             .add_modifier(Modifier::BOLD),
     );
 
-    let mut specs: Vec<_> = snapshot
-        .progress
-        .iter()
-        .filter(|((table, _), _)| *table == Table::Spec)
-        .map(|((_, id), prog)| (id.as_str(), prog))
-        .collect();
-    specs.sort_by_key(|(id, _)| *id);
-
-    let mut y = area.y + 1;
+    let specs = filtered_specs(snapshot, repo_scope);
+    let top = area.y + 1;
     if specs.is_empty() {
         buf.set_stringn(
             area.x + 1,
-            y,
+            top,
             "No specs tracked yet.",
             usize::from(area.width.saturating_sub(2)),
             Style::default().bg(p.bg_void).fg(p.slate),
@@ -59,20 +80,11 @@ pub fn render_specs(
         return;
     }
 
-    for (idx, (id, prog)) in specs.iter().enumerate() {
-        if y >= area.bottom().saturating_sub(1) {
-            break;
-        }
-        let repos: BTreeSet<&str> = snapshot
-            .tasks
-            .values()
-            .filter(|t| t.spec.as_deref() == Some(*id))
-            .filter_map(|t| t.repo_id.as_deref())
-            .collect();
-        if repo_scope != "ALL" && !repos.is_empty() && !repos.contains(repo_scope) {
-            continue;
-        }
-        let _ = in_scope(repo_scope, None);
+    list_hint(area, buf, "Enter open · ↑/↓ select", p);
+    let first = first_row(selected, specs.len(), area.height - 2);
+    let rows = specs.iter().enumerate().skip(first);
+    for (y, (idx, (id, prog))) in (top..area.bottom() - 1).zip(rows) {
+        let repos = spec_repos(snapshot, id);
         let scope_badge = if repos.len() > 1 {
             "MULTI-REPO"
         } else {
@@ -117,6 +129,5 @@ pub fn render_specs(
             Rect::new(area.x + 1, y, area.width.saturating_sub(aw + 3), 1),
             Hit::Row(HIT_VIEW_ROW_BASE + idx),
         );
-        y += 1;
     }
 }

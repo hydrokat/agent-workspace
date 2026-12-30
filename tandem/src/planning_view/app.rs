@@ -7,8 +7,16 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Rect;
 
 use super::data::{PlanningItem, PlanningSnapshot, PlanningTab, load_workspace, save_comment};
+use super::texts::{SaveOutcome, open_document, save_document};
+
+use crate::sanitize::clean;
+use crate::ui::reader::{Reader, ReaderAction, ReaderDoc};
 
 pub type Loader = Arc<dyn Fn() -> Result<PlanningSnapshot, String> + Send + Sync>;
+/// Opens a document by its id.
+pub type TextOpener = Arc<dyn Fn(&str) -> Result<ReaderDoc, String> + Send + Sync>;
+/// Saves a document: its id, its text, and the version that was opened.
+pub type TextSaver = Arc<dyn Fn(&str, &str, &str) -> Result<SaveOutcome, String> + Send + Sync>;
 pub type CommentSaver = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
 pub struct PlanningApp {
@@ -31,6 +39,10 @@ pub struct PlanningApp {
     pub detail_area: Rect,
     loader: Loader,
     saver: CommentSaver,
+    opener: TextOpener,
+    text_saver: TextSaver,
+    /// The open window and the id of the document in it.
+    pub reader: Option<(String, Reader)>,
 }
 
 impl PlanningApp {
@@ -45,6 +57,7 @@ impl PlanningApp {
     }
 
     pub fn with_io(workspace: PathBuf, loader: Loader, saver: CommentSaver) -> Self {
+        let (open_in, save_in) = (workspace.clone(), workspace.clone());
         let mut app = Self {
             workspace,
             snapshot: PlanningSnapshot::default(),
@@ -65,9 +78,67 @@ impl PlanningApp {
             detail_area: Rect::default(),
             loader,
             saver,
+            opener: Arc::new(move |id| open_document(&open_in, id)),
+            text_saver: Arc::new(move |id, body, version| {
+                save_document(&save_in, id, body, version)
+            }),
+            reader: None,
         };
         app.reload();
         app
+    }
+
+    pub fn open_selected(&mut self) {
+        self.dirty = true;
+        let Some(id) = self.current_item().map(|item| item.doc_id.clone()) else {
+            self.status_msg = Some("Nothing selected to open.".into());
+            return;
+        };
+        match (self.opener)(&id) {
+            Ok(doc) => self.reader = Some((id, Reader::new(doc))),
+            Err(reason) => self.status_msg = Some(format!("Could not open it: {reason}")),
+        }
+    }
+
+    fn reader_action(&mut self, action: ReaderAction) {
+        self.dirty = true;
+        let Some((id, reader)) = self.reader.as_mut() else {
+            return;
+        };
+        match action {
+            ReaderAction::None => return,
+            ReaderAction::Close => {
+                self.reader = None;
+                return;
+            }
+            ReaderAction::Reload => match (self.opener)(id) {
+                Ok(doc) => reader.replace(doc, "Reloaded."),
+                Err(reason) => reader.failed(&reason),
+            },
+            ReaderAction::Comment(text) => match (self.saver)(id, &text) {
+                Ok(()) => reader.commented((self.opener)(id)),
+                Err(reason) => reader.failed(&reason),
+            },
+            ReaderAction::Save { body, version, .. } => {
+                match (self.text_saver)(id, &body, &version) {
+                    Ok(SaveOutcome::Saved(doc)) => reader.replace(doc, "Saved."),
+                    Ok(SaveOutcome::Conflict(newer)) => reader.conflict(newer),
+                    Err(reason) => reader.failed(&format!("Not saved: {reason}")),
+                }
+            }
+        }
+        self.reload();
+    }
+
+    /// Pasted text goes to the open window or comment, never to the shortcuts.
+    pub fn handle_paste(&mut self, text: &str) {
+        self.dirty = true;
+        if let Some((_, reader)) = self.reader.as_mut() {
+            reader.handle_paste(text);
+        } else if self.commenting {
+            let line = text.trim_end().replace(['\r', '\n', '\t'], " ");
+            self.comment_input.push_str(&clean(&line));
+        }
     }
 
     pub fn items(&self) -> &[PlanningItem] {
@@ -151,6 +222,11 @@ impl PlanningApp {
     }
 
     pub fn handle_key(&mut self, key: &KeyEvent) {
+        if let Some((_, reader)) = self.reader.as_mut() {
+            let action = reader.handle_key(key);
+            self.reader_action(action);
+            return;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
@@ -216,6 +292,7 @@ impl PlanningApp {
                 }
                 self.dirty = true;
             }
+            KeyCode::Enter => self.open_selected(),
             KeyCode::Char('r') => {
                 self.status_msg = Some("Reloaded.".into());
                 self.reload();
@@ -225,6 +302,11 @@ impl PlanningApp {
     }
 
     pub fn handle_mouse(&mut self, mouse: &MouseEvent) {
+        if let Some((_, reader)) = self.reader.as_mut() {
+            let action = reader.handle_mouse(mouse);
+            self.reader_action(action);
+            return;
+        }
         let col = mouse.column;
         let row = mouse.row;
         match mouse.kind {
@@ -249,6 +331,10 @@ impl PlanningApp {
                 }
                 if let Some(&(_, idx)) = self.row_hits.iter().find(|(r, _)| contains(*r, col, row))
                 {
+                    if self.selected == idx && !self.commenting {
+                        self.open_selected();
+                        return;
+                    }
                     self.selected = idx;
                     self.detail_scroll = 0;
                     self.dirty = true;
