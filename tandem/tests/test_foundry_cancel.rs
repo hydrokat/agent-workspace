@@ -409,7 +409,11 @@ async fn agents_of_a_sprint_ended_elsewhere_are_stopped() {
     fx.until("an agent", async |fx| fx.agents.requests().len() == 1)
         .await;
 
-    // What another dashboard's /cancel-sprint leaves.
+    // What another dashboard's /cancel-sprint leaves: the slots are freed too.
+    for mut slot in fx.repo.list::<AgentSlot>().await.unwrap() {
+        slot.current_task = None;
+        fx.repo.put(slot).await.unwrap();
+    }
     let mut state = fx.state().await;
     state.status = FactoryStatus::Idle;
     state.current_sprint = None;

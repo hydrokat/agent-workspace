@@ -648,9 +648,10 @@ verdict and any gates you skipped.
 
 The dashboard's `PRS` tab has two buttons for the same thing. `[APPROVE]` records
 your own review of the request's current commit, which is the review `/merge`
-reads; it posts no approval on GitHub or GitLab. If the reviewer still has
-findings open on that commit, it says how many and asks for `CONFIRM` first. A
-new commit makes the approval outdated. `[MERGE]` runs the same check as `/merge`
+reads; it posts no approval on GitHub or GitLab. It asks for `CONFIRM` first when
+the reviewer still has findings open on that commit, when nothing has reviewed
+it, or when it is newer than what the screen showed. A new commit makes the
+approval outdated. `[MERGE]` runs the same check as `/merge`
 and merges only a **Ready** request; otherwise it says why. What the forge holds
 back, such as a required approval, stays held back. A request merged anywhere
 else, on the forge for one, also finishes its task.
@@ -672,11 +673,13 @@ command to use:
 
 - a failed check, a conflict, a draft or a missing approval;
 - a request with no CI checks at all;
-- a task with an open question;
+- a task with an open question, also one an agent has only suggested an answer to;
 - a merge the forge did not confirm. It is tried once for each commit.
 
-It never skips a gate, and it stops while the sprint is paused. Turning it off takes
-effect at once.
+It never skips a gate. It merges only requests of the sprint that is running, so
+nothing is merged while the sprint is paused, and what a cancelled sprint leaves
+open is yours to merge. Agents cannot resolve a question that holds a merge, or
+set a task to `MERGE_READY` or `MERGED`. Turning it off takes effect at once.
 
 ### Merge-ability and activity
 

@@ -502,6 +502,7 @@ fn an_approval_dialog_runs_only_after_confirm_and_wraps_on_a_small_screen() {
         let effect = DashboardEffect::ConfirmApprove {
             pr_id: "pr-4".into(),
             head_sha: "5216c4c0".into(),
+            findings: 2,
         };
         dash.dialog = Some(ConfirmDialog::new(
             "APPROVE PR #4".into(),

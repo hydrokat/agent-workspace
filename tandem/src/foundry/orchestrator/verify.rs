@@ -437,7 +437,7 @@ impl<D: FoundryDb> VerifyGate<D> {
             .map_err(storage)?;
         // `/cancel-sprint` may have ended it while the probe ran.
         let state = self.repo.factory_state().await.map_err(storage)?;
-        if state.current_sprint.is_none() {
+        if state.current_sprint.as_deref() != Some(sprint) {
             return Ok(Verified::Idle);
         }
         match outcome {

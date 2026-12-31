@@ -442,6 +442,10 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
             state.status == FactoryStatus::HotfixPreempt && *running != state.current_sprint;
         // Cancelled from another dashboard: the runs in flight have no sprint left.
         let ended = state.status == FactoryStatus::Idle && running.is_some();
+        if ended && !runs.is_empty() {
+            // Their slots are already freed, so stop whatever this process runs.
+            self.workers.checkpoint_all().await;
+        }
         if (state.paused || preempted || ended) && !runs.is_empty() {
             return self.pause(runs).await;
         }

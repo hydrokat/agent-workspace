@@ -427,6 +427,16 @@ pub struct QuestionRecord {
     pub priority: Option<String>,
 }
 
+impl QuestionRecord {
+    /// Still waiting for the user. An agent's suggested answer leaves it in progress.
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status,
+            QuestionStatus::Pending | QuestionStatus::Processing
+        )
+    }
+}
+
 impl Record for QuestionRecord {
     const TABLE: Table = Table::Question;
     record_id!();

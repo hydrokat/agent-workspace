@@ -304,10 +304,12 @@ async fn a_paused_sprint_is_not_verified() {
     assert_eq!(fx.phase().await, FactoryStatus::ExecutingSprint);
 }
 
-/// Ends the sprint while it runs, as a `/cancel-sprint` during a slow probe would.
+/// Ends the sprint while it runs, as a `/cancel-sprint` during a slow probe would,
+/// and leaves `next` running.
 struct CancelledMeanwhile {
     repo: Repo<FakeFoundryDb>,
     runtime: tokio::runtime::Handle,
+    next: Option<&'static str>,
 }
 
 impl HealthProbe for CancelledMeanwhile {
@@ -315,7 +317,7 @@ impl HealthProbe for CancelledMeanwhile {
         self.runtime.block_on(async {
             let mut state = self.repo.factory_state().await.unwrap();
             state.status = FactoryStatus::Idle;
-            state.current_sprint = None;
+            state.current_sprint = self.next.map(String::from);
             self.repo.put(state).await.unwrap();
         });
         unhealthy("too late")
@@ -324,19 +326,22 @@ impl HealthProbe for CancelledMeanwhile {
 
 #[tokio::test]
 async fn a_probe_that_outlives_its_sprint_queues_no_fix() {
-    let fx = fixture().await;
-    let gate = fx
-        .gate(Some(settings(Some(HEALTH), None, false)))
-        .with_probe(Arc::new(CancelledMeanwhile {
-            repo: fx.repo.clone(),
-            runtime: tokio::runtime::Handle::current(),
-        }));
-    fx.merge("t-002").await;
+    for next in [None, Some("s-099-next")] {
+        let fx = fixture().await;
+        let gate = fx
+            .gate(Some(settings(Some(HEALTH), None, false)))
+            .with_probe(Arc::new(CancelledMeanwhile {
+                repo: fx.repo.clone(),
+                runtime: tokio::runtime::Handle::current(),
+                next,
+            }));
+        fx.merge("t-002").await;
 
-    assert!(matches!(gate.tick().await.unwrap(), Verified::Idle));
+        assert!(matches!(gate.tick().await.unwrap(), Verified::Idle));
 
-    assert_eq!(fx.titles.lock().unwrap().len(), 0, "no deploy-fix task");
-    assert_eq!(fx.phase().await, FactoryStatus::Idle);
+        assert_eq!(fx.titles.lock().unwrap().len(), 0, "no deploy-fix task");
+        assert_eq!(fx.phase().await, FactoryStatus::Idle);
+    }
 }
 
 #[tokio::test]

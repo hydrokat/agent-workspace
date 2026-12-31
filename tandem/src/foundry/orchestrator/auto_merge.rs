@@ -199,7 +199,7 @@ async fn asked<D: FoundryDb>(repo: &Repo<D>, task: &str) -> Result<bool, MergeCh
     let questions: Vec<QuestionRecord> = repo.list().await.map_err(storage)?;
     Ok(questions
         .iter()
-        .any(|q| q.status == QuestionStatus::Pending && q.task.as_deref() == Some(task)))
+        .any(|q| q.is_open() && q.task.as_deref() == Some(task)))
 }
 
 /// One look at every ready task, after the forge was polled for `seen`. It merges at
@@ -236,7 +236,7 @@ pub async fn step<D: FoundryDb>(
         return Ok(held);
     }
     let state = repo.get::<FactoryState>(FACTORY_STATE_ID).await;
-    let paused = state.map_err(storage)?.is_some_and(|s| s.paused);
+    let state = state.map_err(storage)?.unwrap_or_default();
     let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
     let reviewed: BTreeSet<&str> = cycles.iter().map(|c| c.pull_request.as_str()).collect();
     for (task, pull) in &ready {
@@ -248,9 +248,15 @@ pub async fn step<D: FoundryDb>(
         let Some(status) = seen.get(&pull.id).filter(|s| !s.unavailable) else {
             continue;
         };
-        if paused {
+        // What a cancelled sprint leaves behind is the user's to merge.
+        let waiting = if task.sprint.is_none() || task.sprint != state.current_sprint {
+            Some("its sprint is not running.")
+        } else {
+            state.paused.then_some("the Foundry is paused.")
+        };
+        if let Some(why) = waiting {
             if matches!(status.verdict, Some(Readiness::Ready { .. })) {
-                held.push(not_merged(pull, "the Foundry is paused."));
+                held.push(not_merged(pull, why));
             }
             continue;
         }

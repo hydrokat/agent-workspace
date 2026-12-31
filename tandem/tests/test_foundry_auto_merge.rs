@@ -177,7 +177,18 @@ async fn desk_with(env: &'static [(&'static str, &'static str)]) -> Desk {
         live,
     };
     desk.add(&desk.id, 42, TASK).await;
+    desk.repo.put(running(false)).await.unwrap();
     desk
+}
+
+/// The sprint of `ready_task`, being built.
+fn running(paused: bool) -> FactoryState {
+    FactoryState {
+        status: FactoryStatus::ExecutingSprint,
+        current_sprint: Some("s-001-demo".into()),
+        paused,
+        ..FactoryState::default()
+    }
 }
 
 async fn desk() -> Desk {
@@ -485,10 +496,7 @@ async fn a_task_that_is_not_ready_or_a_paused_sprint_is_not_merged() {
     working.waits(None).await;
 
     let paused = desk().await;
-    let state = FactoryState {
-        paused: true,
-        ..FactoryState::default()
-    };
+    let state = running(true);
     paused.repo.put(state).await.unwrap();
     paused.waits(None).await;
 }
@@ -730,10 +738,7 @@ async fn the_merge_itself_refuses_without_the_users_own_confirmation() {
 #[tokio::test]
 async fn a_request_that_passed_but_waits_says_why() {
     let paused = desk().await;
-    let state = FactoryState {
-        paused: true,
-        ..FactoryState::default()
-    };
+    let state = running(true);
     paused.repo.put(state).await.unwrap();
     let held = paused.held().await;
     assert_eq!(
@@ -839,10 +844,7 @@ async fn said(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_loop_says_each_reason_once() {
     let desk = desk().await;
-    let state = FactoryState {
-        paused: true,
-        ..FactoryState::default()
-    };
+    let state = running(true);
     desk.repo.put(state).await.unwrap();
     let (mut seen, stop, following) = follow(desk.executor, desk.repo);
 
@@ -891,4 +893,57 @@ async fn quitting_during_a_merge_finishes_and_records_it() {
 
     let task = repo.get::<TaskRecord>(TASK).await.unwrap().unwrap();
     assert_eq!(task.status, TaskStatus::Merged);
+}
+
+#[tokio::test]
+async fn requests_of_a_sprint_that_is_not_running_are_left_to_the_user() {
+    for current in [None, Some("s-002-other".to_string())] {
+        let desk = desk().await;
+        let state = FactoryState {
+            current_sprint: current.clone(),
+            ..running(false)
+        };
+        desk.repo.put(state).await.unwrap();
+
+        let held = desk.held().await;
+
+        assert_eq!(
+            held,
+            ["PR #42 (3f2a91c) was not merged automatically: its sprint is not running."],
+            "{current:?}"
+        );
+        assert_eq!(desk.merges(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_question_an_agent_is_working_on_still_holds_the_merge() {
+    let desk = desk().await;
+    desk.repo
+        .put(QuestionRecord {
+            id: "question-1".into(),
+            sprint: None,
+            task: Some(TASK.into()),
+            kind: QuestionKind::Decision,
+            prompt: "Which one?".into(),
+            options: Vec::new(),
+            answer: Some("A suggestion".into()),
+            kb_checked_paths: Vec::new(),
+            kb_vagueness_reason: None,
+            status: QuestionStatus::Processing,
+            actor: Actor {
+                kind: ActorKind::System,
+                id: "delivery".into(),
+            },
+            severity: None,
+            progress_pct: 10,
+            resolved_at: None,
+            repo_id: None,
+            room_id: None,
+            priority: None,
+        })
+        .await
+        .unwrap();
+
+    desk.waits(Some("question about it is open")).await;
 }

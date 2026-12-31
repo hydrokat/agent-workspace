@@ -1431,6 +1431,12 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     }
                     _ => DashboardEffect::None,
                 };
+                if let Some(what) = user_only_change(&effect)
+                    && let Some(refusal) = executor.refuse_change(&what).await
+                {
+                    dash.say(LogLevel::Error, refusal);
+                    continue;
+                }
                 if let Some(action) = decision(&mut dash, &effect) {
                     run_action(&mut dash, &executor, action, cmd_tx.clone());
                 }
@@ -1467,8 +1473,8 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             let next = dash.auto_merge_next();
                             if let Ok(updated) = FactoryConfig::set(&factory_dir, "auto_merge", next) {
                                 let conf_id = Confirmation::AutoMerge.id();
-                                if next == "on" {
-                                    let _ = repo
+                                let confirmed = if next == "on" {
+                                    repo
                                         .put(AuditRecord {
                                             id: conf_id,
                                             at: repo.now(),
@@ -1477,13 +1483,21 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                             subject: "auto_merge".to_string(),
                                             details: serde_json::json!({ "value": "on" }),
                                         })
-                                        .await;
+                                        .await
                                 } else {
-                                    let _ = repo.delete::<AuditRecord>(&conf_id).await;
-                                }
+                                    repo.delete::<AuditRecord>(&conf_id).await
+                                };
                                 dash.config = updated;
-                                dash.auto_merge_unconfirmed = false;
-                                dash.say(LogLevel::Info, format!("auto_merge = {next}"));
+                                match confirmed {
+                                    Ok(_) => {
+                                        dash.auto_merge_unconfirmed = false;
+                                        dash.say(LogLevel::Info, format!("auto_merge = {next}"));
+                                    }
+                                    Err(err) => dash.say(
+                                        LogLevel::Error,
+                                        format!("auto_merge = {next} was not confirmed: {err}"),
+                                    ),
+                                }
                             } else {
                                 dash.say(LogLevel::Error, "auto_merge was not saved.");
                             }
@@ -1985,16 +1999,23 @@ fn decision(
         }
         DashboardEffect::ApprovePr { pr_id } => {
             log_started(dash, "Approving", pr_id);
+            let shown = dash.snapshot.prs.get(pr_id);
             Some(self::actions::Action::Approve {
+                head_sha: shown.map(|p| p.head_sha.clone()).unwrap_or_default(),
                 pr_id: pr_id.clone(),
-                head_sha: None,
+                confirmed: None,
             })
         }
-        DashboardEffect::ConfirmApprove { pr_id, head_sha } => {
+        DashboardEffect::ConfirmApprove {
+            pr_id,
+            head_sha,
+            findings,
+        } => {
             log_started(dash, "Approving", pr_id);
             Some(self::actions::Action::Approve {
                 pr_id: pr_id.clone(),
-                head_sha: Some(head_sha.clone()),
+                head_sha: head_sha.clone(),
+                confirmed: Some(*findings),
             })
         }
         DashboardEffect::ConfirmCancel => {
@@ -2045,6 +2066,7 @@ fn dialog_for(reply: &Reply) -> Option<self::confirm_dialog::ConfirmDialog> {
         ));
     }
     let Reply::ConfirmApproval {
+        lines,
         pr_id,
         label,
         head_sha,
@@ -2053,18 +2075,31 @@ fn dialog_for(reply: &Reply) -> Option<self::confirm_dialog::ConfirmDialog> {
     else {
         return None;
     };
-    let short: String = head_sha.chars().take(7).collect();
     Some(self::confirm_dialog::ConfirmDialog::new(
         format!("APPROVE {label}"),
-        vec![
-            format!("The reviewer has {findings} open finding(s) on {short}."),
-            "Your approval settles them, so the request can be merged.".to_string(),
-        ],
+        lines.clone(),
         self::dashboard::DashboardEffect::ConfirmApprove {
             pr_id: pr_id.clone(),
             head_sha: head_sha.clone(),
+            findings: *findings,
         },
     ))
+}
+
+/// The setting or record an effect writes from the dashboard's own loop, when only
+/// the user may change it. Commands are checked by the executor.
+#[cfg(unix)]
+fn user_only_change(effect: &self::dashboard::DashboardEffect) -> Option<String> {
+    use self::dashboard::DashboardEffect as Effect;
+    Some(match effect {
+        Effect::ConfirmSetting { target } => target.to_string(),
+        Effect::SetConfig { key, .. } => key.clone(),
+        Effect::SaveGeminiKey(_) | Effect::ClearGeminiKey => "gemini_key".to_string(),
+        Effect::ToggleAgyProvider(_) => "agy_enabled".to_string(),
+        Effect::ToggleRunning(_) => "paused".to_string(),
+        Effect::CycleTaskStatus { .. } => "task_status".to_string(),
+        _ => return None,
+    })
 }
 
 /// A line for Logs, whether it ends the command, and the dialog it opens, if any.
@@ -2193,13 +2228,11 @@ fn format_command_reply(reply: Reply) -> (self::logs_panel::LogLevel, String) {
             LogLevel::Error,
             format!("merge check failed for {pr_id}: {error}"),
         ),
-        Reply::ConfirmApproval {
-            label, findings, ..
-        } => (
+        Reply::ConfirmApproval { label, lines, .. } => (
             LogLevel::Warn,
             format!(
-                "{label} has {findings} open finding(s) from the reviewer. \
-                 Nothing is approved until you confirm."
+                "{label}: {} Nothing is approved until you confirm.",
+                lines.first().map_or("", String::as_str)
             ),
         ),
         Reply::ConfirmForceMerge { pr_id, .. } => (
@@ -2847,6 +2880,20 @@ mod command_log_tests {
         })
         .await
         .unwrap();
+        repo.put(ReviewCycleRecord {
+            id: "review-1".into(),
+            task: String::new(),
+            pull_request: id.clone(),
+            head_sha: head.into(),
+            round: 1,
+            verdict: ReviewVerdict::Pass,
+            blocking_issues: 0,
+            summary: None,
+            reviewer_slot: Some(2),
+            at: 1.0,
+        })
+        .await
+        .unwrap();
         let forge = Arc::new(MockForge::new());
         forge.set_merge_state(
             42,
@@ -2903,6 +2950,48 @@ mod command_log_tests {
             .iter()
             .any(|entry| entry.level == LogLevel::Error && entry.message.contains("denied for"));
         assert!(refused, "{logs}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_terminal_changes_nothing_the_dashboard_writes_itself() {
+        let (_dir, root) = workspace();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
+        let executor = Executor::new(repo.clone(), sync, root)
+            .with_env(Arc::new(|name| {
+                (name == "TANDEM_ROLE").then(|| "orchestrator".to_string())
+            }))
+            .with_pane_role(Arc::new(|_| None));
+        let effects = [
+            DashboardEffect::ConfirmSetting {
+                target: "auto_merge",
+            },
+            DashboardEffect::SetConfig {
+                key: "max_workers".into(),
+                value: "9".into(),
+            },
+            DashboardEffect::ToggleRunning(true),
+            DashboardEffect::CycleTaskStatus {
+                task_id: "task-1".into(),
+                next: TaskStatus::MergeReady,
+            },
+        ];
+
+        for effect in &effects {
+            let what = user_only_change(effect).expect("the user's alone");
+            let refused = executor.refuse_change(&what).await;
+            assert!(refused.is_some_and(|why| why.contains("agent")), "{what}");
+        }
+
+        assert_eq!(user_only_change(&DashboardEffect::SaveSession), None);
+        let audits: Vec<AuditRecord> = repo.list().await.unwrap();
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|a| a.action == "settings.refused")
+                .count(),
+            effects.len()
+        );
     }
 
     #[tokio::test]

@@ -22,6 +22,12 @@ Gets a stuck Foundry sprint moving: merges made anywhere finish their tasks, `[A
 - **Approve, merge and other button results showed only on the Settings tab**: every result is now in Logs.
 - **Two dashboards could try to merge the same request twice** with auto-merge on. This needs both, and the store service, to run this release.
 
+### Security
+
+- **Auto-merge holds (Version impact: Minor)**: it merges only requests of the running sprint, so cancelling a sprint does not release its open requests to it. A question an agent has only suggested an answer to still holds the merge. Agents can no longer resolve or delete a question that holds a merge, or set a task to `MERGE_READY` or `MERGED` through the MCP tools.
+- **Dashboard settings from an agent's terminal**: turning auto-merge on, other settings, pausing and task status changes are refused and recorded, as commands already were.
+- **`[APPROVE]`** asks before it approves a commit the screen has not shown or nothing has reviewed.
+
 ## [2.9.1] — 2026-12-31
 
 Lets you choose an idea's direction and answer questions in the Foundry dashboard (`p-072`). **Version impact: Patch.**

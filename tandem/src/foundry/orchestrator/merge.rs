@@ -319,6 +319,8 @@ pub struct HeadReview {
     pub head_sha: String,
     /// Findings of the newest review of this commit, which an approval settles.
     pub open_findings: u32,
+    /// Whether anything has reviewed this commit.
+    pub reviewed: bool,
 }
 
 pub async fn head_review<D: FoundryDb>(
@@ -333,11 +335,12 @@ pub async fn head_review<D: FoundryDb>(
     if !state.open {
         return Err(MergeCheckError::NotOpen(label));
     }
-    let open_findings = open_findings(&reviews_of(repo, pr_id).await?, &state.head_sha);
+    let cycles = reviews_of(repo, pr_id).await?;
     Ok(HeadReview {
         label,
+        open_findings: open_findings(&cycles, &state.head_sha),
+        reviewed: cycles.iter().any(|c| c.head_sha == state.head_sha),
         head_sha: state.head_sha,
-        open_findings,
     })
 }
 
