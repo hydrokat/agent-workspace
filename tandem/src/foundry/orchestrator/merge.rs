@@ -13,14 +13,15 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::auto_merge;
 use super::integrator::staging_gate;
 use super::state_machine::OrchestratorError;
 use crate::foundry::forge::{
     Check, ForgeClient, ForgeError, MergeState, Mergeable, ReviewDecision, outbound, summarize,
 };
 use crate::foundry::store::models::{
-    Actor, ActorKind, PrState, PullRequestRecord, QuestionKind, QuestionRecord, QuestionStatus,
-    ReviewCycleRecord, ReviewVerdict, TaskRecord, TaskStatus, VcsProvider,
+    Actor, ActorKind, AuditRecord, PrState, PullRequestRecord, QuestionKind, QuestionRecord,
+    QuestionStatus, ReviewCycleRecord, ReviewVerdict, TaskRecord, TaskStatus, VcsProvider,
 };
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
@@ -388,7 +389,20 @@ pub async fn readiness<D: FoundryDb>(
     })
 }
 
-/// Marks the request and its task as merged.
+/// The id of the audit entry that says the merge of a request has been recorded.
+fn recorded_id(pr_id: &str) -> String {
+    format!("merge-recorded:{pr_id}")
+}
+
+fn system() -> Actor {
+    Actor {
+        kind: ActorKind::System,
+        id: "merge".to_string(),
+    }
+}
+
+/// Marks the request and its task as merged. It notes that it did, so that a task
+/// the user queues again later is not marked merged a second time.
 pub async fn record_merged<D: FoundryDb>(
     repo: &Repo<D>,
     pr_id: &str,
@@ -396,9 +410,58 @@ pub async fn record_merged<D: FoundryDb>(
     let pull = repo
         .update::<PullRequestRecord>(pr_id, |p| p.state = PrState::Merged)
         .await?;
-    if let Some(task) = pull.and_then(|p| p.task) {
-        repo.update::<TaskRecord>(&task, |t| t.status = TaskStatus::Merged)
+    let Some(pull) = pull else {
+        return Ok(());
+    };
+    if let Some(task) = &pull.task {
+        repo.update::<TaskRecord>(task, |t| t.status = TaskStatus::Merged)
             .await?;
+    }
+    repo.put(AuditRecord {
+        id: recorded_id(pr_id),
+        at: repo.now(),
+        actor: system(),
+        action: "merge.recorded".to_string(),
+        subject: subject(&pull),
+        details: json!({ "head_sha": pull.head_sha, "task": pull.task }),
+    })
+    .await
+}
+
+/// Finishes the task of every merged request whose merge nothing recorded: one made
+/// on the forge, or one the Foundry made and stopped before writing down. A task
+/// with another open request is left as it is.
+pub async fn record_forge_merges<D: FoundryDb>(repo: &Repo<D>) -> Result<(), MergeCheckError> {
+    let pulls: Vec<PullRequestRecord> = repo.list().await.map_err(storage)?;
+    for pull in pulls.iter().filter(|p| p.state == PrState::Merged) {
+        let Some(task_id) = &pull.task else {
+            continue;
+        };
+        let recorded = repo.get::<AuditRecord>(&recorded_id(&pull.id)).await;
+        let open_too = pulls
+            .iter()
+            .any(|p| p.state == PrState::Open && p.task.as_ref() == Some(task_id));
+        if recorded.map_err(storage)?.is_some() || open_too {
+            continue;
+        }
+        let task = repo.get::<TaskRecord>(task_id).await.map_err(storage)?;
+        let Some(task) = task else {
+            continue;
+        };
+        if auto_merge::finish(repo, &task, pull).await? {
+            continue;
+        }
+        record_merged(repo, &pull.id).await.map_err(storage)?;
+        if task.status != TaskStatus::Merged {
+            repo.audit(
+                system(),
+                "merge.outside_foundry",
+                &subject(pull),
+                json!({ "head_sha": pull.head_sha, "task": task_id }),
+            )
+            .await
+            .map_err(storage)?;
+        }
     }
     Ok(())
 }

@@ -146,6 +146,20 @@ async fn merged<D: FoundryDb>(
     .await
 }
 
+/// Records and announces a merge that auto-merge tried and did not get to record.
+/// Says whether it had tried this commit.
+pub(super) async fn finish<D: FoundryDb>(
+    repo: &Repo<D>,
+    task: &TaskRecord,
+    pull: &PullRequestRecord,
+) -> Result<bool, MergeCheckError> {
+    if !tried(repo, &pull.id, &pull.head_sha).await? {
+        return Ok(false);
+    }
+    merged(repo, task, pull, &pull.head_sha).await?;
+    Ok(true)
+}
+
 /// Reasons that pass by themselves, or that mean there is nothing left to merge.
 fn settles_itself(reason: &Reason, checks: usize) -> bool {
     match reason {
@@ -187,9 +201,7 @@ pub async fn step<D: FoundryDb>(
 
     // A merge that finished on the forge while the dashboard was closed.
     for (task, pull) in ready.iter().filter(|(_, p)| p.state == PrState::Merged) {
-        if tried(repo, &pull.id, &pull.head_sha).await? {
-            merged(repo, task, pull, &pull.head_sha).await?;
-        }
+        finish(repo, task, pull).await?;
     }
 
     let state = repo.get::<FactoryState>(FACTORY_STATE_ID).await;

@@ -292,7 +292,7 @@ pub fn render_overview(
             );
             let ci = clean(&repo.ci_status);
             let ci_color = match ci.as_str() {
-                "PASS" => p.emerald,
+                "PASS" | "PASSED" => p.emerald,
                 "FAIL" => p.crimson,
                 _ => p.amber,
             };

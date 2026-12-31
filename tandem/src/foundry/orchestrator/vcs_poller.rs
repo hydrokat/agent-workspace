@@ -5,13 +5,14 @@
 //! task's branch, or a `foundry/sprint-*` / `foundry/hotfix-*` branch. The
 //! integrator's own verdicts (`review_status`, `staging_status`) are never
 //! overwritten, except that a new head commit voids the earlier review and staging
-//! verdicts.
+//! verdicts. A request found merged also finishes its task.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::foundry::git::refs::is_foundry_branch;
+use crate::foundry::orchestrator::merge::record_forge_merges;
 use crate::foundry::store::models::{
     PrState, PullRequestRecord, RunnerType, TaskRecord, VcsProvider as DbProvider, WorkerRunRecord,
 };
@@ -284,6 +285,14 @@ impl<D: FoundryDb> VcsPoller<D> {
     }
 
     pub async fn poll_once(&self) -> Result<PollReport, PollError> {
+        let report = self.copy_from_forges().await?;
+        record_forge_merges(&self.repo)
+            .await
+            .map_err(|error| PollError::Storage(error.to_string()))?;
+        Ok(report)
+    }
+
+    async fn copy_from_forges(&self) -> Result<PollReport, PollError> {
         let (due, skipped) = self.due(repos::discover(&self.workspace));
         let mut report = PollReport {
             repos_skipped: skipped,

@@ -14,6 +14,7 @@ use tandem::factory::broker::checks::{NewSpecTask, new_task_via_specs_py};
 use tandem::foundry::config::{FactoryConfig, StagingSettings};
 use tandem::foundry::forge::DeployRun;
 use tandem::foundry::orchestrator::Orchestrator;
+use tandem::foundry::orchestrator::merge::record_forge_merges;
 use tandem::foundry::orchestrator::preempt::ORCHESTRATOR_SLOT;
 use tandem::foundry::orchestrator::scheduler::TaskScheduler;
 use tandem::foundry::orchestrator::verify::*;
@@ -301,6 +302,26 @@ async fn a_paused_sprint_is_not_verified() {
 
     assert!(matches!(gate.tick().await.unwrap(), Verified::Idle));
     assert_eq!(fx.phase().await, FactoryStatus::ExecutingSprint);
+}
+
+#[tokio::test]
+async fn a_request_merged_on_the_forge_moves_the_sprint_to_verification() {
+    let fx = fixture().await;
+    let gate = fx.gate(Some(settings(Some(HEALTH), None, false)));
+    fx.probe.then(healthy());
+    fx.repo
+        .update::<TaskRecord>(&format!("{PHASE}/t-002"), |t| {
+            t.status = TaskStatus::MergeReady
+        })
+        .await
+        .unwrap();
+    assert!(matches!(gate.tick().await.unwrap(), Verified::Idle));
+
+    record_forge_merges(&fx.repo).await.unwrap();
+    gate.tick().await.unwrap();
+
+    assert_eq!(fx.task("t-002").await.status, TaskStatus::Merged);
+    assert_eq!(fx.phase().await, FactoryStatus::Cleanup);
 }
 
 #[tokio::test]

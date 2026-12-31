@@ -2663,7 +2663,7 @@ pub async fn execute_tui_merge_pr<D: FoundryDb>(
         return format!("Merge failed for PR #{}: {err}", pr.pr_number);
     }
     pr.state = PrState::Merged;
-    pr.ci_status = "PASS".to_string();
+    pr.ci_status = "PASSED".to_string();
     let _ = repo.put(pr.clone()).await;
     let _ = repo
         .audit(
