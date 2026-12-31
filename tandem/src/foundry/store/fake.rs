@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 use super::{
     CHANGE_BUFFER, CONFLICT, Change, ChangeAction, ChangeStream, FoundryDb, FoundryDbError,
     MAX_DOCUMENT_BYTES, MAX_QUERY_BYTES, MAX_SEARCH_LIMIT, SearchHit, SearchQuery, SumFilter,
-    Table, Write, check_batch, storable, validate_field, validate_id,
+    Table, Write, check_batch, revision_of, storable, validate_field, validate_id,
 };
 
 const DOCUMENT_KINDS: &[&str] = &[
@@ -253,10 +253,7 @@ impl FoundryDb for FakeFoundryDb {
     ) -> Result<(), FoundryDbError> {
         let _checking = self.checking.lock().await;
         for (table, id, expected) in checks {
-            let current = self
-                .get(table, &id)
-                .await?
-                .and_then(|doc| doc.get("revision").and_then(Value::as_u64));
+            let current = self.get(table, &id).await?.map(|doc| revision_of(&doc));
             if current != expected {
                 return Err(FoundryDbError::Backend(format!(
                     "document {id:?} {CONFLICT} {expected:?}, current revision is {current:?}"

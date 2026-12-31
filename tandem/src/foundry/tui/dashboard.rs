@@ -7,7 +7,7 @@
 //! - Keyboard-only navigation (`1`–`6`, `,`, `Space`, `r`, `Tab`/`Shift+Tab`, arrows/`j`/`k`,
 //!   `Enter`, `Esc`) mirrors every mouse action without colliding with text inputs or `Ctrl+g`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crossterm::event::{
@@ -17,6 +17,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+use super::actions::Reply;
 use super::app::Snapshot;
 use super::command_pane::{CommandPane, CommandSubmit, HIT_COMMAND_PANE, render_command_pane};
 use super::confirm_dialog::{ConfirmDialog, DialogAction};
@@ -43,7 +44,7 @@ use super::views::inbox::{
     IdeaFilter, InboxInputMode, InboxViewState, filtered_ideas, idea_to_choose, inbox_badge_count,
     render_inbox,
 };
-use super::views::prs::{HIT_PR_LINK_BASE, filtered_prs, render_prs};
+use super::views::prs::{HIT_PR_LINK_BASE, PrsState, filtered_prs, render_prs};
 use super::views::queries::{
     QueriesViewState, QueryFilter, awaits_answer, filtered_queries, render_queries,
 };
@@ -58,6 +59,7 @@ use super::views::{
 use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::orchestrator::intake::label;
+use crate::foundry::orchestrator::pr_status::PrStatus;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
 use crate::foundry::store::models::{
@@ -311,6 +313,10 @@ pub struct FoundryDashboard {
     pub confirm_target_id: Option<String>,
     pub confirm_input: String,
     pub notice: Option<String>,
+    /// What the forge last said about each request.
+    pub statuses: BTreeMap<String, PrStatus>,
+    /// Auto-merge is on without the user's confirmation, so nothing merges.
+    pub auto_merge_unconfirmed: bool,
     pub pr_diff_preview: Option<String>,
     pub menu_modal: Option<MenuModal>,
     pub quota_modal: Option<QuotaModal>,
@@ -368,6 +374,8 @@ impl FoundryDashboard {
             confirm_target_id: None,
             confirm_input: String::new(),
             notice: None,
+            statuses: BTreeMap::new(),
+            auto_merge_unconfirmed: false,
             pr_diff_preview: None,
             menu_modal: None,
             quota_modal: None,
@@ -646,6 +654,37 @@ impl FoundryDashboard {
         let safe = redact(&clean(&message.into()), &context).into_string();
         self.log_command(level, &safe);
         self.notice = Some(safe);
+    }
+
+    /// Takes what the loop that follows the requests found.
+    pub fn follow(&mut self, reply: Reply) {
+        match reply {
+            Reply::PrStatuses(statuses) => self.statuses = statuses,
+            Reply::AutoMerge { unconfirmed, held } => {
+                if unconfirmed && !self.auto_merge_unconfirmed {
+                    self.say(
+                        LogLevel::Warn,
+                        "Auto-merge is on but not confirmed, so nothing merges. \
+                         Confirm it in Settings.",
+                    );
+                }
+                self.auto_merge_unconfirmed = unconfirmed;
+                for line in held {
+                    self.say(LogLevel::Warn, line);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The value the auto-merge row changes to. Turning on what is already on but
+    /// unconfirmed confirms it.
+    pub fn auto_merge_next(&self) -> &'static str {
+        if self.config.auto_merge && !self.auto_merge_unconfirmed {
+            "off"
+        } else {
+            "on"
+        }
     }
 
     /// Says how a button or form turned out.
@@ -2149,15 +2188,13 @@ impl FoundryDashboard {
                 );
             }
             FoundryTab::Prs => {
-                render_prs(
-                    viewport,
-                    buf,
-                    &self.snapshot,
-                    &self.repo_scope,
-                    self.list_index,
-                    &palette,
-                    &mut self.hits,
-                );
+                let prs = PrsState {
+                    snapshot: &self.snapshot,
+                    repo_scope: &self.repo_scope,
+                    statuses: &self.statuses,
+                    selected: self.list_index,
+                };
+                render_prs(viewport, buf, &prs, &palette, &mut self.hits);
             }
             FoundryTab::Settings => {
                 render_settings_tab(
@@ -2165,6 +2202,7 @@ impl FoundryDashboard {
                     buf,
                     &SettingsTabState {
                         config: &self.config,
+                        auto_merge_unconfirmed: self.auto_merge_unconfirmed,
                         theme: self.theme,
                         show_bubbles: self.show_bubbles,
                         show_trails: self.show_trails,

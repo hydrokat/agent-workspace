@@ -158,6 +158,12 @@ pub enum Reply {
         evidence: MergeGateEvidence,
     },
     /// The reviewer has findings open on the commit the user asked to approve.
+    /// What the loop that merges has to say: new reasons it left a request, and
+    /// whether auto-merge waits for the user's confirmation.
+    AutoMerge {
+        unconfirmed: bool,
+        held: Vec<String>,
+    },
     ConfirmApproval {
         pr_id: String,
         label: String,
@@ -1148,12 +1154,20 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         (self.probes)(Path::new(&repository.path), provider)
     }
 
+    /// Whether auto-merge is turned on without the user's confirmation.
+    pub async fn auto_merge_unconfirmed(&self) -> bool {
+        auto_merge::unconfirmed(&self.repo, &factory_root(&self.workspace)).await
+    }
+
     /// Merges a request that passed everything, when the user has turned that on.
     /// `seen` is what the last poll of the forge found. Nothing is merged from an
-    /// agent's terminal.
-    pub async fn auto_merge(&self, seen: &BTreeMap<String, PrStatus>) -> Result<(), String> {
+    /// agent's terminal. Returns why requests were left to the user.
+    pub async fn auto_merge(
+        &self,
+        seen: &BTreeMap<String, PrStatus>,
+    ) -> Result<Vec<String>, String> {
         if self.agent_refusal().is_some() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let checkout = |pull: &PullRequestRecord| {
             let path = repository_of(&self.workspace, &pull.id)?.path;

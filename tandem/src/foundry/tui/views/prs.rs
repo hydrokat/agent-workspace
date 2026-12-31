@@ -1,6 +1,6 @@
 //! Pull Requests view: coordinated multi-repo merge sets and per-PR approve/merge actions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -10,6 +10,7 @@ use super::{
     HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_ROW_BASE, fill_void,
     in_scope,
 };
+use crate::foundry::orchestrator::pr_status::{PrStatus, badge};
 use crate::foundry::store::models::{PrState, PullRequestRecord};
 use crate::foundry::tui::app::Snapshot;
 use crate::foundry::tui::theme::Palette;
@@ -34,15 +35,27 @@ pub fn filtered_prs<'a>(snapshot: &'a Snapshot, repo_scope: &str) -> Vec<&'a Pul
     items
 }
 
+pub struct PrsState<'a> {
+    pub snapshot: &'a Snapshot,
+    pub repo_scope: &'a str,
+    /// What the forge last said about each request.
+    pub statuses: &'a BTreeMap<String, PrStatus>,
+    pub selected: usize,
+}
+
 pub fn render_prs(
     area: Rect,
     buf: &mut Buffer,
-    snapshot: &Snapshot,
-    repo_scope: &str,
-    selected: usize,
+    state: &PrsState<'_>,
     p: &Palette,
     hits: &mut HitMap,
 ) {
+    let PrsState {
+        snapshot,
+        repo_scope,
+        statuses,
+        selected,
+    } = *state;
     fill_void(area, buf, p);
     if area.height < 3 || area.width < 16 {
         return;
@@ -137,12 +150,17 @@ pub fn render_prs(
         let max_link_w = area.width.saturating_sub(2);
         let link_w = (link_label.chars().count() as u16).min(max_link_w);
         let rest_x = area.x + 1 + link_w + 1;
+        // What the forge last said says more than "Open".
+        let now = statuses
+            .get(&pr.id)
+            .filter(|_| pr.state == PrState::Open)
+            .map_or_else(|| format!("{:?}", pr.state), |status| badge(status, ascii));
         let line = format!(
             "{:<23} {:<7} {:<10} {:<7} {}",
             clean(&pr.head_branch).chars().take(22).collect::<String>(),
             clean(&pr.ci_status),
             clean(&pr.review_status),
-            format!("{:?}", pr.state),
+            now,
             clean(pr.merge_set.as_deref().unwrap_or("—"))
         );
         buf.set_stringn(
@@ -261,7 +279,13 @@ mod pr_link_tests {
         let area = Rect::new(0, 0, 100, 10);
         let mut buf = Buffer::empty(area);
         let mut hits = HitMap::default();
-        render_prs(area, &mut buf, &snap, "ALL", 0, &p, &mut hits);
+        let state = PrsState {
+            snapshot: &snap,
+            repo_scope: "ALL",
+            statuses: &BTreeMap::new(),
+            selected: 0,
+        };
+        render_prs(area, &mut buf, &state, &p, &mut hits);
         assert_eq!(hits.at(1, 2), Some(Hit::Row(HIT_PR_LINK_BASE)));
         assert_eq!(hits.at(12, 2), Some(Hit::Row(HIT_VIEW_ROW_BASE)));
     }

@@ -668,7 +668,9 @@ fn said(replies: &[Reply]) -> String {
             Reply::Log { slot, .. } => format!("log {slot}"),
             Reply::Settings { .. } => "settings".to_string(),
             Reply::Antigravity(_) => "antigravity".to_string(),
-            Reply::PrStatuses(_) | Reply::Activity { .. } => String::new(),
+            Reply::PrStatuses(_) | Reply::Activity { .. } | Reply::AutoMerge { .. } => {
+                String::new()
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

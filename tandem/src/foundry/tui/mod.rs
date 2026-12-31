@@ -28,6 +28,7 @@ pub mod theme;
 pub mod topbar;
 pub mod views;
 
+use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1135,15 +1136,29 @@ pub async fn follow_requests<D: FoundryDb + 'static>(
 ) {
     let mut poller = StatusPoller::new(repo);
     let probe_for = |pull: &_| executor.probe_for(pull);
+    let mut told = BTreeSet::new();
+    let mut unconfirmed = false;
     loop {
         let seen = tokio::select! {
             _ = stop.changed() => return,
             seen = poller.poll(&probe_for) => seen,
         };
         // A store or forge error is tried again at the next poll.
-        let _ = executor.auto_merge(&seen).await;
+        let mut held = executor
+            .auto_merge(&seen)
+            .await
+            .unwrap_or_else(|error| vec![format!("Auto-merge could not run: {error}")]);
+        held.retain(|line| told.insert(line.clone()));
+        let waits = executor.auto_merge_unconfirmed().await;
         if statuses.send(Reply::PrStatuses(seen)).await.is_err() {
             return;
+        }
+        if !held.is_empty() || waits != unconfirmed {
+            unconfirmed = waits;
+            let said = Reply::AutoMerge { unconfirmed, held };
+            if statuses.send(said).await.is_err() {
+                return;
+            }
         }
         tokio::select! {
             _ = stop.changed() => return,
@@ -1349,6 +1364,21 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
         ),
     }
 
+    // The loop that merges, when the user has turned that on.
+    dash.follow(Reply::AutoMerge {
+        unconfirmed: executor.auto_merge_unconfirmed().await,
+        held: Vec::new(),
+    });
+    let (statuses, mut statused) = mpsc::channel(1);
+    let (stop, stopped) = watch::channel(false);
+    let following = tokio::spawn(follow_requests(
+        executor.clone(),
+        repo.clone(),
+        Duration::from_secs(runtime.config.ci_poll_secs),
+        statuses,
+        stopped,
+    ));
+
     let sampler = TelemetrySampler::new();
     sampler.spawn_background();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<CommandReply>(64);
@@ -1387,6 +1417,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         apply_command_reply(&mut dash, reply);
                     }
                 }
+                Some(reply) = statused.recv() => dash.follow(reply),
                 () = tokio::time::sleep(timeout) => {}
             }
 
@@ -1433,7 +1464,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             id: "dashboard".to_string(),
                         };
                         if target == "auto_merge" {
-                            let next = if dash.config.auto_merge { "off" } else { "on" };
+                            let next = dash.auto_merge_next();
                             if let Ok(updated) = FactoryConfig::set(&factory_dir, "auto_merge", next) {
                                 let conf_id = Confirmation::AutoMerge.id();
                                 if next == "on" {
@@ -1451,6 +1482,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     let _ = repo.delete::<AuditRecord>(&conf_id).await;
                                 }
                                 dash.config = updated;
+                                dash.auto_merge_unconfirmed = false;
                                 dash.say(LogLevel::Info, format!("auto_merge = {next}"));
                             } else {
                                 dash.say(LogLevel::Error, "auto_merge was not saved.");
@@ -1717,6 +1749,10 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
         DisableBracketedPaste
     );
     let _ = terminal.show_cursor();
+    // A merge under way is finished and recorded before the store closes.
+    drop(statused);
+    let _ = stop.send(true);
+    let _ = following.await;
     drop((executor, events));
     runtime.shutdown().await;
     result
@@ -2109,6 +2145,8 @@ fn format_command_reply(reply: Reply) -> (self::logs_panel::LogLevel, String) {
     match reply {
         Reply::Said(msg) => (LogLevel::Info, msg),
         Reply::Failed(msg) => (LogLevel::Error, msg),
+        // Only the loop that follows requests sends it, straight to the dashboard.
+        Reply::AutoMerge { held, .. } => (LogLevel::Warn, held.join(" ")),
         Reply::Log { slot, lines } => {
             let tail = lines
                 .into_iter()

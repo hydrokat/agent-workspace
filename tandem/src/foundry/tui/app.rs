@@ -575,6 +575,8 @@ impl FoundryApp {
 
     pub fn reply(&mut self, reply: Reply) {
         match reply {
+            // This screen shows the same as cards from the Foundry.
+            Reply::AutoMerge { .. } => {}
             Reply::Settings { config, confirmed } => {
                 match &mut self.settings {
                     Some(overlay) => overlay.update(*config, confirmed),

@@ -13,6 +13,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 use tandem::foundry::config::FactoryConfig;
+use tandem::foundry::orchestrator::merge::{Readiness, Reason};
+use tandem::foundry::orchestrator::pr_status::PrStatus;
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::live::FoundryEvent;
 use tandem::foundry::store::models::*;
@@ -555,4 +557,110 @@ fn escaping_the_dialog_changes_nothing() {
     assert_eq!(dash.handle_key(key(KeyCode::Esc)), DashboardEffect::None);
 
     assert_eq!(dash.dialog, None);
+}
+
+fn settings_screen(dash: &mut FoundryDashboard, width: u16, height: u16) -> String {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    dash.render(area, &mut buf);
+    (0..height)
+        .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn auto_merge_that_is_not_confirmed_is_said_in_logs_and_settings() {
+    let config = FactoryConfig {
+        auto_merge: true,
+        ..FactoryConfig::default()
+    };
+    let mut dash = FoundryDashboard::new(config, false);
+    dash.active_tab = FoundryTab::Settings;
+    dash.list_index = 5;
+    let waiting = || Reply::AutoMerge {
+        unconfirmed: true,
+        held: vec![],
+    };
+
+    dash.follow(waiting());
+    dash.follow(waiting());
+
+    let warned = logged(&dash)
+        .iter()
+        .filter(|(level, line)| *level == LogLevel::Warn && line.contains("not confirmed"))
+        .count();
+    assert_eq!(warned, 1, "{:?}", logged(&dash));
+    for (width, height) in [(80, 24), (160, 45)] {
+        let shown = settings_screen(&mut dash, width, height);
+        assert!(
+            shown.contains("on, not confirmed: nothing merges"),
+            "{width}x{height}\n{shown}"
+        );
+    }
+    assert_eq!(dash.auto_merge_next(), "on", "activating it confirms it");
+
+    dash.follow(Reply::AutoMerge {
+        unconfirmed: false,
+        held: vec!["PR #4 (5216c4c) was not merged automatically: the Foundry is paused.".into()],
+    });
+
+    assert!(
+        logged(&dash)
+            .iter()
+            .any(|(_, line)| line.contains("paused"))
+    );
+    let shown = settings_screen(&mut dash, 160, 45);
+    assert!(!shown.contains("not confirmed: nothing"), "{shown}");
+    assert_eq!(dash.auto_merge_next(), "off");
+}
+
+#[test]
+fn the_prs_tab_shows_what_the_forge_says_about_each_request() {
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.active_tab = FoundryTab::Prs;
+    dash.snapshot.prs.insert(
+        "pr-4".into(),
+        PullRequestRecord {
+            id: "pr-4".into(),
+            task: None,
+            provider: VcsProvider::Github,
+            pr_number: 4,
+            url: "https://github.com/o/r/pull/4".into(),
+            head_branch: "foundry/t-001".into(),
+            head_sha: "a".repeat(40),
+            ci_status: "PASSED".into(),
+            review_status: "APPROVED".into(),
+            staging_status: "PENDING".into(),
+            state: PrState::Open,
+            review_rounds: 1,
+            open_review_issues: Some(0),
+            waiting_ci_since: None,
+            title: None,
+            author: None,
+            repo_id: None,
+            room_id: None,
+            merge_set: None,
+            merge_order: None,
+            additions: 0,
+            deletions: 0,
+            diff_preview: None,
+        },
+    );
+    let status = PrStatus {
+        verdict: Some(Readiness::Blocked {
+            reasons: vec![Reason::Draft],
+            url: "https://github.com/o/r/pull/4".into(),
+        }),
+        checks: vec![],
+        checked_at: 0.0,
+        unavailable: false,
+    };
+
+    dash.follow(Reply::PrStatuses([("pr-4".to_string(), status)].into()));
+
+    for (width, height) in [(80, 24), (160, 45)] {
+        let shown = settings_screen(&mut dash, width, height);
+        assert!(shown.contains("draft"), "{width}x{height}\n{shown}");
+    }
 }
