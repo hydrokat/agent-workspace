@@ -21,7 +21,7 @@ const MAX_LINES: usize = 500;
 const PROMPT: &str = "> ";
 const PLACEHOLDER: &str = "Type an idea or /command";
 
-const HELP: [&str; 19] = [
+const HELP: [&str; 20] = [
     "/idea <text>   add an idea",
     "/retry <I#n>   assess an idea again",
     "/choose [I#n] <number>   pick its direction",
@@ -38,6 +38,7 @@ const HELP: [&str; 19] = [
     "/logs <slot|@A1>   read a worker's log",
     "/inspect <slot>   the same as /logs",
     "/abort   drop the plan or pause the sprint",
+    "/cancel-sprint   end a running or stuck sprint",
     "/settings   sign-in, models, budget and caps",
     "/wake <dwarf>   call a dwarf back",
     "/dismiss <dwarf>   send one to Quarters",
@@ -71,6 +72,7 @@ pub enum SlashCommand {
     Prs,
     Activity,
     Abort,
+    CancelSprint,
     Settings,
     Wake(String),
     Dismiss(String),
@@ -144,6 +146,7 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
         "/prs" => Ok(SlashCommand::Prs),
         "/activity" => Ok(SlashCommand::Activity),
         "/abort" => Ok(SlashCommand::Abort),
+        "/cancel-sprint" => Ok(SlashCommand::CancelSprint),
         "/settings" => Ok(SlashCommand::Settings),
         "/wake" => required("/wake <dwarf>").map(SlashCommand::Wake),
         "/dismiss" => required("/dismiss <dwarf>").map(SlashCommand::Dismiss),
@@ -151,7 +154,7 @@ pub fn parse_command(text: &str) -> Result<SlashCommand, String> {
             choice(number).ok_or_else(|| "There is no such option.".to_string())
         }
         _ => Err(format!(
-            "Unknown command. Try /idea, /retry, /choose, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /prs, /activity, /logs, /inspect, /abort, /wake or /dismiss (not {name})."
+            "Unknown command. Try /idea, /retry, /choose, /plan, /revise, /reject, /build, /hotfix, /merge, /force-merge, /status, /prs, /activity, /logs, /inspect, /abort, /cancel-sprint, /wake or /dismiss (not {name})."
         )),
     }
 }

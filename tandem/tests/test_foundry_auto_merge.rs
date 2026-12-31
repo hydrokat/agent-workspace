@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::TempDir;
 use tandem::foundry::config::FactoryConfig;
 use tandem::foundry::forge::mock::MockForge;
-use tandem::foundry::forge::{Check, MergeState, Mergeable, ReviewDecision};
+use tandem::foundry::forge::{Check, ForgeError, MergeState, Mergeable, ReviewDecision};
 use tandem::foundry::orchestrator::merge::MergeProbe;
 use tandem::foundry::orchestrator::pr_status::{PrStatus, StatusPoller};
 use tandem::foundry::runner::settings::Confirmation;
@@ -94,6 +94,8 @@ enum Merging {
     Works,
     Refused,
     LookupFails,
+    /// Works, but takes long enough for a second merge to start.
+    Slow,
 }
 
 struct Desk {
@@ -141,6 +143,9 @@ async fn desk_with(env: &'static [(&'static str, &'static str)]) -> Desk {
             if !view {
                 merges.lock().unwrap().push(args.to_vec());
             }
+            if mode == Merging::Slow {
+                std::thread::sleep(Duration::from_millis(300));
+            }
             let head = *live.lock().unwrap();
             Ok(CliRun {
                 code: i32::from(!view && mode == Merging::Refused),
@@ -172,7 +177,18 @@ async fn desk_with(env: &'static [(&'static str, &'static str)]) -> Desk {
         live,
     };
     desk.add(&desk.id, 42, TASK).await;
+    desk.repo.put(running(false)).await.unwrap();
     desk
+}
+
+/// The sprint of `ready_task`, being built.
+fn running(paused: bool) -> FactoryState {
+    FactoryState {
+        status: FactoryStatus::ExecutingSprint,
+        current_sprint: Some("s-001-demo".into()),
+        paused,
+        ..FactoryState::default()
+    }
 }
 
 async fn desk() -> Desk {
@@ -288,6 +304,20 @@ impl Desk {
             .unwrap()
             .unwrap()
             .status
+    }
+
+    /// Moves every attempt far enough back that it can no longer be running.
+    async fn age_attempts(&self) {
+        for attempt in self.audits("merge.auto_executed").await {
+            let older = |a: &mut AuditRecord| a.at -= 1000.0;
+            self.repo.update(&attempt.id, older).await.unwrap();
+        }
+    }
+
+    /// One poll, and why it left what had passed.
+    async fn held(&self) -> Vec<String> {
+        let seen = self.look().await;
+        self.executor.auto_merge(&seen).await.unwrap()
     }
 
     /// Two polls: nothing is merged, and one card gives `why` (or there is none).
@@ -466,10 +496,7 @@ async fn a_task_that_is_not_ready_or_a_paused_sprint_is_not_merged() {
     working.waits(None).await;
 
     let paused = desk().await;
-    let state = FactoryState {
-        paused: true,
-        ..FactoryState::default()
-    };
+    let state = running(true);
     paused.repo.put(state).await.unwrap();
     paused.waits(None).await;
 }
@@ -547,6 +574,9 @@ async fn a_merge_cut_off_by_a_crash_is_recorded_once_and_not_repeated() {
     assert_eq!(desk.cards().await.len(), 1);
 
     as_before(PrState::Open).await;
+    desk.poll().await;
+    assert!(desk.cards().await.is_empty(), "it may still be running");
+    desk.age_attempts().await;
     desk.poll().await;
     desk.poll().await;
     assert_eq!(desk.merges(), 1, "this commit was tried before");
@@ -703,4 +733,317 @@ async fn the_merge_itself_refuses_without_the_users_own_confirmation() {
         .filter(|c| *c == "merge")
         .count();
     assert_eq!(merges, 1);
+}
+
+#[tokio::test]
+async fn a_request_that_passed_but_waits_says_why() {
+    let paused = desk().await;
+    let state = running(true);
+    paused.repo.put(state).await.unwrap();
+    let held = paused.held().await;
+    assert_eq!(
+        held,
+        ["PR #42 (3f2a91c) was not merged automatically: the Foundry is paused."]
+    );
+    assert_eq!(paused.merges(), 0);
+    assert!(paused.cards().await.is_empty());
+
+    let failed = desk().await;
+    failed.forge.set_checks(HEAD, vec![check(CiStatus::Failed)]);
+    let held = failed.held().await;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0].contains("CI failed"), "{held:?}");
+
+    let running = desk().await;
+    running
+        .forge
+        .set_checks(HEAD, vec![check(CiStatus::Running)]);
+    assert!(running.held().await.is_empty(), "it has not passed yet");
+}
+
+#[tokio::test]
+async fn turned_on_without_confirmation_it_is_said_to_be_unconfirmed() {
+    let desk = desk_with(&[]).await;
+    assert!(!desk.executor.auto_merge_unconfirmed().await, "it is off");
+
+    desk.set("on").await;
+    assert!(desk.executor.auto_merge_unconfirmed().await);
+    assert!(desk.held().await.is_empty());
+    assert_eq!(desk.merges(), 0);
+
+    desk.turn_on().await;
+    assert!(!desk.executor.auto_merge_unconfirmed().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_screens_make_one_merge_call() {
+    let desk = desk().await;
+    *desk.merging.lock().unwrap() = Merging::Slow;
+    let seen = desk.look().await;
+    let Desk {
+        repo,
+        executor,
+        merges,
+        ..
+    } = desk;
+    let executor = Arc::new(executor);
+    let screens: Vec<_> = (0..2)
+        .map(|_| {
+            let (executor, seen) = (executor.clone(), seen.clone());
+            tokio::spawn(async move { executor.auto_merge(&seen).await })
+        })
+        .collect();
+    for screen in screens {
+        screen.await.unwrap().unwrap();
+    }
+
+    assert_eq!(merges.lock().unwrap().len(), 1);
+    let task = repo.get::<TaskRecord>(TASK).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Merged);
+    let cards: Vec<AgentMessageRecord> = repo.list().await.unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+}
+
+type Loop = (
+    tokio::sync::mpsc::Receiver<Reply>,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+);
+
+fn follow(executor: Executor<FakeFoundryDb>, repo: Repo<FakeFoundryDb>) -> Loop {
+    let (statuses, seen) = tokio::sync::mpsc::channel(1);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let following = tokio::spawn(tandem::foundry::tui::follow_requests(
+        Arc::new(executor),
+        repo,
+        Duration::from_millis(10),
+        statuses,
+        stopped,
+    ));
+    (seen, stop, following)
+}
+
+/// What the loop says about auto-merge in its next polls.
+async fn said(
+    seen: &mut tokio::sync::mpsc::Receiver<Reply>,
+    polls: usize,
+) -> Vec<(bool, Vec<String>)> {
+    let mut said = Vec::new();
+    let mut polled = 0;
+    while polled < polls {
+        let next = tokio::time::timeout(Duration::from_secs(10), seen.recv()).await;
+        match next.expect("a reply").expect("the loop runs") {
+            Reply::PrStatuses(_) => polled += 1,
+            Reply::AutoMerge { unconfirmed, held } => said.push((unconfirmed, held)),
+            other => panic!("{other:?}"),
+        }
+    }
+    said
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_loop_says_each_reason_once() {
+    let desk = desk().await;
+    let state = running(true);
+    desk.repo.put(state).await.unwrap();
+    let (mut seen, stop, following) = follow(desk.executor, desk.repo);
+
+    let said = said(&mut seen, 4).await;
+
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(!said[0].0);
+    assert!(said[0].1[0].contains("paused"), "{said:?}");
+    drop(seen);
+    let _ = stop.send(true);
+    following.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_loop_merges_nothing_unconfirmed_and_says_so() {
+    let desk = desk_with(&[]).await;
+    desk.set("on").await;
+    let merges = desk.merges.clone();
+    let (mut seen, stop, following) = follow(desk.executor, desk.repo);
+
+    let said = said(&mut seen, 3).await;
+
+    assert_eq!(said, [(true, Vec::new())]);
+    assert_eq!(merges.lock().unwrap().len(), 0);
+    drop(seen);
+    let _ = stop.send(true);
+    following.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quitting_during_a_merge_finishes_and_records_it() {
+    let desk = desk().await;
+    *desk.merging.lock().unwrap() = Merging::Slow;
+    let (merges, repo) = (desk.merges.clone(), desk.repo.clone());
+    let (seen, stop, following) = follow(desk.executor, desk.repo);
+    while merges.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    drop(seen);
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), following)
+        .await
+        .expect("it stops")
+        .unwrap();
+
+    let task = repo.get::<TaskRecord>(TASK).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Merged);
+}
+
+#[tokio::test]
+async fn requests_of_a_sprint_that_is_not_running_are_left_to_the_user() {
+    for current in [None, Some("s-002-other".to_string())] {
+        let desk = desk().await;
+        let state = FactoryState {
+            current_sprint: current.clone(),
+            ..running(false)
+        };
+        desk.repo.put(state).await.unwrap();
+
+        let held = desk.held().await;
+
+        assert_eq!(
+            held,
+            ["PR #42 (3f2a91c) was not merged automatically: its sprint is not running."],
+            "{current:?}"
+        );
+        assert_eq!(desk.merges(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_question_an_agent_is_working_on_still_holds_the_merge() {
+    let desk = desk().await;
+    let working = question(QuestionStatus::Processing);
+    desk.repo.put(working).await.unwrap();
+
+    desk.waits(Some("question about it is open")).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_sprint_keeps_its_requests_for_the_user_also_when_it_runs_again() {
+    let desk = desk().await;
+    let cancelled = desk
+        .executor
+        .execute(Action::CancelSprint { confirmed: true })
+        .await;
+    assert!(matches!(&cancelled[..], [Reply::Said(_)]), "{cancelled:?}");
+
+    // The sprint built again, then the task moved to another one that runs.
+    for sprint in ["s-001-demo", "s-002-other"] {
+        let mut task: TaskRecord = desk.repo.get(TASK).await.unwrap().unwrap();
+        task.sprint = Some(sprint.into());
+        desk.repo.put(task).await.unwrap();
+        let state = FactoryState {
+            current_sprint: Some(sprint.into()),
+            ..running(false)
+        };
+        desk.repo.put(state).await.unwrap();
+
+        let held = desk.held().await;
+
+        assert_eq!(
+            held,
+            ["PR #42 (3f2a91c) was not merged automatically: its sprint was cancelled."],
+            "{sprint}"
+        );
+        assert_eq!(desk.merges(), 0);
+    }
+}
+
+fn question(status: QuestionStatus) -> QuestionRecord {
+    QuestionRecord {
+        id: "question-1".into(),
+        sprint: None,
+        task: Some(TASK.into()),
+        kind: QuestionKind::Decision,
+        prompt: "Which one?".into(),
+        options: Vec::new(),
+        answer: None,
+        kb_checked_paths: Vec::new(),
+        kb_vagueness_reason: None,
+        status,
+        actor: Actor {
+            kind: ActorKind::System,
+            id: "delivery".into(),
+        },
+        severity: None,
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
+    }
+}
+
+/// What arrives while a check runs.
+#[derive(Debug, Clone, Copy)]
+enum Arrives {
+    Pause,
+    Question,
+}
+
+/// A forge whose check, once `armed`, takes long enough for something to arrive.
+struct Meanwhile {
+    forge: Arc<MockForge>,
+    repo: Repo<FakeFoundryDb>,
+    runtime: tokio::runtime::Handle,
+    armed: AtomicBool,
+    arrives: Arrives,
+}
+
+impl MergeProbe for Meanwhile {
+    fn merge_state(&self, pr: u64) -> Result<MergeState, ForgeError> {
+        if self.armed.load(Ordering::SeqCst) {
+            let arrived = async {
+                match self.arrives {
+                    Arrives::Pause => self.repo.put(running(true)).await,
+                    Arrives::Question => self.repo.put(question(QuestionStatus::Pending)).await,
+                }
+            };
+            self.runtime.block_on(arrived).unwrap();
+        }
+        MergeProbe::merge_state(&*self.forge, pr)
+    }
+
+    fn list_checks(&self, head: &str) -> Result<Vec<Check>, ForgeError> {
+        MergeProbe::list_checks(&*self.forge, head)
+    }
+
+    fn rerun_failed_ci(&self, head: &str) -> Result<usize, ForgeError> {
+        MergeProbe::rerun_failed_ci(&*self.forge, head)
+    }
+
+    fn fetch_failed_ci_logs(&self, head: &str) -> Result<String, ForgeError> {
+        MergeProbe::fetch_failed_ci_logs(&*self.forge, head)
+    }
+}
+
+#[tokio::test]
+async fn a_pause_or_a_question_during_the_last_check_stops_that_merge() {
+    for arrives in [Arrives::Pause, Arrives::Question] {
+        let mut desk = desk().await;
+        let probe = Arc::new(Meanwhile {
+            forge: desk.forge.clone(),
+            repo: desk.repo.clone(),
+            runtime: tokio::runtime::Handle::current(),
+            armed: AtomicBool::new(false),
+            arrives,
+        });
+        let seam: Arc<dyn MergeProbe> = probe.clone();
+        desk.executor = desk
+            .executor
+            .with_probes(Arc::new(move |_, _| Some(seam.clone())));
+        let seen = desk.look().await;
+        probe.armed.store(true, Ordering::SeqCst);
+
+        desk.executor.auto_merge(&seen).await.unwrap();
+
+        assert_eq!(desk.merges(), 0, "{arrives:?}");
+    }
 }

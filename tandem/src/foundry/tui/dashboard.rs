@@ -7,7 +7,7 @@
 //! - Keyboard-only navigation (`1`–`6`, `,`, `Space`, `r`, `Tab`/`Shift+Tab`, arrows/`j`/`k`,
 //!   `Enter`, `Esc`) mirrors every mouse action without colliding with text inputs or `Ctrl+g`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crossterm::event::{
@@ -17,8 +17,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+use super::actions::Reply;
 use super::app::Snapshot;
 use super::command_pane::{CommandPane, CommandSubmit, HIT_COMMAND_PANE, render_command_pane};
+use super::confirm_dialog::{ConfirmDialog, DialogAction};
 use super::footer::{BudgetConfig, quota_breakdown};
 use super::fortress::floor6::{
     Floor6Animator, Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6,
@@ -42,7 +44,7 @@ use super::views::inbox::{
     IdeaFilter, InboxInputMode, InboxViewState, filtered_ideas, idea_to_choose, inbox_badge_count,
     render_inbox,
 };
-use super::views::prs::{HIT_PR_LINK_BASE, filtered_prs, render_prs};
+use super::views::prs::{HIT_PR_LINK_BASE, PrsState, filtered_prs, render_prs};
 use super::views::queries::{
     QueriesViewState, QueryFilter, awaits_answer, filtered_queries, render_queries,
 };
@@ -54,9 +56,10 @@ use super::views::{
     HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_OPTION_BASE,
     HIT_VIEW_ROW_BASE,
 };
-use crate::factory::redact::RedactContext;
+use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::orchestrator::intake::label;
+use crate::foundry::orchestrator::pr_status::PrStatus;
 use crate::foundry::store::Table;
 use crate::foundry::store::live::FoundryEvent;
 use crate::foundry::store::models::{
@@ -135,6 +138,14 @@ pub enum DashboardEffect {
     MergePr {
         pr_id: String,
     },
+    /// The user confirmed an approval over the reviewer's open findings.
+    ConfirmApprove {
+        pr_id: String,
+        head_sha: String,
+        findings: u32,
+    },
+    /// The user typed CONFIRM in the `/cancel-sprint` dialog.
+    ConfirmCancel,
     MergeSet {
         group: String,
     },
@@ -223,9 +234,20 @@ impl std::fmt::Debug for DashboardEffect {
                 .field("next", next)
                 .finish(),
             Self::OpenPrUrl { pr_id } => f.debug_struct("OpenPrUrl").field("pr_id", pr_id).finish(),
+            Self::ConfirmCancel => f.write_str("ConfirmCancel"),
             Self::ApprovePr { pr_id } => f.debug_struct("ApprovePr").field("pr_id", pr_id).finish(),
             Self::MergePr { pr_id } => f.debug_struct("MergePr").field("pr_id", pr_id).finish(),
             Self::MergeSet { group } => f.debug_struct("MergeSet").field("group", group).finish(),
+            Self::ConfirmApprove {
+                pr_id,
+                head_sha,
+                findings,
+            } => f
+                .debug_struct("ConfirmApprove")
+                .field("pr_id", pr_id)
+                .field("head_sha", head_sha)
+                .field("findings", findings)
+                .finish(),
             Self::LinkRepo { path } => f.debug_struct("LinkRepo").field("path", path).finish(),
             Self::ClearGeminiKey => f.write_str("ClearGeminiKey"),
             Self::ToggleAgyProvider(v) => f.debug_tuple("ToggleAgyProvider").field(v).finish(),
@@ -300,9 +322,14 @@ pub struct FoundryDashboard {
     pub confirm_target_id: Option<String>,
     pub confirm_input: String,
     pub notice: Option<String>,
+    /// What the forge last said about each request.
+    pub statuses: BTreeMap<String, PrStatus>,
+    /// Auto-merge is on without the user's confirmation, so nothing merges.
+    pub auto_merge_unconfirmed: bool,
     pub pr_diff_preview: Option<String>,
     pub menu_modal: Option<MenuModal>,
     pub quota_modal: Option<QuotaModal>,
+    pub dialog: Option<ConfirmDialog>,
     pub reader: Option<(TextTarget, Reader)>,
     pub floor_animator: Floor6Animator,
     pub tick: u64,
@@ -356,9 +383,12 @@ impl FoundryDashboard {
             confirm_target_id: None,
             confirm_input: String::new(),
             notice: None,
+            statuses: BTreeMap::new(),
+            auto_merge_unconfirmed: false,
             pr_diff_preview: None,
             menu_modal: None,
             quota_modal: None,
+            dialog: None,
             reader: None,
             floor_animator: Floor6Animator::new(reduced_motion),
             tick: 0,
@@ -391,7 +421,7 @@ impl FoundryDashboard {
     }
 
     fn ask_direction(&mut self, ideas: &str) {
-        self.notify(&format!(
+        self.say(LogLevel::Warn, format!(
             "{ideas}: choose a direction. Press i, select the idea, then press an option's number."
         ));
     }
@@ -590,6 +620,7 @@ impl FoundryDashboard {
             || self.adding_repo
             || self.typing_gemini_key
             || self.confirm_pending.is_some()
+            || self.dialog.is_some()
             || self.reader.as_ref().is_some_and(|(_, r)| r.is_busy())
     }
 
@@ -599,7 +630,7 @@ impl FoundryDashboard {
             (Ok(doc), Some((open, reader))) if *open == target => reader.replace(doc, "Reloaded."),
             (Err(reason), Some((_, reader))) => reader.failed(&reason),
             (Ok(doc), _) => self.reader = Some((target, Reader::new(doc))),
-            (Err(reason), None) => self.notify(&format!("Could not open it: {reason}")),
+            (Err(reason), None) => self.say(LogLevel::Warn, format!("Could not open it: {reason}")),
         }
     }
 
@@ -625,9 +656,52 @@ impl FoundryDashboard {
         }
     }
 
-    fn notify(&mut self, message: &str) {
-        self.log_command(LogLevel::Warn, message);
-        self.notice = Some(message.to_string());
+    /// Keeps a message in Logs, which every tab shows, and as the notice the
+    /// Settings tab shows.
+    pub fn say(&mut self, level: LogLevel, message: impl Into<String>) {
+        let context = RedactContext::from_env();
+        let safe = redact(&clean(&message.into()), &context).into_string();
+        self.log_command(level, &safe);
+        self.notice = Some(safe);
+    }
+
+    /// Takes what the loop that follows the requests found.
+    pub fn follow(&mut self, reply: Reply) {
+        match reply {
+            Reply::PrStatuses(statuses) => self.statuses = statuses,
+            Reply::AutoMerge { unconfirmed, held } => {
+                if unconfirmed && !self.auto_merge_unconfirmed {
+                    self.say(
+                        LogLevel::Warn,
+                        "Auto-merge is on but not confirmed, so nothing merges. \
+                         Confirm it in Settings.",
+                    );
+                }
+                self.auto_merge_unconfirmed = unconfirmed;
+                for line in held {
+                    self.say(LogLevel::Warn, line);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The value the auto-merge row changes to. Turning on what is already on but
+    /// unconfirmed confirms it.
+    pub fn auto_merge_next(&self) -> &'static str {
+        if self.config.auto_merge && !self.auto_merge_unconfirmed {
+            "off"
+        } else {
+            "on"
+        }
+    }
+
+    /// Says how a button or form turned out.
+    pub fn report(&mut self, outcome: Result<String, String>) {
+        match outcome {
+            Ok(message) => self.say(LogLevel::Info, message),
+            Err(message) => self.say(LogLevel::Error, message),
+        }
     }
 
     fn reader_action(&mut self, action: ReaderAction) -> DashboardEffect {
@@ -658,8 +732,13 @@ impl FoundryDashboard {
 
     /// Pasted text goes to whatever takes typing. It never acts as a shortcut.
     pub fn handle_paste(&mut self, text: &str) {
-        if let Some((_, reader)) = self.reader.as_mut() {
+        if self.dialog.is_none()
+            && let Some((_, reader)) = self.reader.as_mut()
+        {
             reader.handle_paste(text);
+            return;
+        }
+        if self.dialog.is_some() {
             return;
         }
         let line = clean(&text.trim_end().replace(['\r', '\n', '\t'], " "));
@@ -756,7 +835,10 @@ impl FoundryDashboard {
         if key.kind == KeyEventKind::Release {
             return DashboardEffect::None;
         }
-        if let Some((_, reader)) = self.reader.as_mut() {
+        // A dialog is drawn over the reader, so it takes the input.
+        if self.dialog.is_none()
+            && let Some((_, reader)) = self.reader.as_mut()
+        {
             let action = reader.handle_key(&key);
             return self.reader_action(action);
         }
@@ -767,6 +849,21 @@ impl FoundryDashboard {
         // Leave Ctrl+g to tmux pane focus switching.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('g') {
             return DashboardEffect::None;
+        }
+
+        if let Some(dialog) = self.dialog.as_mut() {
+            return match dialog.handle_key(key) {
+                DialogAction::None => DashboardEffect::None,
+                DialogAction::Close => {
+                    self.dialog = None;
+                    self.say(LogLevel::Info, "Cancelled.");
+                    DashboardEffect::None
+                }
+                DialogAction::Confirm => self
+                    .dialog
+                    .take()
+                    .map_or(DashboardEffect::None, |dialog| dialog.confirm),
+            };
         }
 
         if let Some(effect) = self.handle_text_input_key(key) {
@@ -976,7 +1073,7 @@ impl FoundryDashboard {
                     }
                     None => {
                         let last = idea.options.len();
-                        self.notify(&format!("Pick an option from 1 to {last}."));
+                        self.say(LogLevel::Warn, format!("Pick an option from 1 to {last}."));
                     }
                 }
                 Some(DashboardEffect::None)
@@ -1022,7 +1119,7 @@ impl FoundryDashboard {
                 }
                 KeyCode::Esc => {
                     self.pending_choice = None;
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     DashboardEffect::None
                 }
                 _ => DashboardEffect::None,
@@ -1084,7 +1181,7 @@ impl FoundryDashboard {
                     self.inbox_input_mode = None;
                     self.inbox_title_input.clear();
                     self.inbox_text_input.clear();
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     DashboardEffect::None
                 }
                 KeyCode::Backspace => {
@@ -1103,7 +1200,7 @@ impl FoundryDashboard {
                 KeyCode::Enter => match mode {
                     InboxInputMode::NewTitle => {
                         if self.inbox_title_input.trim().is_empty() {
-                            self.notice = Some("Idea title cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Idea title cannot be empty.");
                         } else {
                             self.inbox_input_mode = Some(InboxInputMode::NewText);
                         }
@@ -1116,7 +1213,7 @@ impl FoundryDashboard {
                         self.inbox_title_input.clear();
                         self.inbox_text_input.clear();
                         if title.is_empty() {
-                            self.notice = Some("Idea title cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Idea title cannot be empty.");
                             DashboardEffect::None
                         } else {
                             let body = if text.is_empty() { title.clone() } else { text };
@@ -1125,7 +1222,7 @@ impl FoundryDashboard {
                     }
                     InboxInputMode::EditTitle(id) => {
                         if self.inbox_title_input.trim().is_empty() {
-                            self.notice = Some("Idea title cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Idea title cannot be empty.");
                         } else {
                             self.inbox_input_mode = Some(InboxInputMode::EditText(id));
                         }
@@ -1150,7 +1247,7 @@ impl FoundryDashboard {
                                 },
                             }
                         } else {
-                            self.notice = Some(format!("Idea {id} is no longer available."));
+                            self.say(LogLevel::Warn, format!("Idea {id} is no longer available."));
                             DashboardEffect::None
                         }
                     }
@@ -1159,12 +1256,12 @@ impl FoundryDashboard {
                         self.inbox_input_mode = None;
                         self.inbox_text_input.clear();
                         if text.is_empty() {
-                            self.notice = Some("Comment cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Comment cannot be empty.");
                             DashboardEffect::None
                         } else if self.snapshot.ideas.contains_key(&id) {
                             DashboardEffect::CommentIdea { id, text }
                         } else {
-                            self.notice = Some(format!("Idea {id} is no longer available."));
+                            self.say(LogLevel::Warn, format!("Idea {id} is no longer available."));
                             DashboardEffect::None
                         }
                     }
@@ -1208,7 +1305,7 @@ impl FoundryDashboard {
                 KeyCode::Esc => {
                     self.typing_gemini_key = false;
                     self.gemini_key_input.clear();
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     return Some(DashboardEffect::None);
                 }
                 KeyCode::Backspace => {
@@ -1237,7 +1334,7 @@ impl FoundryDashboard {
                     self.confirm_pending = None;
                     self.confirm_target_id = None;
                     self.confirm_input.clear();
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     return Some(DashboardEffect::None);
                 }
                 KeyCode::Backspace => {
@@ -1262,12 +1359,12 @@ impl FoundryDashboard {
                             {
                                 return Some(DashboardEffect::DeleteIdea { id });
                             }
-                            self.notice = Some("Idea is no longer available.".into());
+                            self.say(LogLevel::Warn, "Idea is no longer available.");
                             return Some(DashboardEffect::None);
                         }
                         return Some(DashboardEffect::ConfirmSetting { target });
                     }
-                    self.notice = Some("Type CONFIRM exactly to proceed.".into());
+                    self.say(LogLevel::Warn, "Type CONFIRM exactly to proceed.");
                     return Some(DashboardEffect::None);
                 }
                 KeyCode::Char(c) => {
@@ -1417,9 +1514,14 @@ impl FoundryDashboard {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> DashboardEffect {
-        if let Some((_, reader)) = self.reader.as_mut() {
+        if self.dialog.is_none()
+            && let Some((_, reader)) = self.reader.as_mut()
+        {
             let action = reader.handle_mouse(&mouse);
             return self.reader_action(action);
+        }
+        if self.dialog.is_some() {
+            return DashboardEffect::None;
         }
         if let Some(modal) = self.quota_modal.as_mut() {
             return match modal.handle_mouse(mouse, &self.hits) {
@@ -1769,7 +1871,7 @@ impl FoundryDashboard {
             self.inbox_text_input = clean(&idea.text);
             self.inbox_input_mode = Some(InboxInputMode::EditTitle(idea.id.clone()));
         } else {
-            self.notice = Some("Select an idea to edit.".into());
+            self.say(LogLevel::Warn, "Select an idea to edit.");
         }
     }
 
@@ -1778,7 +1880,7 @@ impl FoundryDashboard {
             self.inbox_text_input.clear();
             self.inbox_input_mode = Some(InboxInputMode::Comment(idea.id.clone()));
         } else {
-            self.notice = Some("Select an idea to comment on.".into());
+            self.say(LogLevel::Warn, "Select an idea to comment on.");
         }
     }
 
@@ -1788,7 +1890,7 @@ impl FoundryDashboard {
                 id: idea.id.clone(),
             }
         } else {
-            self.notice = Some("Select an idea to retry.".into());
+            self.say(LogLevel::Warn, "Select an idea to retry.");
             DashboardEffect::None
         }
     }
@@ -1799,7 +1901,7 @@ impl FoundryDashboard {
             self.confirm_target_id = Some(idea.id.clone());
             self.confirm_input.clear();
         } else {
-            self.notice = Some("Select an idea to delete.".into());
+            self.say(LogLevel::Warn, "Select an idea to delete.");
         }
     }
 
@@ -1865,7 +1967,7 @@ impl FoundryDashboard {
             }
             6 => {
                 self.logs.clear();
-                self.notice = Some("Logs cleared.".into());
+                self.say(LogLevel::Info, "Logs cleared.");
                 DashboardEffect::None
             }
             7 => {
@@ -2102,15 +2204,13 @@ impl FoundryDashboard {
                 );
             }
             FoundryTab::Prs => {
-                render_prs(
-                    viewport,
-                    buf,
-                    &self.snapshot,
-                    &self.repo_scope,
-                    self.list_index,
-                    &palette,
-                    &mut self.hits,
-                );
+                let prs = PrsState {
+                    snapshot: &self.snapshot,
+                    repo_scope: &self.repo_scope,
+                    statuses: &self.statuses,
+                    selected: self.list_index,
+                };
+                render_prs(viewport, buf, &prs, &palette, &mut self.hits);
             }
             FoundryTab::Settings => {
                 render_settings_tab(
@@ -2118,6 +2218,7 @@ impl FoundryDashboard {
                     buf,
                     &SettingsTabState {
                         config: &self.config,
+                        auto_merge_unconfirmed: self.auto_merge_unconfirmed,
                         theme: self.theme,
                         show_bubbles: self.show_bubbles,
                         show_trails: self.show_trails,
@@ -2203,6 +2304,9 @@ impl FoundryDashboard {
                 alert: base.fg(palette.yellow),
             };
             reader.render(area, buf, &theme);
+        }
+        if let Some(dialog) = &self.dialog {
+            dialog.render(area, buf, &palette);
         }
     }
 }

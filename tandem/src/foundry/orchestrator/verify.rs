@@ -435,6 +435,11 @@ impl<D: FoundryDb> VerifyGate<D> {
         let outcome = tokio::task::spawn_blocking(move || probe.run(&argv, &cwd, timeout))
             .await
             .map_err(storage)?;
+        // `/cancel-sprint` may have ended it while the probe ran.
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        if state.current_sprint.as_deref() != Some(sprint) {
+            return Ok(Verified::Idle);
+        }
         match outcome {
             ProbeOutcome::Healthy {
                 http_status,
@@ -763,6 +768,11 @@ impl<D: FoundryDb> VerifyGate<D> {
         status: DeployStatus,
         log: String,
     ) -> Result<Verified, VerifyError> {
+        // `/cancel-sprint` may have ended it while the deploy was being read.
+        let state = self.repo.factory_state().await.map_err(storage)?;
+        if state.current_sprint.as_deref() != Some(sprint) {
+            return Ok(Verified::Idle);
+        }
         let log = clean_log(&log);
         run.status = status;
         run.error_log = Some(log.clone());

@@ -152,6 +152,18 @@ impl<D: FoundryDb> Repo<D> {
         self.db.upsert(R::TABLE, record.id(), doc).await
     }
 
+    /// Writes `record` only if nothing has its id yet, so only one of several writers
+    /// succeeds. Says whether this one did. For records without a `revision`.
+    pub async fn put_new<R: Record>(&self, record: R) -> Result<bool, FoundryDbError> {
+        let check = (R::TABLE, record.id().to_string(), None);
+        let write = self.upsert_write(record)?;
+        match self.db.apply_checked(vec![write], vec![check]).await {
+            Ok(()) => Ok(true),
+            Err(error) if error.is_conflict() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The write `put` would make, for a batch that `FoundryDb::apply` makes all
     /// or nothing.
     pub(crate) fn upsert_write<R: Record>(&self, mut record: R) -> Result<Write, FoundryDbError> {
@@ -162,6 +174,14 @@ impl<D: FoundryDb> Repo<D> {
             id: record.id().to_string(),
             doc: serde_json::to_value(&record)?,
         })
+    }
+
+    /// The write `delete` would make, for the same kind of batch.
+    pub(crate) fn delete_write<R: Record>(&self, id: &str) -> Write {
+        Write::Delete {
+            table: R::TABLE,
+            id: id.to_string(),
+        }
     }
 
     fn decode<R: Record>(id: String, doc: Value) -> Result<R, FoundryDbError> {

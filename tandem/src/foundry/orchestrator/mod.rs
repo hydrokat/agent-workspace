@@ -4,6 +4,7 @@
 pub mod act;
 pub mod auto_merge;
 pub mod build_gate;
+pub mod cancel;
 pub mod cleanup;
 pub mod contract;
 pub mod delivery;
@@ -69,6 +70,10 @@ pub(crate) enum StateEffect {
     /// With `PlanningFinished`: the phase folder the planner wrote for the
     /// reserved spec id.
     PlannedSpec(String),
+    /// With `CancelSprint`: the tasks and questions the sprint leaves behind.
+    Cancel {
+        records: Vec<Write>,
+    },
 }
 
 impl StateEffect {
@@ -79,6 +84,7 @@ impl StateEffect {
                 | (Self::Preempt { .. }, TransitionCommand::TriggerHotfix)
                 | (Self::Resume, TransitionCommand::HotfixCompleted)
                 | (Self::PlannedSpec(_), TransitionCommand::PlanningFinished)
+                | (Self::Cancel { .. }, TransitionCommand::CancelSprint)
         )
     }
 
@@ -88,6 +94,7 @@ impl StateEffect {
             Self::Preempt { .. } => json!("preempt"),
             Self::Resume => json!("resume"),
             Self::PlannedSpec(_) => json!("planned-spec"),
+            Self::Cancel { .. } => json!("cancel"),
         }
     }
 }
@@ -233,6 +240,11 @@ impl<D: FoundryDb> Orchestrator<D> {
                 updated.current_sprint = Some(sprint.clone());
             }
             TransitionCommand::PivotOrReject => updated.current_spec = None,
+            TransitionCommand::CancelSprint => {
+                updated.current_spec = None;
+                updated.current_sprint = None;
+                updated.paused = false;
+            }
             TransitionCommand::CleanupFinished { .. } => {
                 updated.current_spec = None;
                 updated.current_sprint = None;
@@ -240,7 +252,7 @@ impl<D: FoundryDb> Orchestrator<D> {
             _ => {}
         }
         match &effect {
-            StateEffect::None => {}
+            StateEffect::None | StateEffect::Cancel { .. } => {}
             StateEffect::Preempt {
                 frame,
                 hotfix_sprint,
@@ -280,7 +292,9 @@ impl<D: FoundryDb> Orchestrator<D> {
             .map_err(storage)?;
         let mut writes = vec![self.repo.upsert_write(updated.clone()).map_err(storage)?];
         match effect {
-            StateEffect::Preempt { records, .. } => writes.extend(records),
+            StateEffect::Preempt { records, .. } | StateEffect::Cancel { records } => {
+                writes.extend(records);
+            }
             StateEffect::Resume => writes.extend(self.unpaused(&updated).await?),
             StateEffect::None | StateEffect::PlannedSpec(_) => {}
         }

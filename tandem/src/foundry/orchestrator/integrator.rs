@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::merge::record_merged;
 use super::preempt::ORCHESTRATOR_SLOT;
 use super::scheduler::MAX_RETRIES;
 use crate::factory::argv::{has_control_chars, wraps_a_shell};
@@ -512,12 +513,7 @@ impl<D: FoundryDb> Integrator<D> {
         let evidence = self.merge_evidence(pr_id).await?;
         let receipt =
             gated_merge::execute_auto_merge(&self.repo, target, &evidence, runner).await?;
-        let pull = self.pull(pr_id).await?;
-        self.repo
-            .update::<PullRequestRecord>(pr_id, |p| p.state = PrState::Merged)
-            .await
-            .map_err(storage)?;
-        self.set_task(&pull.task, TaskStatus::Merged).await?;
+        record_merged(&self.repo, pr_id).await.map_err(storage)?;
         Ok(receipt)
     }
 

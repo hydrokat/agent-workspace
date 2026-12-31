@@ -427,6 +427,26 @@ pub struct QuestionRecord {
     pub priority: Option<String>,
 }
 
+impl TaskRecord {
+    /// Moves the task on, unless its request was merged: no agent's run takes a
+    /// recorded merge back.
+    pub fn move_to(&mut self, status: TaskStatus) {
+        if self.status != TaskStatus::Merged {
+            self.status = status;
+        }
+    }
+}
+
+impl QuestionRecord {
+    /// Still waiting for the user. An agent's suggested answer leaves it in progress.
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status,
+            QuestionStatus::Pending | QuestionStatus::Processing
+        )
+    }
+}
+
 impl Record for QuestionRecord {
     const TABLE: Table = Table::Question;
     record_id!();

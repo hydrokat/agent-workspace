@@ -58,9 +58,10 @@ The Guildmaster coordinates — do **not** run `/idea` feasibility studies, spec
    Questions are the user's too: point them to `QUERIES` (`2`). `foundry_query_answer` only records a suggestion and does not unblock the task or the build.
 3. Let the spawned worker produce the feasibility report, Sprint (`sprint_plan` / `sprint_update`), Specs (`spec_new` / `spec_write`), and Tasks (`foundry_task_create`), and monitor progress via `foundry_agent_list`, `foundry_agent_logs`, and `foundry_query_list`.
 4. Execute the sprint only when the user runs `/build` (or explicitly instructs execution).
+5. A sprint that is stuck or no longer wanted is ended only by the user, with `/cancel-sprint` in the dashboard (`/abort` only pauses it). It keeps every branch, worktree and open request. Never try to reproduce it by editing task or factory state; to run the work again the user runs `/plan <spec>`, then `/build`.
 
 ## Safety Rules
 
-- **User-only gates stay enforced**: never force-merge, bypass CI/approval gates, or skip `CONFIRM` for risky settings (`auto_merge`, `agy_permissions`, `subscription` sign-in).
+- **User-only gates stay enforced**: never force-merge, bypass CI/approval gates, cancel a sprint, or skip `CONFIRM` for risky settings (`auto_merge`, `agy_permissions`, `subscription` sign-in).
 - **Grounded KB**: cite note IDs from `kb_search`/`kb_read`; never invent missing facts.
 - **No secret leakage**: never print tokens, API keys, or credentials in chat or activity notes.

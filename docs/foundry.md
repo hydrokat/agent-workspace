@@ -306,6 +306,7 @@ reviewer and `@A1`, `@A2`… for the other workers.
 | `/logs <slot\|@A1>` | shows the end of a worker's log, redacted |
 | `/inspect <slot>` | the same as `/logs` |
 | `/abort` | after you type `yes`: drops the plan being made or reviewed, or pauses the sprint |
+| `/cancel-sprint` | after you type `CONFIRM`: ends a running or stuck sprint and keeps its work |
 | `/wake <dwarf>` | calls a dwarf back from Quarters |
 | `/dismiss <dwarf>` | sends a dwarf to Quarters |
 
@@ -317,6 +318,17 @@ A dwarf is named by its name, its first name or its slot (`@A1`).
 A paused sprint starts nothing and is not verified. Its running workers save
 their sessions and their tasks go back to the queue with their worktrees kept,
 as when you quit the dashboard. `/build` resumes it.
+
+`/cancel-sprint` ends a sprint that is running, verifying or cleaning up, paused
+or not. It first says what it will do. It stops the sprint's agents and waits for
+them, then puts every task without a pull or merge request back in the queue and
+marks its task file `Pending`, dismisses the sprint's questions and leaves the
+Foundry idle. Its staging and cleanup questions are removed, so a later run of the
+sprint asks them again. Branches, worktrees
+and open requests are not touched, and the reply names them. To run the work
+again, `/plan <spec>`, then `/build`. While a hotfix is running, finish it first.
+If the agents do not stop within a minute, the sprint is only paused: run the
+command again.
 
 Only you can run these. In a terminal marked as an agent's (`TANDEM_ROLE`,
 `TANDEM_SESSION_ID` or `TANDEM_FACTORY_IDEA`), nothing is changed.
@@ -636,6 +648,16 @@ request is not ready. No agent can do either: they work only from the dashboard'
 own keyboard. Every merge is recorded in the audit log, with the commit, the
 verdict and any gates you skipped.
 
+The dashboard's `PRS` tab has two buttons for the same thing. `[APPROVE]` records
+your own review of the request's current commit, which is the review `/merge`
+reads; it posts no approval on GitHub or GitLab. It asks for `CONFIRM` first when
+the reviewer still has findings open on that commit, when nothing has reviewed
+it, or when it is newer than what the screen showed. A new commit makes the
+approval outdated. `[MERGE]` runs the same check as `/merge`
+and merges only a **Ready** request; otherwise it says why. What the forge holds
+back, such as a required approval, stays held back. A request merged anywhere
+else, on the forge for one, also finishes its task.
+
 ### Auto-merge
 
 Auto-merge lets the Foundry merge its own requests without asking you each time. It
@@ -653,11 +675,13 @@ command to use:
 
 - a failed check, a conflict, a draft or a missing approval;
 - a request with no CI checks at all;
-- a task with an open question;
+- a task with an open question, also one an agent has only suggested an answer to;
 - a merge the forge did not confirm. It is tried once for each commit.
 
-It never skips a gate, and it stops while the sprint is paused. Turning it off takes
-effect at once.
+It never skips a gate. It merges only requests of the sprint that is running, so
+nothing is merged while the sprint is paused. What a cancelled sprint leaves open
+stays yours to merge, also after you build that sprint again. Agents cannot resolve a question that holds a merge, or
+set a task to `MERGE_READY` or `MERGED`. Turning it off takes effect at once.
 
 ### Merge-ability and activity
 

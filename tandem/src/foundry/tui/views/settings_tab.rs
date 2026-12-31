@@ -15,6 +15,7 @@ pub const SETTINGS_ROWS: usize = 16;
 
 pub struct SettingsTabState<'a> {
     pub config: &'a FactoryConfig,
+    pub auto_merge_unconfirmed: bool,
     pub theme: ThemeName,
     pub show_bubbles: bool,
     pub show_trails: bool,
@@ -54,7 +55,11 @@ pub fn render_settings_tab(
         (
             "AUTOMATION",
             "Auto-Merge (CONFIRM)",
-            on_off(state.config.auto_merge),
+            if state.config.auto_merge && state.auto_merge_unconfirmed {
+                "on, not confirmed: nothing merges".to_string()
+            } else {
+                on_off(state.config.auto_merge)
+            },
         ),
         ("CONSOLE", "Clear Logs", "[CLEAR LOGS]".to_string()),
         (
@@ -222,6 +227,7 @@ mod tests {
         let palette = ThemeName::Foundry.palette();
         let state = SettingsTabState {
             config: &cfg,
+            auto_merge_unconfirmed: false,
             theme: ThemeName::Foundry,
             show_bubbles: true,
             show_trails: true,

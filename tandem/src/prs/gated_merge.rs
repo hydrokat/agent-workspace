@@ -424,7 +424,7 @@ pub async fn execute_permitted_merge<D: FoundryDb>(
         refuse(repo, evidence, actor, details).await?;
         return Err(MergeError::NotConfirmed);
     };
-    repo.put(AuditRecord {
+    let claim = AuditRecord {
         id: attempt.to_string(),
         at: repo.now(),
         actor: actor.clone(),
@@ -442,9 +442,10 @@ pub async fn execute_permitted_merge<D: FoundryDb>(
             "confirmed_by": confirmation.actor,
             "evidence_digest": digest(evidence),
         }),
-    })
-    .await
-    .map_err(audit_error)?;
+    };
+    if !repo.put_new(claim).await.map_err(audit_error)? {
+        return Err(MergeError::AlreadyTried);
+    }
     merge_audited(repo, target, evidence, actor, runner).await
 }
 

@@ -228,6 +228,12 @@ pub enum FoundryDbError {
     Json(#[from] serde_json::Error),
 }
 
+/// The revision a check compares: `None` expects no record at all, and a record
+/// without one counts as 0.
+pub(crate) fn revision_of(doc: &Value) -> u64 {
+    doc.get("revision").and_then(Value::as_u64).unwrap_or(0)
+}
+
 /// How an [`FoundryDb::apply_checked`] that lost to another writer is worded, by
 /// the store service too.
 pub(crate) const CONFLICT: &str = "conflict: expected revision";

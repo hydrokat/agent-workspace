@@ -108,6 +108,17 @@ impl MockAgentRunner {
         });
     }
 
+    /// Queues a run that calls `effect`, then ends as `end`.
+    pub fn push_effect_ending(&self, end: RunEnd, effect: impl FnOnce() + Send + 'static) {
+        self.state().scripts.push_back(Script {
+            events: Vec::new(),
+            hold: false,
+            until_told: false,
+            end,
+            effect: Some(Box::new(|_: &Path| effect())),
+        });
+    }
+
     /// Queues events that run until the run is stopped.
     pub fn push_hold(&self, events: Vec<RunnerEvent>) {
         self.state().scripts.push_back(Script {

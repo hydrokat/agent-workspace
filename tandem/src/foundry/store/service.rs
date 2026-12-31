@@ -27,7 +27,7 @@ use super::models::{
 use super::repo::Repo;
 use super::{
     CONFLICT, Change, ChangeAction, FoundryDb, FoundryDbError, SearchQuery, SumFilter, SurrealKvDb,
-    Table, Write, private_file,
+    Table, Write, private_file, revision_of,
 };
 
 pub const SERVICE_PROTOCOL_VERSION: u32 = 1;
@@ -369,10 +369,7 @@ impl<D: FoundryDb> Inner<D> {
                 for check in checks {
                     let table = parse_table(&check.table)?;
                     let current = self.repo.db().get(table, &check.id).await.map_err(db_err)?;
-                    let actual_rev = current
-                        .as_ref()
-                        .and_then(|doc| doc.get("revision"))
-                        .and_then(Value::as_u64);
+                    let actual_rev = current.as_ref().map(revision_of);
                     if actual_rev != check.expected_revision {
                         return Err(format!(
                             "document {:?} {CONFLICT} {:?}, current revision is {:?}",

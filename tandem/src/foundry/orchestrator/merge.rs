@@ -13,14 +13,15 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::auto_merge;
 use super::integrator::staging_gate;
 use super::state_machine::OrchestratorError;
 use crate::foundry::forge::{
     Check, ForgeClient, ForgeError, MergeState, Mergeable, ReviewDecision, outbound, summarize,
 };
 use crate::foundry::store::models::{
-    Actor, ActorKind, PrState, PullRequestRecord, QuestionKind, QuestionRecord, QuestionStatus,
-    ReviewCycleRecord, ReviewVerdict, TaskRecord, TaskStatus, VcsProvider,
+    Actor, ActorKind, AuditRecord, PrState, PullRequestRecord, QuestionKind, QuestionRecord,
+    QuestionStatus, ReviewCycleRecord, ReviewVerdict, TaskRecord, TaskStatus, VcsProvider,
 };
 use crate::foundry::store::repo::Repo;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
@@ -222,6 +223,8 @@ pub fn steps_for(reasons: &[Reason]) -> Vec<NextStep> {
 pub enum MergeCheckError {
     #[error("{0} is not a request the Foundry opened")]
     Unknown(String),
+    #[error("{0} is not open")]
+    NotOpen(String),
     #[error("the forge did not answer within {0} seconds")]
     Timeout(u64),
     #[error("the forge failed: {0}")]
@@ -272,6 +275,129 @@ async fn tracked<D: FoundryDb>(
         .ok_or_else(|| MergeCheckError::Unknown(pr_id.to_string()))
 }
 
+/// The recorded reviews of a request, oldest first.
+async fn reviews_of<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+) -> Result<Vec<ReviewCycleRecord>, MergeCheckError> {
+    let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
+    let mut cycles: Vec<ReviewCycleRecord> = cycles
+        .into_iter()
+        .filter(|c| c.pull_request == pr_id)
+        .collect();
+    cycles.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.round.cmp(&b.round)));
+    Ok(cycles)
+}
+
+/// What the newest review of `head` left open.
+fn open_findings(cycles: &[ReviewCycleRecord], head: &str) -> u32 {
+    cycles
+        .iter()
+        .rfind(|c| c.head_sha == head)
+        .filter(|c| c.verdict != ReviewVerdict::Pass || c.blocking_issues > 0)
+        .map_or(0, |c| c.blocking_issues.max(1))
+}
+
+async fn open_request<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+) -> Result<PullRequestRecord, MergeCheckError> {
+    let pull = tracked(repo, pr_id).await?;
+    if pull.state != PrState::Open {
+        return Err(MergeCheckError::NotOpen(request_label(
+            pull.provider,
+            pull.pr_number,
+        )));
+    }
+    Ok(pull)
+}
+
+/// The commit on a request now, as an approval by the user would find it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadReview {
+    pub label: String,
+    pub head_sha: String,
+    /// Findings of the newest review of this commit, which an approval settles.
+    pub open_findings: u32,
+    /// Whether anything has reviewed this commit.
+    pub reviewed: bool,
+}
+
+pub async fn head_review<D: FoundryDb>(
+    repo: &Repo<D>,
+    probe: Arc<dyn MergeProbe>,
+    pr_id: &str,
+) -> Result<HeadReview, MergeCheckError> {
+    let pull = open_request(repo, pr_id).await?;
+    let label = request_label(pull.provider, pull.pr_number);
+    let number = pull.pr_number;
+    let state = blocking(move || probe.merge_state(number)).await?;
+    if !state.open {
+        return Err(MergeCheckError::NotOpen(label));
+    }
+    let cycles = reviews_of(repo, pr_id).await?;
+    Ok(HeadReview {
+        label,
+        open_findings: open_findings(&cycles, &state.head_sha),
+        reviewed: cycles.iter().any(|c| c.head_sha == state.head_sha),
+        head_sha: state.head_sha,
+    })
+}
+
+/// Records the user's passing review of `head_sha`, the review `/merge` reads. It
+/// settles what the reviewer left open on that commit, and returns how many that
+/// was. Only the user approves.
+pub async fn approve<D: FoundryDb>(
+    repo: &Repo<D>,
+    pr_id: &str,
+    head_sha: &str,
+    actor: Actor,
+) -> Result<u32, MergeCheckError> {
+    if actor.kind != ActorKind::User {
+        return Err(OrchestratorError::UserOnlyGate { command: "Approve" }.into());
+    }
+    let pull = open_request(repo, pr_id).await?;
+    let cycles = reviews_of(repo, pr_id).await?;
+    let settled = open_findings(&cycles, head_sha);
+    repo.put(ReviewCycleRecord {
+        id: format!("review-{}", uuid::Uuid::new_v4().simple()),
+        task: pull.task.clone().unwrap_or_default(),
+        pull_request: pull.id.clone(),
+        head_sha: head_sha.to_string(),
+        round: cycles.iter().map(|c| c.round).max().unwrap_or(0) + 1,
+        verdict: ReviewVerdict::Pass,
+        blocking_issues: 0,
+        summary: Some("Approved by the user.".to_string()),
+        reviewer_slot: None,
+        at: repo.now(),
+    })
+    .await
+    .map_err(storage)?;
+    repo.update::<PullRequestRecord>(pr_id, |p| {
+        if p.head_sha != head_sha {
+            p.head_sha = head_sha.to_string();
+            p.staging_status = "PENDING".to_string();
+        }
+        p.review_status = "APPROVED".to_string();
+        p.open_review_issues = Some(0);
+    })
+    .await
+    .map_err(storage)?;
+    repo.audit(
+        actor,
+        "foundry.pr.approve",
+        pr_id,
+        json!({
+            "pr_number": pull.pr_number,
+            "head_sha": head_sha,
+            "settled_findings": settled,
+        }),
+    )
+    .await
+    .map_err(storage)?;
+    Ok(settled)
+}
+
 /// Whether the request the Foundry opened as `pr_id` can be merged now, read
 /// live from the forge.
 pub async fn readiness<D: FoundryDb>(
@@ -303,12 +429,7 @@ pub async fn readiness<D: FoundryDb>(
     })
     .await?;
 
-    let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
-    let mut cycles: Vec<ReviewCycleRecord> = cycles
-        .into_iter()
-        .filter(|c| c.pull_request == pull.id)
-        .collect();
-    cycles.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.round.cmp(&b.round)));
+    let cycles = reviews_of(repo, &pull.id).await?;
     let on_head: Vec<&ReviewCycleRecord> = cycles
         .iter()
         .filter(|c| c.head_sha == state.head_sha)
@@ -388,7 +509,20 @@ pub async fn readiness<D: FoundryDb>(
     })
 }
 
-/// Marks the request and its task as merged.
+/// The id of the audit entry that says the merge of a request has been recorded.
+fn recorded_id(pr_id: &str) -> String {
+    format!("merge-recorded:{pr_id}")
+}
+
+fn system() -> Actor {
+    Actor {
+        kind: ActorKind::System,
+        id: "merge".to_string(),
+    }
+}
+
+/// Marks the request and its task as merged. It notes that it did, so that a task
+/// the user queues again later is not marked merged a second time.
 pub async fn record_merged<D: FoundryDb>(
     repo: &Repo<D>,
     pr_id: &str,
@@ -396,9 +530,58 @@ pub async fn record_merged<D: FoundryDb>(
     let pull = repo
         .update::<PullRequestRecord>(pr_id, |p| p.state = PrState::Merged)
         .await?;
-    if let Some(task) = pull.and_then(|p| p.task) {
-        repo.update::<TaskRecord>(&task, |t| t.status = TaskStatus::Merged)
+    let Some(pull) = pull else {
+        return Ok(());
+    };
+    if let Some(task) = &pull.task {
+        repo.update::<TaskRecord>(task, |t| t.status = TaskStatus::Merged)
             .await?;
+    }
+    repo.put(AuditRecord {
+        id: recorded_id(pr_id),
+        at: repo.now(),
+        actor: system(),
+        action: "merge.recorded".to_string(),
+        subject: subject(&pull),
+        details: json!({ "head_sha": pull.head_sha, "task": pull.task }),
+    })
+    .await
+}
+
+/// Finishes the task of every merged request whose merge nothing recorded: one made
+/// on the forge, or one the Foundry made and stopped before writing down. A task
+/// with another open request is left as it is.
+pub async fn record_forge_merges<D: FoundryDb>(repo: &Repo<D>) -> Result<(), MergeCheckError> {
+    let pulls: Vec<PullRequestRecord> = repo.list().await.map_err(storage)?;
+    for pull in pulls.iter().filter(|p| p.state == PrState::Merged) {
+        let Some(task_id) = &pull.task else {
+            continue;
+        };
+        let recorded = repo.get::<AuditRecord>(&recorded_id(&pull.id)).await;
+        let open_too = pulls
+            .iter()
+            .any(|p| p.state == PrState::Open && p.task.as_ref() == Some(task_id));
+        if recorded.map_err(storage)?.is_some() || open_too {
+            continue;
+        }
+        let task = repo.get::<TaskRecord>(task_id).await.map_err(storage)?;
+        let Some(task) = task else {
+            continue;
+        };
+        if auto_merge::finish(repo, &task, pull).await? {
+            continue;
+        }
+        record_merged(repo, &pull.id).await.map_err(storage)?;
+        if task.status != TaskStatus::Merged {
+            repo.audit(
+                system(),
+                "merge.outside_foundry",
+                &subject(pull),
+                json!({ "head_sha": pull.head_sha, "task": task_id }),
+            )
+            .await
+            .map_err(storage)?;
+        }
     }
     Ok(())
 }

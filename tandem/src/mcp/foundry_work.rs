@@ -197,6 +197,27 @@ fn parse_idea_status(raw: &str) -> Result<IdeaStatus, (i64, String)> {
         .map_err(|_| (ERR_INVALID_PARAMS, format!("invalid idea status {raw:?}")))
 }
 
+/// Whether a request waits to be merged until the user answers `question`.
+async fn holds_a_merge<D: FoundryDb>(
+    repo: &Repo<D>,
+    question: &QuestionRecord,
+) -> Result<bool, (i64, String)> {
+    let Some(task) = question.task.as_deref().filter(|_| question.is_open()) else {
+        return Ok(false);
+    };
+    let task = repo.get::<TaskRecord>(task).await.map_err(internal)?;
+    Ok(task.is_some_and(|t| t.status == TaskStatus::MergeReady))
+}
+
+fn user_only(reason: &str, redaction: &RedactContext) -> Value {
+    err_json(json!({ "error": "user_only", "reason": reason }), redaction)
+}
+
+const HOLDS_A_MERGE: &str =
+    "this question holds a merge; only the user answers it, in the dashboard's Queries";
+const MERGE_STATUS: &str =
+    "only a delivery run or a merge sets MERGE_READY or MERGED, because auto-merge trusts them";
+
 fn parse_task_status(raw: &str) -> Result<TaskStatus, (i64, String)> {
     serde_json::from_value(json!(raw.to_ascii_uppercase()))
         .map_err(|_| (ERR_INVALID_PARAMS, format!("invalid task status {raw:?}")))
@@ -540,7 +561,13 @@ pub async fn call_tool<D: FoundryDb>(
                 task.title = v;
             }
             if let Some(v) = args.status {
-                task.status = parse_task_status(&v)?;
+                let status = parse_task_status(&v)?;
+                if matches!(status, TaskStatus::MergeReady | TaskStatus::Merged)
+                    && status != task.status
+                {
+                    return Ok(user_only(MERGE_STATUS, redaction));
+                }
+                task.status = status;
             }
             if let Some(v) = args.repo_id {
                 task.repo_id = Some(v);
@@ -689,6 +716,9 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             };
+            if args.progress_pct >= 100 && holds_a_merge(repo, &q).await? {
+                return Ok(user_only(HOLDS_A_MERGE, redaction));
+            }
             q.progress_pct = args.progress_pct;
             if args.progress_pct >= 100 {
                 q.status = QuestionStatus::Answered;
@@ -711,6 +741,9 @@ pub async fn call_tool<D: FoundryDb>(
                     redaction,
                 ));
             };
+            if holds_a_merge(repo, &q).await? {
+                return Ok(user_only(HOLDS_A_MERGE, redaction));
+            }
             q.status = QuestionStatus::Answered;
             q.progress_pct = 100;
             q.resolved_at = Some(repo.now());
@@ -722,6 +755,15 @@ pub async fn call_tool<D: FoundryDb>(
         }
         "foundry_query_delete" => {
             let args: IdArgs = parse_args(raw_args)?;
+            let question = repo
+                .get::<QuestionRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            if let Some(question) = question
+                && holds_a_merge(repo, &question).await?
+            {
+                return Ok(user_only(HOLDS_A_MERGE, redaction));
+            }
             repo.delete::<QuestionRecord>(&args.id)
                 .await
                 .map_err(internal)?;

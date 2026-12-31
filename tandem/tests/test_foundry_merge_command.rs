@@ -5,7 +5,7 @@
 mod common;
 
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::TempDir;
@@ -13,7 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tandem::foundry::forge::mock::{ForgeCall, MockForge};
-use tandem::foundry::forge::{Check, MergeState, Mergeable, ReviewDecision};
+use tandem::foundry::forge::{Check, ForgeError, MergeState, Mergeable, ReviewDecision};
 use tandem::foundry::orchestrator::merge::{
     self, CiWatch, MergeCheckError, MergeProbe, NextStep, Readiness, Reason,
 };
@@ -1220,4 +1220,417 @@ async fn a_raw_log_is_redacted_cleaned_and_cut_before_the_coder_sees_it() {
         "cut to its tail: {}",
         answer.len()
     );
+}
+
+const NEXT: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+fn refusal(replies: &[Reply]) -> &str {
+    match replies {
+        [Reply::Failed(text)] => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn said(replies: &[Reply]) -> &str {
+    match replies {
+        [Reply::Said(text)] => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+impl Desk {
+    /// An open request whose task is ready and that nobody has reviewed.
+    async fn unreviewed(&self) {
+        let mut open = pull(&self.id, 42);
+        open.review_status = "PENDING".into();
+        open.review_rounds = 0;
+        open.open_review_issues = None;
+        self.repo.put(open).await.unwrap();
+        self.repo.put(task(TaskStatus::MergeReady)).await.unwrap();
+    }
+
+    /// `[APPROVE]` with `head_sha` on screen, or CONFIRM in the dialog that named it
+    /// and `confirmed` open findings.
+    async fn press_approve(&self, head_sha: &str, confirmed: Option<u32>) -> Vec<Reply> {
+        self.executor
+            .execute(Action::Approve {
+                pr_id: self.id.clone(),
+                head_sha: head_sha.to_string(),
+                confirmed,
+            })
+            .await
+    }
+
+    async fn press_merge(&self) -> Vec<Reply> {
+        self.executor
+            .execute(Action::MergeNow {
+                pr_id: self.id.clone(),
+            })
+            .await
+    }
+
+    async fn reviews(&self) -> Vec<ReviewCycleRecord> {
+        self.repo.list().await.unwrap()
+    }
+
+    fn merged_on_the_forge(&self) -> bool {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.get(1).map(String::as_str) == Some("merge"))
+    }
+}
+
+#[tokio::test]
+async fn the_author_approves_and_merges_their_own_request() {
+    let desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+
+    let held = desk.press_merge().await;
+    assert!(refusal(&held).contains("review has not run"), "{held:?}");
+    assert!(refusal(&held).contains("[APPROVE]"), "{held:?}");
+
+    let asked = desk.press_approve(HEAD, None).await;
+    let [Reply::ConfirmApproval { lines, .. }] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert!(
+        lines[0].contains("Nothing has reviewed 0123456"),
+        "{lines:?}"
+    );
+    let approved = desk.press_approve(HEAD, Some(0)).await;
+    assert_eq!(said(&approved), "Approved PR #42 at 0123456.");
+    let reviews = desk.reviews().await;
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].head_sha, HEAD);
+    assert_eq!(reviews[0].verdict, ReviewVerdict::Pass);
+    assert_eq!(reviews[0].reviewer_slot, None);
+
+    let merged = desk.press_merge().await;
+    assert_eq!(said(&merged), "Merged PR #42.");
+    let task: TaskRecord = desk.repo.get(TASK).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Merged);
+    let audit: Vec<AuditRecord> = desk.repo.list().await.unwrap();
+    let approval = audit
+        .iter()
+        .find(|a| a.action == "foundry.pr.approve")
+        .expect("the approval is audited");
+    assert_eq!(approval.actor.kind, ActorKind::User);
+    assert_eq!(approval.details["head_sha"], HEAD);
+}
+
+#[tokio::test]
+async fn a_push_after_the_approval_makes_it_outdated_and_the_merge_is_refused() {
+    let desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    desk.press_approve(HEAD, Some(0)).await;
+    desk.forge.move_head(42, NEXT);
+    desk.forge.set_checks(NEXT, vec![check(CiStatus::Passed)]);
+
+    let held = desk.press_merge().await;
+
+    assert!(refusal(&held).contains("older commit"), "{held:?}");
+    assert!(!desk.merged_on_the_forge());
+}
+
+#[tokio::test]
+async fn approving_over_the_reviewers_findings_asks_first_and_says_how_many() {
+    let desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    let found = review(&desk.id, HEAD, ReviewVerdict::ChangesRequested, 2, 10.0);
+    desk.repo.put(found).await.unwrap();
+
+    let asked = desk.press_approve(HEAD, None).await;
+    let [
+        Reply::ConfirmApproval {
+            findings, head_sha, ..
+        },
+    ] = &asked[..]
+    else {
+        panic!("{asked:?}")
+    };
+    assert_eq!((*findings, head_sha.as_str()), (2, HEAD));
+    assert_eq!(desk.reviews().await.len(), 1, "nothing approved yet");
+
+    for (named, findings) in [(OLD, 2), (HEAD, 1)] {
+        let stale = desk.press_approve(named, Some(findings)).await;
+        assert!(refusal(&stale).contains("changed since"), "{stale:?}");
+    }
+    assert_eq!(desk.reviews().await.len(), 1);
+
+    let approved = desk.press_approve(HEAD, Some(2)).await;
+    assert!(
+        said(&approved).contains("2 open finding(s)"),
+        "{approved:?}"
+    );
+    assert!(matches!(desk.check().await, Readiness::Ready { .. }));
+}
+
+#[tokio::test]
+async fn what_the_forge_holds_back_stays_held_back_after_an_approval() {
+    let protected = MergeState {
+        review: ReviewDecision::Required,
+        ..state(HEAD)
+    };
+    let draft = MergeState {
+        draft: true,
+        ..state(HEAD)
+    };
+    let conflicts = MergeState {
+        mergeable: Mergeable::Conflicts,
+        ..state(HEAD)
+    };
+    for (merge_state, checks, expected) in [
+        (
+            protected,
+            CiStatus::Passed,
+            "https://github.com/o/r/pull/42",
+        ),
+        (draft, CiStatus::Passed, "draft"),
+        (conflicts, CiStatus::Passed, "conflicts"),
+        (state(HEAD), CiStatus::Failed, "CI failed"),
+    ] {
+        let desk = desk(&[], HEAD);
+        desk.unreviewed().await;
+        desk.press_approve(HEAD, Some(0)).await;
+        desk.forge.set_merge_state(42, merge_state);
+        desk.forge.set_checks(HEAD, vec![check(checks)]);
+
+        let held = desk.press_merge().await;
+
+        assert!(refusal(&held).contains(expected), "{held:?}");
+        assert!(!desk.merged_on_the_forge());
+    }
+}
+
+#[tokio::test]
+async fn an_agent_terminal_neither_approves_nor_merges_and_is_recorded() {
+    let desk = desk(&[("TANDEM_ROLE", "worker")], HEAD);
+    desk.unreviewed().await;
+
+    refusal(&desk.press_approve(HEAD, None).await);
+    refusal(&desk.press_merge().await);
+    refusal(
+        &desk
+            .executor
+            .execute(Action::MergeSet {
+                group: "auth".into(),
+            })
+            .await,
+    );
+
+    assert!(desk.reviews().await.is_empty());
+    assert!(!desk.merged_on_the_forge());
+    let audit: Vec<AuditRecord> = desk.repo.list().await.unwrap();
+    for denied in [
+        "foundry.pr.approve_denied",
+        "foundry.pr.merge_denied",
+        "foundry.pr.merge_set_denied",
+    ] {
+        let entry = audit.iter().find(|a| a.action == denied);
+        assert_eq!(
+            entry.map(|a| a.actor.kind),
+            Some(ActorKind::Agent),
+            "{denied}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_merge_set_stops_at_the_first_request_that_is_not_ready_and_names_it() {
+    let desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    let second = desk.id.replace("-42-", "-43-");
+    for (id, number, order) in [(&desk.id, 42, 1), (&second, 43, 2)] {
+        let mut request = pull(id, number);
+        request.task = (number == 42).then(|| TASK.to_string());
+        request.merge_set = Some("auth".into());
+        request.merge_order = Some(order);
+        desk.repo.put(request).await.unwrap();
+        desk.forge.set_merge_state(number, state(HEAD));
+    }
+    desk.press_approve(HEAD, Some(0)).await;
+    let both = Action::MergeSet {
+        group: "auth".into(),
+    };
+
+    let held = desk.executor.execute(both.clone()).await;
+    assert!(refusal(&held).contains("PR #43"), "{held:?}");
+    assert!(!desk.merged_on_the_forge());
+
+    desk.executor
+        .execute(Action::Approve {
+            pr_id: second.clone(),
+            head_sha: HEAD.to_string(),
+            confirmed: Some(0),
+        })
+        .await;
+    let merged = desk.executor.execute(both).await;
+    assert_eq!(said(&merged), "Merge set 'auth' merged: PR #42, PR #43.");
+}
+
+#[tokio::test]
+async fn a_commit_the_screen_has_not_shown_is_named_before_it_is_approved() {
+    let desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    let passed = review(&desk.id, HEAD, ReviewVerdict::Pass, 0, 10.0);
+    desk.repo.put(passed).await.unwrap();
+
+    let asked = desk.press_approve(OLD, None).await;
+
+    let [
+        Reply::ConfirmApproval {
+            head_sha, lines, ..
+        },
+    ] = &asked[..]
+    else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(head_sha, HEAD);
+    assert!(
+        lines[0].contains("newer than the one on screen"),
+        "{lines:?}"
+    );
+    assert_eq!(desk.reviews().await.len(), 1, "nothing approved yet");
+}
+
+#[tokio::test]
+async fn a_merge_set_checks_each_request_again_right_before_merging_it() {
+    let mut desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    let second = desk.id.replace("-42-", "-43-");
+    for (id, number, order) in [(&desk.id, 42, 1), (&second, 43, 2)] {
+        let mut request = pull(id, number);
+        request.task = (number == 42).then(|| TASK.to_string());
+        request.merge_set = Some("auth".into());
+        request.merge_order = Some(order);
+        desk.repo.put(request).await.unwrap();
+        desk.forge.set_merge_state(number, state(HEAD));
+        desk.executor
+            .execute(Action::Approve {
+                pr_id: id.clone(),
+                head_sha: HEAD.to_string(),
+                confirmed: Some(0),
+            })
+            .await;
+    }
+    let (merging, calls) = runner(HEAD);
+    let forge = desk.forge.clone();
+    let changing: CliRunner = Arc::new(move |cwd, args: &[String]| {
+        if args.get(1).map(String::as_str) == Some("merge") {
+            let draft = MergeState {
+                draft: true,
+                ..state(HEAD)
+            };
+            forge.set_merge_state(43, draft);
+        }
+        merging(cwd, args)
+    });
+    desk.executor = desk
+        .executor
+        .with_merge_runner(Arc::new(move |_| changing.clone()));
+
+    let stopped = desk
+        .executor
+        .execute(Action::MergeSet {
+            group: "auth".into(),
+        })
+        .await;
+
+    let why = refusal(&stopped);
+    assert!(why.contains("stopped after [PR #42]"), "{why}");
+    assert!(why.contains("PR #43"), "{why}");
+    let merges = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get(1).map(String::as_str) == Some("merge"))
+        .count();
+    assert_eq!(merges, 1);
+}
+
+/// GitHub says it does not know yet whether a request merges, for a moment after
+/// another one was merged into the same base.
+struct StillWorkingOut {
+    forge: Arc<MockForge>,
+    unknown: Arc<AtomicUsize>,
+}
+
+impl MergeProbe for StillWorkingOut {
+    fn merge_state(&self, pr: u64) -> Result<MergeState, ForgeError> {
+        let mut state = MergeProbe::merge_state(&*self.forge, pr)?;
+        let counts = self
+            .unknown
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if pr == 43 && counts.is_ok() {
+            state.mergeable = Mergeable::Unknown;
+        }
+        Ok(state)
+    }
+
+    fn list_checks(&self, head: &str) -> Result<Vec<Check>, ForgeError> {
+        MergeProbe::list_checks(&*self.forge, head)
+    }
+
+    fn rerun_failed_ci(&self, head: &str) -> Result<usize, ForgeError> {
+        MergeProbe::rerun_failed_ci(&*self.forge, head)
+    }
+
+    fn fetch_failed_ci_logs(&self, head: &str) -> Result<String, ForgeError> {
+        MergeProbe::fetch_failed_ci_logs(&*self.forge, head)
+    }
+}
+
+#[tokio::test]
+async fn a_merge_set_waits_for_the_forge_to_work_out_the_next_request() {
+    let mut desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    let second = desk.id.replace("-42-", "-43-");
+    for (id, number, order) in [(&desk.id, 42, 1), (&second, 43, 2)] {
+        let mut request = pull(id, number);
+        request.task = (number == 42).then(|| TASK.to_string());
+        request.merge_set = Some("auth".into());
+        request.merge_order = Some(order);
+        desk.repo.put(request).await.unwrap();
+        desk.forge.set_merge_state(number, state(HEAD));
+        desk.executor
+            .execute(Action::Approve {
+                pr_id: id.clone(),
+                head_sha: HEAD.to_string(),
+                confirmed: Some(0),
+            })
+            .await;
+    }
+    let unknown = Arc::new(AtomicUsize::new(0));
+    let probe: Arc<dyn MergeProbe> = Arc::new(StillWorkingOut {
+        forge: desk.forge.clone(),
+        unknown: unknown.clone(),
+    });
+    let (merging, calls) = runner(HEAD);
+    let changing: CliRunner = Arc::new(move |cwd, args: &[String]| {
+        if args.get(1).map(String::as_str) == Some("merge") {
+            unknown.store(1, Ordering::SeqCst);
+        }
+        merging(cwd, args)
+    });
+    desk.executor = desk
+        .executor
+        .with_probes(Arc::new(move |_, _| Some(probe.clone())))
+        .with_merge_runner(Arc::new(move |_| changing.clone()));
+
+    let replies = desk
+        .executor
+        .execute(Action::MergeSet {
+            group: "auth".into(),
+        })
+        .await;
+
+    let merges = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get(1).map(String::as_str) == Some("merge"))
+        .count();
+    assert_eq!(merges, 2, "{replies:?}");
 }

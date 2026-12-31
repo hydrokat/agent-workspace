@@ -353,6 +353,8 @@ pub struct FoundryApp {
     settings: Option<SettingsOverlay>,
     /// `/abort` was typed: the next line confirms it or cancels it.
     aborting: bool,
+    /// `/cancel-sprint` asked: the next line confirms it or cancels it.
+    cancelling: bool,
 }
 
 impl FoundryApp {
@@ -384,6 +386,7 @@ impl FoundryApp {
             ticks: 0,
             settings: None,
             aborting: false,
+            cancelling: false,
         }
     }
 
@@ -575,6 +578,19 @@ impl FoundryApp {
 
     pub fn reply(&mut self, reply: Reply) {
         match reply {
+            // This screen shows the same as cards from the Foundry.
+            Reply::AutoMerge { .. } => {}
+            Reply::ConfirmCancel { sprint, lines } => {
+                self.cancelling = true;
+                self.say(LineKind::Alert, &format!("Cancel {sprint}?"));
+                for line in lines {
+                    self.say(LineKind::System, &line);
+                }
+                self.say(
+                    LineKind::Alert,
+                    "Type CONFIRM to cancel it; anything else keeps it.",
+                );
+            }
             Reply::Settings { config, confirmed } => {
                 match &mut self.settings {
                     Some(overlay) => overlay.update(*config, confirmed),
@@ -595,6 +611,12 @@ impl FoundryApp {
                     overlay.fail(&text);
                 }
                 self.say(LineKind::Alert, &text);
+            }
+            Reply::ConfirmApproval { label, lines, .. } => {
+                self.say(LineKind::Alert, &format!("{label} was not approved."));
+                for line in lines {
+                    self.say(LineKind::System, &line);
+                }
             }
             Reply::ConfirmForceMerge { pr_id, evidence } => {
                 self.modal = Some(ForceMergeModal::new(pr_id, evidence));
@@ -908,7 +930,7 @@ impl FoundryApp {
         let KeyCode::Char(digit @ '1'..='9') = key.code else {
             return false;
         };
-        if self.aborting || !answering || !key.modifiers.is_empty() {
+        if self.aborting || self.cancelling || !answering || !key.modifiers.is_empty() {
             return false;
         }
         let Some(question) = self.chat.active(&self.snapshot.questions) else {
@@ -1012,6 +1034,14 @@ impl FoundryApp {
             }
             return;
         }
+        if std::mem::take(&mut self.cancelling) {
+            if text == "CONFIRM" {
+                self.actions.push(Action::CancelSprint { confirmed: true });
+            } else {
+                self.say(LineKind::System, "The sprint was not cancelled.");
+            }
+            return;
+        }
         if text.is_empty() {
             return;
         }
@@ -1079,6 +1109,7 @@ impl FoundryApp {
                 let status = status_text(&self.snapshot);
                 return self.say(LineKind::System, &status);
             }
+            SlashCommand::CancelSprint => Action::CancelSprint { confirmed: false },
             SlashCommand::Abort => {
                 self.aborting = true;
                 return self.say(

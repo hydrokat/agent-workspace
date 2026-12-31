@@ -5,13 +5,14 @@
 //! task's branch, or a `foundry/sprint-*` / `foundry/hotfix-*` branch. The
 //! integrator's own verdicts (`review_status`, `staging_status`) are never
 //! overwritten, except that a new head commit voids the earlier review and staging
-//! verdicts.
+//! verdicts. A request found merged also finishes its task.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::foundry::git::refs::is_foundry_branch;
+use crate::foundry::orchestrator::merge::record_forge_merges;
 use crate::foundry::store::models::{
     PrState, PullRequestRecord, RunnerType, TaskRecord, VcsProvider as DbProvider, WorkerRunRecord,
 };
@@ -26,6 +27,8 @@ use crate::prs::{
 
 const MAX_SKIPPED_POLLS: u32 = 8;
 const PENDING: &str = "PENDING";
+/// The review of a commit that a newer one has replaced.
+const OUTDATED: &str = "OUTDATED";
 
 #[derive(Debug, thiserror::Error)]
 pub enum PollError {
@@ -171,7 +174,8 @@ fn is_tracked(pr: &PrItem, branches: &HashSet<String>) -> bool {
 /// verdicts belong to their writers; a new head commit voids them.
 fn refresh(stored: &mut PullRequestRecord, seen: &PullRequestRecord) {
     if stored.head_sha != seen.head_sha {
-        stored.review_status = PENDING.to_string();
+        let approved = matches!(stored.review_status.as_str(), "APPROVED" | OUTDATED);
+        stored.review_status = if approved { OUTDATED } else { PENDING }.to_string();
         stored.staging_status = PENDING.to_string();
         stored.open_review_issues = None;
     }
@@ -284,6 +288,14 @@ impl<D: FoundryDb> VcsPoller<D> {
     }
 
     pub async fn poll_once(&self) -> Result<PollReport, PollError> {
+        let report = self.copy_from_forges().await?;
+        record_forge_merges(&self.repo)
+            .await
+            .map_err(|error| PollError::Storage(error.to_string()))?;
+        Ok(report)
+    }
+
+    async fn copy_from_forges(&self) -> Result<PollReport, PollError> {
         let (due, skipped) = self.due(repos::discover(&self.workspace));
         let mut report = PollReport {
             repos_skipped: skipped,

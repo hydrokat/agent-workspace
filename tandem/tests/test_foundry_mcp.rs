@@ -3,7 +3,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tandem::factory::redact::RedactContext;
 use tandem::foundry::store::FakeFoundryDb;
-use tandem::foundry::store::models::{Actor, ActorKind, PrState, PullRequestRecord, VcsProvider};
+use tandem::foundry::store::models::{
+    Actor, ActorKind, PrState, PullRequestRecord, QuestionRecord, QuestionStatus, TaskRecord,
+    TaskStatus, VcsProvider,
+};
 use tandem::foundry::store::repo::Repo;
 use tandem::mcp::handle_request;
 use tandem::mcp::protocol::parse_request_line;
@@ -420,4 +423,75 @@ async fn foundry_mcp_end_to_end_and_stride_guards() {
     assert_eq!(payload(&despawn)["agent"]["status"], "TERMINATED_QUARTERS");
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn agents_cannot_lift_what_holds_a_merge() {
+    let repo = make_repo();
+    for (id, status) in [
+        ("task-1", TaskStatus::MergeReady),
+        ("task-2", TaskStatus::BlockedUser),
+    ] {
+        repo.put(held_task(id, status)).await.unwrap();
+    }
+    let q = call_tool(
+        &repo,
+        worker(),
+        None,
+        "foundry_query_create",
+        json!({ "prompt": "Ship it?", "task": "task-1" }),
+    )
+    .await;
+    let qid = payload(&q)["query"]["id"].as_str().unwrap().to_string();
+
+    for (tool, arguments) in [
+        ("foundry_query_resolve", json!({ "id": qid })),
+        (
+            "foundry_query_progress",
+            json!({ "id": qid, "progress_pct": 100 }),
+        ),
+        ("foundry_query_delete", json!({ "id": qid })),
+        (
+            "foundry_task_update",
+            json!({ "id": "task-2", "status": "MERGE_READY" }),
+        ),
+        (
+            "foundry_task_update",
+            json!({ "id": "task-2", "status": "MERGED" }),
+        ),
+    ] {
+        let refused = call_tool(&repo, orch(), None, tool, arguments).await;
+        assert_eq!(payload(&refused)["error"], "user_only", "{tool}: {refused}");
+    }
+
+    let question: QuestionRecord = repo.get(&qid).await.unwrap().unwrap();
+    assert_eq!(question.status, QuestionStatus::Pending);
+    let task: TaskRecord = repo.get("task-2").await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::BlockedUser);
+}
+
+fn held_task(id: &str, status: TaskStatus) -> TaskRecord {
+    TaskRecord {
+        id: id.into(),
+        spec: None,
+        sprint: None,
+        code: id.into(),
+        title: "Held".into(),
+        file_path: None,
+        content_hash: None,
+        owned_paths: Vec::new(),
+        depends_on: Vec::new(),
+        verify_cmd: None,
+        status,
+        objectives_done: 0,
+        objectives_total: 0,
+        progress_pct: 0.0,
+        worktree_path: None,
+        branch_name: None,
+        retry_count: 0,
+        review_rounds: 0,
+        repo_id: None,
+        room_id: None,
+        assignee: None,
+    }
 }

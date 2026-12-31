@@ -8,7 +8,7 @@ use serde_json::json;
 use tandem::foundry::orchestrator::staffing::staff;
 use tandem::foundry::store::client::{RemoteDb, acquire_dashboard_lock};
 use tandem::foundry::store::live::{FoundryEvent, LiveBridge};
-use tandem::foundry::store::models::{AgentSlot, SlotRole};
+use tandem::foundry::store::models::{Actor, ActorKind, AgentSlot, AuditRecord, SlotRole};
 use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::service::{StoreClient, StoreService};
 use tandem::foundry::store::{ChangeAction, ChangeStream, FoundryDb, FoundryDbError, Table, Write};
@@ -160,6 +160,43 @@ async fn separate_processes_never_staff_past_the_agent_limit() {
     assert_eq!(staffed.len(), 3);
     let stored: Vec<AgentSlot> = repo.list().await.unwrap();
     assert_eq!(stored.len(), 3, "one agent per place: {stored:?}");
+    service.request_stop();
+    service.wait_for_shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_one_process_can_write_a_new_record() {
+    let ws = TempDir::new("put-new");
+    let service = StoreService::start(&ws.0, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let connect = || Repo::new(Arc::new(RemoteDb::connect(&ws.0).unwrap()));
+    let claim = |by: u32| AuditRecord {
+        id: "attempt-1".into(),
+        at: f64::from(by),
+        actor: Actor {
+            kind: ActorKind::System,
+            id: "merge".into(),
+        },
+        action: "merge.auto_executed".into(),
+        subject: "pr-1".into(),
+        details: json!({}),
+    };
+
+    let mut racers = tokio::task::JoinSet::new();
+    for racer in 0..6 {
+        let (process, record) = (connect(), claim(racer));
+        racers.spawn(async move { process.put_new(record).await.unwrap() });
+    }
+    let won = racers
+        .join_all()
+        .await
+        .into_iter()
+        .filter(|won| *won)
+        .count();
+
+    assert_eq!(won, 1);
+    assert!(!connect().put_new(claim(9)).await.unwrap());
     service.request_stop();
     service.wait_for_shutdown().await;
 }

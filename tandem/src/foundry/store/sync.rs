@@ -1211,6 +1211,13 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .get::<TaskRecord>(&id)
             .await?
             .ok_or_else(|| SyncError::NoSuchItem(id.clone()))?;
+        // A status report never moves a merged task: only its ticks are written.
+        let change = WriteBack {
+            status: change
+                .status
+                .filter(|_| record.status != TaskStatus::Merged),
+            ..change
+        };
 
         let specs = self.workspace.join("specs");
         let dir = specs.join(&change.spec);
@@ -1326,13 +1333,19 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .await
             .map_err(|e| SyncError::Stale(e.to_string()))?
             .ok_or_else(|| SyncError::NoSuchItem(task_doc_id.clone()))?;
+        let merged = self
+            .repo
+            .get::<TaskRecord>(&id)
+            .await?
+            .is_some_and(|t| t.status == TaskStatus::Merged);
+        let status = change.status.filter(|_| !merged);
         let mut text = task_doc.body.clone();
         for (section, ordinal) in &change.ticks {
             text = tick(&text, section.heading_prefix(), *ordinal).ok_or_else(|| {
                 SyncError::NoSuchItem(format!("{task_doc_id} {section:?} checkbox {ordinal}"))
             })?;
         }
-        if let Some(status) = change.status {
+        if let Some(status) = status {
             text = set_task_status(&text, status);
         }
 
@@ -1347,7 +1360,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
 
         let plan_doc_id = format!("specs/{}/impl.md", change.spec);
         if let (Some(status), Some(plan_doc)) = (
-            change.status,
+            status,
             store
                 .get(&plan_doc_id)
                 .await
@@ -1366,7 +1379,7 @@ impl<D: FoundryDb> MarkdownSync<D> {
             }
         }
 
-        let mut existing_record = self.repo.get::<TaskRecord>(&id).await?;
+        let existing_record = self.repo.get::<TaskRecord>(&id).await?;
         let (done, total) = checklist_counts(
             scan(&text)
                 .iter()
@@ -1420,15 +1433,20 @@ impl<D: FoundryDb> MarkdownSync<D> {
             .await
             .map_err(|e| SyncError::Stale(e.to_string()))?;
 
-        if let Some(mut record) = existing_record.take() {
-            if let Some(status) = change.status {
-                record.status = status;
-            }
-            record.content_hash = Some(sha256_hex(text.as_bytes()));
-            record.objectives_done = done;
-            record.objectives_total = total;
-            record.progress_pct = percent(done, total);
-            self.repo.put(record).await?;
+        // Changed in place: a merge may have been recorded during the batch.
+        if existing_record.is_some() {
+            let hash = sha256_hex(text.as_bytes());
+            self.repo
+                .update::<TaskRecord>(&id, |record| {
+                    if let Some(status) = status {
+                        record.move_to(status);
+                    }
+                    record.content_hash = Some(hash.clone());
+                    record.objectives_done = done;
+                    record.objectives_total = total;
+                    record.progress_pct = percent(done, total);
+                })
+                .await?;
         }
 
         Ok(outcomes[0].record.revision)

@@ -392,7 +392,7 @@ async fn polling_is_idempotent_and_keeps_the_integrators_verdicts() {
     assert_eq!(moved.head_sha, NEW_SHA);
     assert_eq!(moved.ci_status, "PENDING");
     assert_eq!(
-        moved.review_status, "PENDING",
+        moved.review_status, "OUTDATED",
         "a new commit voids the approval"
     );
     assert_eq!(moved.staging_status, "PENDING");

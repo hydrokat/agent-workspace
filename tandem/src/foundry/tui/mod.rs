@@ -7,6 +7,7 @@ pub mod activity_panel;
 pub mod app;
 pub mod chat_pane;
 pub mod command_pane;
+pub mod confirm_dialog;
 pub mod dashboard;
 pub mod footer;
 pub mod force_merge_modal;
@@ -27,6 +28,7 @@ pub mod theme;
 pub mod topbar;
 pub mod views;
 
+use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,7 +58,7 @@ use crate::foundry::orchestrator::delivery::{
     CHECKS_FILE, ConfirmedChecksFile, Delivery, DeliveryConfig, HostChecks,
 };
 use crate::foundry::orchestrator::kb_resolver::KbResolver;
-use crate::foundry::orchestrator::merge::{CiWatch, MergeProbe};
+use crate::foundry::orchestrator::merge::{CiWatch, MergeProbe, request_label};
 use crate::foundry::orchestrator::pr_status::StatusPoller;
 use crate::foundry::orchestrator::recovery::Recovery;
 use crate::foundry::orchestrator::staffing::GUILDMASTER_SLOT;
@@ -1134,15 +1136,29 @@ pub async fn follow_requests<D: FoundryDb + 'static>(
 ) {
     let mut poller = StatusPoller::new(repo);
     let probe_for = |pull: &_| executor.probe_for(pull);
+    let mut told = BTreeSet::new();
+    let mut unconfirmed = false;
     loop {
         let seen = tokio::select! {
             _ = stop.changed() => return,
             seen = poller.poll(&probe_for) => seen,
         };
         // A store or forge error is tried again at the next poll.
-        let _ = executor.auto_merge(&seen).await;
+        let mut held = executor
+            .auto_merge(&seen)
+            .await
+            .unwrap_or_else(|error| vec![format!("Auto-merge could not run: {error}")]);
+        held.retain(|line| told.insert(line.clone()));
+        let waits = executor.auto_merge_unconfirmed().await;
         if statuses.send(Reply::PrStatuses(seen)).await.is_err() {
             return;
+        }
+        if !held.is_empty() || waits != unconfirmed {
+            unconfirmed = waits;
+            let said = Reply::AutoMerge { unconfirmed, held };
+            if statuses.send(said).await.is_err() {
+                return;
+            }
         }
         tokio::select! {
             _ = stop.changed() => return,
@@ -1303,6 +1319,7 @@ pub fn clear_factory_logs(logs_dir: &Path) -> Result<usize, std::io::Error> {
 
 #[cfg(unix)]
 async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    use self::logs_panel::LogLevel;
     use crossterm::event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     };
@@ -1331,22 +1348,40 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
     snap.repos = discover_repos_for_snapshot(workspace, &snap.repos, &snap.prs);
     dash.load(snap);
     for notice in runtime.take_notices() {
-        dash.notice = Some(notice);
+        dash.say(LogLevel::Warn, notice);
     }
     runtime.start_polling();
     let executor = Arc::new(runtime.executor());
     match executor.code_repository() {
         Ok(code) => {
             if let Some(warning) = runtime.start_supervisor(executor.workers(), code) {
-                dash.notice = Some(warning);
+                dash.say(LogLevel::Warn, warning);
             }
         }
-        Err(reason) => dash.notice = Some(format!("No task will be started: {reason}")),
+        Err(reason) => dash.say(
+            LogLevel::Error,
+            format!("No task will be started: {reason}"),
+        ),
     }
+
+    // The loop that merges, when the user has turned that on.
+    dash.follow(Reply::AutoMerge {
+        unconfirmed: executor.auto_merge_unconfirmed().await,
+        held: Vec::new(),
+    });
+    let (statuses, mut statused) = mpsc::channel(1);
+    let (stop, stopped) = watch::channel(false);
+    let following = tokio::spawn(follow_requests(
+        executor.clone(),
+        repo.clone(),
+        Duration::from_secs(runtime.config.ci_poll_secs),
+        statuses,
+        stopped,
+    ));
 
     let sampler = TelemetrySampler::new();
     sampler.spawn_background();
-    let (cmd_tx, mut cmd_rx) = mpsc::channel::<(self::logs_panel::LogLevel, String, bool)>(64);
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<CommandReply>(64);
 
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
@@ -1378,10 +1413,11 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     }
                 }
                 msg = cmd_rx.recv() => {
-                    if let Some((level, line, done)) = msg {
-                        apply_command_reply(&mut dash, level, &line, done);
+                    if let Some(reply) = msg {
+                        apply_command_reply(&mut dash, reply);
                     }
                 }
+                Some(reply) = statused.recv() => dash.follow(reply),
                 () = tokio::time::sleep(timeout) => {}
             }
 
@@ -1395,6 +1431,12 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     }
                     _ => DashboardEffect::None,
                 };
+                if let Some(what) = user_only_change(&effect)
+                    && let Some(refusal) = executor.refuse_change(&what).await
+                {
+                    dash.say(LogLevel::Error, refusal);
+                    continue;
+                }
                 if let Some(action) = decision(&mut dash, &effect) {
                     run_action(&mut dash, &executor, action, cmd_tx.clone());
                 }
@@ -1412,9 +1454,12 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         let _ = repo.put(st).await;
                     }
                     DashboardEffect::SetConfig { key, value } => {
-                        if let Ok(updated) = FactoryConfig::set(&factory_dir, &key, &value) {
-                            dash.config = updated;
-                            dash.notice = Some(format!("Saved {key} = {value}"));
+                        match FactoryConfig::set(&factory_dir, &key, &value) {
+                            Ok(updated) => {
+                                dash.config = updated;
+                                dash.say(LogLevel::Info, format!("Saved {key} = {value}"));
+                            }
+                            Err(err) => dash.say(LogLevel::Error, format!("{key} was not saved: {err}")),
                         }
                     }
                     DashboardEffect::ConfirmSetting { target } => {
@@ -1425,11 +1470,11 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                             id: "dashboard".to_string(),
                         };
                         if target == "auto_merge" {
-                            let next = if dash.config.auto_merge { "off" } else { "on" };
+                            let next = dash.auto_merge_next();
                             if let Ok(updated) = FactoryConfig::set(&factory_dir, "auto_merge", next) {
                                 let conf_id = Confirmation::AutoMerge.id();
-                                if next == "on" {
-                                    let _ = repo
+                                let confirmed = if next == "on" {
+                                    repo
                                         .put(AuditRecord {
                                             id: conf_id,
                                             at: repo.now(),
@@ -1438,12 +1483,23 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                             subject: "auto_merge".to_string(),
                                             details: serde_json::json!({ "value": "on" }),
                                         })
-                                        .await;
+                                        .await
                                 } else {
-                                    let _ = repo.delete::<AuditRecord>(&conf_id).await;
-                                }
+                                    repo.delete::<AuditRecord>(&conf_id).await
+                                };
                                 dash.config = updated;
-                                dash.notice = Some(format!("auto_merge = {next}"));
+                                match confirmed {
+                                    Ok(_) => {
+                                        dash.auto_merge_unconfirmed = false;
+                                        dash.say(LogLevel::Info, format!("auto_merge = {next}"));
+                                    }
+                                    Err(err) => dash.say(
+                                        LogLevel::Error,
+                                        format!("auto_merge = {next} was not confirmed: {err}"),
+                                    ),
+                                }
+                            } else {
+                                dash.say(LogLevel::Error, "auto_merge was not saved.");
                             }
                         } else if target == "agy_permissions_auto" || target == "agy_permissions_skip" {
                             let (mode, perm) = if target == "agy_permissions_auto" {
@@ -1465,11 +1521,19 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     })
                                     .await;
                                 dash.config = updated;
-                                dash.notice = Some(format!("agy_permissions = {mode}"));
+                                dash.say(LogLevel::Info, format!("agy_permissions = {mode}"));
+                            } else {
+                                dash.say(LogLevel::Error, "agy_permissions was not saved.");
                             }
                         }
                     }
-                    DashboardEffect::AnswerQuery { .. } | DashboardEffect::ChooseIdea { .. } => {}
+                    DashboardEffect::AnswerQuery { .. }
+                    | DashboardEffect::ChooseIdea { .. }
+                    | DashboardEffect::ApprovePr { .. }
+                    | DashboardEffect::ConfirmApprove { .. }
+                    | DashboardEffect::ConfirmCancel
+                    | DashboardEffect::MergePr { .. }
+                    | DashboardEffect::MergeSet { .. } => {}
                     DashboardEffect::CreateTask { title, repo_id, room_id } => {
                         let next_num = repo.list::<TaskRecord>().await.map(|v| v.len() + 1).unwrap_or(1);
                         let id = format!("task-{next_num}");
@@ -1505,27 +1569,14 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         }
                     }
                     DashboardEffect::OpenPrUrl { pr_id } => {
-                        dash.notice = Some(
-                            execute_tui_open_pr(
-                                &repo,
-                                &pr_id,
-                                std::env::consts::OS,
-                                &crate::ui::link::ProcessUrlSpawner,
-                            )
-                            .await,
-                        );
-                    }
-                    DashboardEffect::ApprovePr { pr_id } => {
-                        dash.notice = Some(execute_tui_approve_pr(&repo, &pr_id).await);
-                    }
-                    DashboardEffect::MergePr { pr_id } => {
-                        let gate = build_live_merge_gate(workspace, &dash.config, &repo, &pr_id).await;
-                        dash.notice =
-                            Some(execute_tui_merge_pr(&repo, &pr_id, gate.as_deref()).await);
-                    }
-                    DashboardEffect::MergeSet { group } => {
-                        dash.notice =
-                            Some(execute_tui_merge_set(workspace, &dash.config, &repo, &group).await);
+                        let opened = execute_tui_open_pr(
+                            &repo,
+                            &pr_id,
+                            std::env::consts::OS,
+                            &crate::ui::link::ProcessUrlSpawner,
+                        )
+                        .await;
+                        dash.report(opened);
                     }
                     DashboardEffect::LinkRepo { path } => {
                         match crate::prs::repos::link_codebase_repo(workspace, Path::new(&path), None) {
@@ -1542,10 +1593,10 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     is_symlink: true,
                                 };
                                 let _ = repo.put(rec).await;
-                                dash.notice = Some("Repository linked.".into());
+                                dash.say(LogLevel::Info, "Repository linked.");
                             }
                             Err(err) => {
-                                dash.notice = Some(format!("Link failed: {err}"));
+                                dash.say(LogLevel::Error, format!("Link failed: {err}"));
                             }
                         }
                     }
@@ -1558,7 +1609,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                 let _ = FactoryConfig::set(&factory_dir, "gemini_sdk_enabled", "on")
                                     .map(|u| dash.config = u);
                                 dash.gemini_key_status = "key saved".into();
-                                dash.notice = Some("Gemini API key saved (never written to files or logs).".into());
+                                dash.say(LogLevel::Info, "Gemini API key saved (never written to files or logs).");
                                 let _ = repo
                                     .audit(
                                         Actor {
@@ -1572,9 +1623,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     .await;
                             }
                             Err(err) => {
-                                dash.notice = Some(format!(
-                                    "Could not save key ({err}). Set GEMINI_API_KEY in your environment."
-                                ));
+                                dash.say(LogLevel::Error, format!("Could not save key ({err}). Set GEMINI_API_KEY in your environment."));
                             }
                         }
                     }
@@ -1586,7 +1635,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                 let _ = FactoryConfig::set(&factory_dir, "gemini_sdk_enabled", "off")
                                     .map(|u| dash.config = u);
                                 dash.gemini_key_status = "no key".into();
-                                dash.notice = Some("Gemini API key removed.".into());
+                                dash.say(LogLevel::Info, "Gemini API key removed.");
                                 let _ = repo
                                     .audit(
                                         Actor {
@@ -1600,29 +1649,33 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     .await;
                             }
                             Err(err) => {
-                                dash.notice = Some(format!("Could not remove key: {err}"));
+                                dash.say(LogLevel::Error, format!("Could not remove key: {err}"));
                             }
                         }
                     }
                     DashboardEffect::ToggleAgyProvider(enabled) => {
                         let val = if enabled { "on" } else { "off" };
-                        if let Ok(updated) = FactoryConfig::set(&factory_dir, "agy_enabled", val) {
-                            dash.config = updated;
-                            dash.notice = Some(if enabled {
-                                "agy enabled. Run `agy login` in a terminal if not signed in.".into()
-                            } else {
-                                "agy disabled.".into()
-                            });
+                        match FactoryConfig::set(&factory_dir, "agy_enabled", val) {
+                            Ok(updated) => {
+                                dash.config = updated;
+                                let said = if enabled {
+                                    "agy enabled. Run `agy login` in a terminal if not signed in."
+                                } else {
+                                    "agy disabled."
+                                };
+                                dash.say(LogLevel::Info, said);
+                            }
+                            Err(err) => dash.say(LogLevel::Error, format!("agy was not changed: {err}")),
                         }
                     }
                     DashboardEffect::SaveSession => {
-                        dash.notice = Some(
-                            execute_save_session(&repo, dash.current_tui_state()).await,
-                        );
+                        let saved = execute_save_session(&repo, dash.current_tui_state()).await;
+                        dash.report(saved);
                     }
                     DashboardEffect::UpdateFoundry => {
                         let _ = execute_save_session(&repo, dash.current_tui_state()).await;
-                        dash.notice = Some(execute_update_foundry(workspace, &repo).await);
+                        let updated = execute_update_foundry(workspace, &repo).await;
+                        dash.report(updated);
                     }
                     DashboardEffect::RunCommand(raw) => {
                         execute_dashboard_command(
@@ -1635,13 +1688,13 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         .await;
                     }
                     DashboardEffect::CreateIdea { title, text } => {
-                        dash.notice = Some(execute_tui_create_idea(&repo, title, text).await);
+                        dash.report(execute_tui_create_idea(&repo, title, text).await);
                     }
                     DashboardEffect::UpdateIdea { id, title, text } => {
-                        dash.notice = Some(execute_tui_update_idea(&repo, &id, title, text).await);
+                        dash.report(execute_tui_update_idea(&repo, &id, title, text).await);
                     }
                     DashboardEffect::CommentIdea { id, text } => {
-                        dash.notice = Some(execute_tui_comment_idea(&repo, &id, text).await);
+                        dash.report(comment_idea(&repo, &id, text).await);
                     }
                     DashboardEffect::OpenText(target) => {
                         let result = open_text(workspace, &repo, &target).await;
@@ -1675,17 +1728,15 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         .await;
                     }
                     DashboardEffect::DeleteIdea { id } => {
-                        dash.notice = Some(execute_tui_delete_idea(&repo, &id).await);
+                        dash.report(execute_tui_delete_idea(&repo, &id).await);
                     }
                     DashboardEffect::ResetFactory => {
                         match clear_factory_logs(&factory_dir.join("logs")) {
                             Ok(count) => {
-                                dash.notice = Some(format!(
-                                    "Reset confirmed; cleared {count} log file(s)."
-                                ));
+                                dash.say(LogLevel::Info, format!("Reset confirmed; cleared {count} log file(s)."));
                             }
                             Err(err) => {
-                                dash.notice = Some(format!("Reset failed clearing logs: {err}"));
+                                dash.say(LogLevel::Error, format!("Reset failed clearing logs: {err}"));
                             }
                         }
                     }
@@ -1713,6 +1764,10 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
         DisableBracketedPaste
     );
     let _ = terminal.show_cursor();
+    // A merge under way is finished and recorded before the store closes.
+    drop(statused);
+    let _ = stop.send(true);
+    let _ = following.await;
     drop((executor, events));
     runtime.shutdown().await;
     result
@@ -1726,15 +1781,14 @@ async fn serve_dashboard(_workspace: &Path, _reduced_motion: bool) -> Result<(),
 }
 
 #[cfg(unix)]
-fn apply_command_reply(
-    dash: &mut self::dashboard::FoundryDashboard,
-    level: self::logs_panel::LogLevel,
-    line: &str,
-    done: bool,
-) {
+fn apply_command_reply(dash: &mut self::dashboard::FoundryDashboard, reply: CommandReply) {
+    let (level, line, done, dialog) = reply;
+    if dialog.is_some() {
+        dash.dialog = dialog;
+    }
     let redaction = crate::factory::redact::RedactContext::from_env();
     let safe =
-        crate::factory::redact::redact(&crate::sanitize::clean(line), &redaction).into_string();
+        crate::factory::redact::redact(&crate::sanitize::clean(&line), &redaction).into_string();
     let mut lines = safe.lines().filter(|line| !line.trim().is_empty());
     let first = lines.next().unwrap_or_default();
     dash.log_command(level, first);
@@ -1753,7 +1807,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
     dash: &mut self::dashboard::FoundryDashboard,
     _repo: &Repo<D>,
     executor: &Arc<Executor<D, R>>,
-    cmd_tx: mpsc::Sender<(self::logs_panel::LogLevel, String, bool)>,
+    cmd_tx: mpsc::Sender<CommandReply>,
 ) {
     use self::actions::Action;
     use self::chat_pane::{SlashCommand, parse_command, resolve_choice};
@@ -1828,8 +1882,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
             match resolve_choice(&dash.snapshot.ideas, idea.as_deref(), option) {
                 Ok((idea, option)) => choose_action(dash, idea, option),
                 Err(reason) => {
-                    dash.log_command(LogLevel::Warn, &reason);
-                    dash.notice = Some(reason);
+                    dash.say(LogLevel::Warn, reason);
                     return;
                 }
             }
@@ -1842,6 +1895,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
         SlashCommand::Wake(dwarf) => Action::Wake(dwarf),
         SlashCommand::Dismiss(dwarf) => Action::Dismiss(dwarf),
         SlashCommand::Abort => Action::Abort,
+        SlashCommand::CancelSprint => Action::CancelSprint { confirmed: false },
         SlashCommand::Activity => Action::Activity,
         SlashCommand::Inspect(slot) => Action::Inspect { slot },
         SlashCommand::InspectRole(role, number) => {
@@ -1857,8 +1911,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
                 Some(&slot) => Action::Inspect { slot },
                 None => {
                     let msg = format!("No {role:?} #{number} found.");
-                    dash.log_command(LogLevel::Warn, &msg);
-                    dash.notice = Some(msg);
+                    dash.say(LogLevel::Warn, msg);
                     return;
                 }
             }
@@ -1883,8 +1936,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
             let pr = match scoped.as_slice() {
                 [] => {
                     let msg = format!("Open PR/MR #{number} not found.");
-                    dash.log_command(LogLevel::Warn, &msg);
-                    dash.notice = Some(msg);
+                    dash.say(LogLevel::Warn, msg);
                     return;
                 }
                 [single] => *single,
@@ -1897,8 +1949,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
                         "Ambiguous PR/MR #{number} across repos ({}); switch repo scope first.",
                         repos.join(", ")
                     );
-                    dash.log_command(LogLevel::Warn, &msg);
-                    dash.notice = Some(msg);
+                    dash.say(LogLevel::Warn, msg);
                     return;
                 }
             };
@@ -1911,8 +1962,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
                 let msg = format!(
                     "Force merge for #{pr_number} requires explicit confirmation in PRS or via confirmed MCP tool."
                 );
-                dash.log_command(LogLevel::Warn, &msg);
-                dash.notice = Some(msg);
+                dash.say(LogLevel::Warn, msg);
                 return;
             }
             Action::CheckMerge {
@@ -1947,9 +1997,119 @@ fn decision(
         DashboardEffect::ChooseIdea { id, option } => {
             Some(choose_action(dash, id.clone(), option.clone()))
         }
+        DashboardEffect::ApprovePr { pr_id } => {
+            log_started(dash, "Approving", pr_id);
+            let shown = dash.snapshot.prs.get(pr_id);
+            Some(self::actions::Action::Approve {
+                head_sha: shown.map(|p| p.head_sha.clone()).unwrap_or_default(),
+                pr_id: pr_id.clone(),
+                confirmed: None,
+            })
+        }
+        DashboardEffect::ConfirmApprove {
+            pr_id,
+            head_sha,
+            findings,
+        } => {
+            log_started(dash, "Approving", pr_id);
+            Some(self::actions::Action::Approve {
+                pr_id: pr_id.clone(),
+                head_sha: head_sha.clone(),
+                confirmed: Some(*findings),
+            })
+        }
+        DashboardEffect::ConfirmCancel => {
+            dash.log_command(self::logs_panel::LogLevel::Info, "Cancelling the sprint…");
+            Some(self::actions::Action::CancelSprint { confirmed: true })
+        }
+        DashboardEffect::MergePr { pr_id } => {
+            log_started(dash, "Merging", pr_id);
+            Some(self::actions::Action::MergeNow {
+                pr_id: pr_id.clone(),
+            })
+        }
+        DashboardEffect::MergeSet { group } => {
+            dash.log_command(
+                self::logs_panel::LogLevel::Info,
+                &format!("Merging set '{group}'…"),
+            );
+            Some(self::actions::Action::MergeSet {
+                group: group.clone(),
+            })
+        }
         _ => None,
     }
 }
+
+/// Says in Logs that a button's action on a request has started.
+#[cfg(unix)]
+fn log_started(dash: &mut self::dashboard::FoundryDashboard, doing: &str, pr_id: &str) {
+    let label = dash.snapshot.prs.get(pr_id).map_or_else(
+        || pr_id.to_string(),
+        |p| request_label(p.provider, p.pr_number),
+    );
+    dash.log_command(
+        self::logs_panel::LogLevel::Info,
+        &format!("{doing} {label}…"),
+    );
+}
+
+/// The dialog a reply opens: an approval over the reviewer's open findings, or
+/// `/cancel-sprint`.
+#[cfg(unix)]
+fn dialog_for(reply: &Reply) -> Option<self::confirm_dialog::ConfirmDialog> {
+    if let Reply::ConfirmCancel { sprint, lines } = reply {
+        return Some(self::confirm_dialog::ConfirmDialog::new(
+            format!("CANCEL SPRINT {sprint}"),
+            lines.clone(),
+            self::dashboard::DashboardEffect::ConfirmCancel,
+        ));
+    }
+    let Reply::ConfirmApproval {
+        lines,
+        pr_id,
+        label,
+        head_sha,
+        findings,
+    } = reply
+    else {
+        return None;
+    };
+    Some(self::confirm_dialog::ConfirmDialog::new(
+        format!("APPROVE {label}"),
+        lines.clone(),
+        self::dashboard::DashboardEffect::ConfirmApprove {
+            pr_id: pr_id.clone(),
+            head_sha: head_sha.clone(),
+            findings: *findings,
+        },
+    ))
+}
+
+/// The setting or record an effect writes from the dashboard's own loop, when only
+/// the user may change it. Commands are checked by the executor.
+#[cfg(unix)]
+fn user_only_change(effect: &self::dashboard::DashboardEffect) -> Option<String> {
+    use self::dashboard::DashboardEffect as Effect;
+    Some(match effect {
+        Effect::ConfirmSetting { target } => target.to_string(),
+        Effect::SetConfig { key, .. } => key.clone(),
+        Effect::SaveGeminiKey(_) | Effect::ClearGeminiKey => "gemini_key".to_string(),
+        Effect::ToggleAgyProvider(_) => "agy_enabled".to_string(),
+        Effect::ToggleRunning(_) => "paused".to_string(),
+        Effect::CycleTaskStatus { .. } => "task_status".to_string(),
+        _ => return None,
+    })
+}
+
+/// A line for Logs, whether it ends the command, and the dialog it opens, if any.
+#[cfg(unix)]
+type CommandReply = (
+    self::logs_panel::LogLevel,
+    String,
+    bool,
+    Option<self::confirm_dialog::ConfirmDialog>,
+);
 
 /// The action for a picked direction, after saying in Logs what happens next.
 #[cfg(unix)]
@@ -1978,7 +2138,7 @@ fn run_action<D: FoundryDb + 'static, R: AgentRunner + 'static>(
     dash: &mut self::dashboard::FoundryDashboard,
     executor: &Arc<Executor<D, R>>,
     action: self::actions::Action,
-    cmd_tx: mpsc::Sender<(self::logs_panel::LogLevel, String, bool)>,
+    cmd_tx: mpsc::Sender<CommandReply>,
 ) {
     use self::logs_panel::LogLevel;
 
@@ -1986,7 +2146,7 @@ fn run_action<D: FoundryDb + 'static, R: AgentRunner + 'static>(
     let executor = executor.clone();
     tokio::spawn(async move {
         struct DoneGuard {
-            tx: tokio::sync::mpsc::Sender<(LogLevel, String, bool)>,
+            tx: tokio::sync::mpsc::Sender<CommandReply>,
             sent: bool,
         }
         impl Drop for DoneGuard {
@@ -1996,6 +2156,7 @@ fn run_action<D: FoundryDb + 'static, R: AgentRunner + 'static>(
                         LogLevel::Error,
                         "Command terminated unexpectedly.".to_string(),
                         true,
+                        None,
                     ));
                 }
             }
@@ -2009,18 +2170,19 @@ fn run_action<D: FoundryDb + 'static, R: AgentRunner + 'static>(
             guard.sent = true;
             let _ = guard
                 .tx
-                .send((LogLevel::Info, "Command completed.".to_string(), true))
+                .send((LogLevel::Info, "Command completed.".to_string(), true, None))
                 .await;
             return;
         }
         let last = replies.len() - 1;
         for (idx, reply) in replies.into_iter().enumerate() {
+            let dialog = dialog_for(&reply);
             let (level, line) = format_command_reply(reply);
             let done = idx == last;
             if done {
                 guard.sent = true;
             }
-            let _ = guard.tx.send((level, line, done)).await;
+            let _ = guard.tx.send((level, line, done, dialog)).await;
         }
     });
 }
@@ -2032,6 +2194,12 @@ fn format_command_reply(reply: Reply) -> (self::logs_panel::LogLevel, String) {
     match reply {
         Reply::Said(msg) => (LogLevel::Info, msg),
         Reply::Failed(msg) => (LogLevel::Error, msg),
+        Reply::ConfirmCancel { sprint, .. } => (
+            LogLevel::Warn,
+            format!("Cancel {sprint}? Nothing is cancelled until you confirm."),
+        ),
+        // Only the loop that follows requests sends it, straight to the dashboard.
+        Reply::AutoMerge { held, .. } => (LogLevel::Warn, held.join(" ")),
         Reply::Log { slot, lines } => {
             let tail = lines
                 .into_iter()
@@ -2059,6 +2227,13 @@ fn format_command_reply(reply: Reply) -> (self::logs_panel::LogLevel, String) {
         Reply::MergeCheckFailed { pr_id, error } => (
             LogLevel::Error,
             format!("merge check failed for {pr_id}: {error}"),
+        ),
+        Reply::ConfirmApproval { label, lines, .. } => (
+            LogLevel::Warn,
+            format!(
+                "{label}: {} Nothing is approved until you confirm.",
+                lines.first().map_or("", String::as_str)
+            ),
         ),
         Reply::ConfirmForceMerge { pr_id, .. } => (
             LogLevel::Warn,
@@ -2094,19 +2269,21 @@ async fn execute_tui_create_idea<D: FoundryDb>(
     repo: &Repo<D>,
     title: String,
     text: String,
-) -> String {
+) -> Result<String, String> {
     let title = crate::sanitize::clean(&title).trim().to_string();
     let text = crate::sanitize::clean(&text).trim().to_string();
     if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
-        return format!("Idea title must be 1..={MAX_IDEA_TITLE} characters.");
+        return Err(format!(
+            "Idea title must be 1..={MAX_IDEA_TITLE} characters."
+        ));
     }
     if text.chars().count() > MAX_IDEA_TEXT {
-        return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
+        return Err(format!("Idea text exceeds {MAX_IDEA_TEXT} characters."));
     }
     let _guard = repo.write_guard().await;
     let ideas = match repo.list::<IdeaRecord>().await {
         Ok(ideas) => ideas,
-        Err(err) => return format!("Failed to list ideas: {err}"),
+        Err(err) => return Err(format!("Failed to list ideas: {err}")),
     };
     let next = ideas
         .iter()
@@ -2138,9 +2315,9 @@ async fn execute_tui_create_idea<D: FoundryDb>(
             let _ = repo
                 .audit(actor, "foundry.idea.create", &id, json!({ "title": title }))
                 .await;
-            format!("Created {id}.")
+            Ok(format!("Created {id}."))
         }
-        Err(err) => format!("Failed to create idea: {err}"),
+        Err(err) => Err(format!("Failed to create idea: {err}")),
     }
 }
 
@@ -2150,14 +2327,16 @@ async fn execute_tui_update_idea<D: FoundryDb>(
     id: &str,
     title: String,
     text: String,
-) -> String {
+) -> Result<String, String> {
     let title = crate::sanitize::clean(&title).trim().to_string();
     let text = crate::sanitize::clean(&text).trim().to_string();
     if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
-        return format!("Idea title must be 1..={MAX_IDEA_TITLE} characters.");
+        return Err(format!(
+            "Idea title must be 1..={MAX_IDEA_TITLE} characters."
+        ));
     }
     if text.chars().count() > MAX_IDEA_TEXT {
-        return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
+        return Err(format!("Idea text exceeds {MAX_IDEA_TEXT} characters."));
     }
     match repo
         .update::<IdeaRecord>(id, |idea| {
@@ -2175,16 +2354,11 @@ async fn execute_tui_update_idea<D: FoundryDb>(
                     json!({ "via": "inbox" }),
                 )
                 .await;
-            format!("Updated {id}.")
+            Ok(format!("Updated {id}."))
         }
-        Ok(None) => format!("Idea {id} not found."),
-        Err(err) => format!("Failed to update {id}: {err}"),
+        Ok(None) => Err(format!("Idea {id} not found.")),
+        Err(err) => Err(format!("Failed to update {id}: {err}")),
     }
-}
-
-#[cfg(unix)]
-async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: String) -> String {
-    comment_idea(repo, id, text).await.unwrap_or_else(|e| e)
 }
 
 /// Adds the user's comment to an idea. Both results are messages for the user.
@@ -2239,151 +2413,21 @@ async fn comment_idea<D: FoundryDb>(
 }
 
 #[cfg(unix)]
-async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> String {
+async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> Result<String, String> {
     match repo.get::<IdeaRecord>(id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return format!("Idea {id} not found."),
-        Err(err) => return format!("Failed to delete {id}: {err}"),
+        Ok(None) => return Err(format!("Idea {id} not found.")),
+        Err(err) => return Err(format!("Failed to delete {id}: {err}")),
     }
     match repo.delete::<IdeaRecord>(id).await {
         Ok(()) => {
             let _ = repo
                 .audit(dashboard_user_actor(), "foundry.idea.delete", id, json!({}))
                 .await;
-            format!("Deleted {id}.")
+            Ok(format!("Deleted {id}."))
         }
-        Err(err) => format!("Failed to delete {id}: {err}"),
+        Err(err) => Err(format!("Failed to delete {id}: {err}")),
     }
-}
-
-struct ForgeLiveGateAdapter<D: FoundryDb> {
-    repo: Repo<D>,
-    code_path: PathBuf,
-    remote: crate::prs::remote::Remote,
-}
-
-impl<D: FoundryDb + 'static> crate::mcp::foundry_prs::LiveMergeGate for ForgeLiveGateAdapter<D> {
-    fn merge_state(
-        &self,
-        pr_number: u64,
-    ) -> Result<crate::foundry::forge::MergeState, crate::foundry::forge::ForgeError> {
-        match self.remote.provider {
-            crate::prs::VcsProvider::GitHub => forge::ForgeClient::merge_state(
-                &GhCli::system(self.code_path.clone(), self.remote.clone()),
-                pr_number,
-            ),
-            crate::prs::VcsProvider::GitLab => forge::ForgeClient::merge_state(
-                &GlabCli::system(self.code_path.clone(), self.remote.clone()),
-                pr_number,
-            ),
-        }
-    }
-
-    fn list_checks(
-        &self,
-        head_sha: &str,
-    ) -> Result<Vec<crate::foundry::forge::Check>, crate::foundry::forge::ForgeError> {
-        match self.remote.provider {
-            crate::prs::VcsProvider::GitHub => forge::ForgeClient::list_checks(
-                &GhCli::system(self.code_path.clone(), self.remote.clone()),
-                head_sha,
-            ),
-            crate::prs::VcsProvider::GitLab => forge::ForgeClient::list_checks(
-                &GlabCli::system(self.code_path.clone(), self.remote.clone()),
-                head_sha,
-            ),
-        }
-    }
-
-    fn merge_pr(
-        &self,
-        pr_number: u64,
-        head_sha: &str,
-        force: bool,
-    ) -> Result<(), crate::foundry::forge::ForgeError> {
-        if force {
-            return Err(crate::foundry::forge::ForgeError::InvalidInput(
-                "force merge is not permitted from quick TUI action",
-            ));
-        }
-        let rt = tokio::runtime::Handle::try_current()
-            .map_err(|_| crate::foundry::forge::ForgeError::Cli("no async runtime"))?;
-        let state = crate::mcp::foundry_prs::LiveMergeGate::merge_state(self, pr_number)?;
-        if !state.open
-            || state.draft
-            || state.blocked
-            || state.mergeable != crate::foundry::forge::Mergeable::Yes
-            || state.head_sha != head_sha
-            || state.review != crate::foundry::forge::ReviewDecision::Approved
-        {
-            return Err(crate::foundry::forge::ForgeError::InvalidInput(
-                "live forge gate rejected merge",
-            ));
-        }
-        let checks = crate::mcp::foundry_prs::LiveMergeGate::list_checks(self, head_sha)?;
-        let ci = crate::foundry::forge::summarize(&checks).status;
-        if ci != crate::prs::CiStatus::Passed {
-            return Err(crate::foundry::forge::ForgeError::InvalidInput(
-                "live CI checks have not passed",
-            ));
-        }
-        let evidence = crate::prs::gated_merge::MergeGateEvidence {
-            provider: self.remote.provider,
-            pr_number,
-            head_sha: state.head_sha,
-            review_rounds: 1,
-            open_review_issues: 0,
-            ci_status: ci,
-            staging_status: crate::prs::gated_merge::StagingGate::NotConfigured,
-        };
-        tokio::task::block_in_place(|| {
-            rt.block_on(async {
-                match self.remote.provider {
-                    crate::prs::VcsProvider::GitHub => forge::ForgeClient::merge_pr(
-                        &GhCli::system(self.code_path.clone(), self.remote.clone()),
-                        &self.repo,
-                        &evidence,
-                    )
-                    .await
-                    .map(|_| ()),
-                    crate::prs::VcsProvider::GitLab => forge::ForgeClient::merge_pr(
-                        &GlabCli::system(self.code_path.clone(), self.remote.clone()),
-                        &self.repo,
-                        &evidence,
-                    )
-                    .await
-                    .map(|_| ()),
-                }
-            })
-        })
-    }
-}
-
-async fn build_live_merge_gate<D: FoundryDb + 'static>(
-    workspace: &Path,
-    config: &FactoryConfig,
-    repo: &Repo<D>,
-    pr_id: &str,
-) -> Option<Box<dyn crate::mcp::foundry_prs::LiveMergeGate>> {
-    let pr = repo.get::<PullRequestRecord>(pr_id).await.ok()??;
-    let code_path = if let Some(ref rid) = pr.repo_id
-        && let Ok(Some(rec)) = repo.get::<RepoRecord>(rid).await
-    {
-        let candidate = PathBuf::from(&rec.path);
-        if candidate.is_absolute() {
-            candidate
-        } else {
-            workspace.join(candidate)
-        }
-    } else {
-        workspace.to_path_buf()
-    };
-    let remote = forge::select(config, &code_path).ok()?;
-    Some(Box::new(ForgeLiveGateAdapter {
-        repo: repo.clone(),
-        code_path,
-        remote,
-    }))
 }
 
 fn agent_session_active() -> bool {
@@ -2397,13 +2441,13 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
     pr_id: &str,
     platform: &str,
     spawner: &dyn crate::ui::link::UrlSpawner,
-) -> String {
+) -> Result<String, String> {
     let user = Actor {
         kind: ActorKind::User,
         id: "user".to_string(),
     };
     let Ok(Some(pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
-        return format!("PR {pr_id} not found.");
+        return Err(format!("PR {pr_id} not found."));
     };
     match crate::ui::link::open_pr_url(&pr.url, platform, spawner) {
         Ok(()) => {
@@ -2415,7 +2459,7 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
                     json!({ "pr_number": pr.pr_number }),
                 )
                 .await;
-            format!("Opened PR #{} in browser.", pr.pr_number)
+            Ok(format!("Opened PR #{} in browser.", pr.pr_number))
         }
         Err(err) => {
             let _ = repo
@@ -2426,346 +2470,15 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
                     json!({ "reason": err.to_string() }),
                 )
                 .await;
-            format!("Refused PR #{} link: {err}", pr.pr_number)
+            Err(format!("Refused PR #{} link: {err}", pr.pr_number))
         }
     }
-}
-
-pub async fn execute_tui_approve_pr<D: FoundryDb>(repo: &Repo<D>, pr_id: &str) -> String {
-    let user = Actor {
-        kind: ActorKind::User,
-        id: "user".to_string(),
-    };
-    if agent_session_active() {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.approve_denied",
-                pr_id,
-                json!({ "reason": "agent_env" }),
-            )
-            .await;
-        return "PR approval requires a direct user session (not an agent terminal).".to_string();
-    }
-    let Ok(Some(mut pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
-        return format!("PR {pr_id} not found.");
-    };
-    if pr.state != PrState::Open {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.approve_denied",
-                pr_id,
-                json!({ "reason": "not_open", "state": format!("{:?}", pr.state) }),
-            )
-            .await;
-        return format!(
-            "PR #{} is {:?}; only open PRs can be approved.",
-            pr.pr_number, pr.state
-        );
-    }
-    pr.review_status = "APPROVED".to_string();
-    if let Err(err) = repo.put(pr.clone()).await {
-        return format!("Approve failed for PR #{}: {err}", pr.pr_number);
-    }
-    let _ = repo
-        .audit(
-            user,
-            "foundry.pr.approve",
-            pr_id,
-            json!({ "pr_number": pr.pr_number, "head_sha": pr.head_sha }),
-        )
-        .await;
-    format!("Approved PR #{} (recorded as user action).", pr.pr_number)
-}
-
-async fn validate_pr_for_merge<D: FoundryDb>(
-    repo: &Repo<D>,
-    pr: &PullRequestRecord,
-    gate: &dyn crate::mcp::foundry_prs::LiveMergeGate,
-    user: &Actor,
-) -> Result<String, String> {
-    if pr.state != PrState::Open {
-        let _ = repo
-            .audit(
-                user.clone(),
-                "foundry.pr.merge_denied",
-                &pr.id,
-                json!({ "reason": "not_open", "state": format!("{:?}", pr.state) }),
-            )
-            .await;
-        return Err(format!(
-            "PR #{} is {:?}; cannot merge.",
-            pr.pr_number, pr.state
-        ));
-    }
-    if pr.open_review_issues.unwrap_or(0) > 0 {
-        let _ = repo
-            .audit(
-                user.clone(),
-                "foundry.pr.merge_denied",
-                &pr.id,
-                json!({ "reason": "open_review_issues", "count": pr.open_review_issues }),
-            )
-            .await;
-        return Err(format!(
-            "Merge blocked for PR #{}: {} open review issue(s).",
-            pr.pr_number,
-            pr.open_review_issues.unwrap_or(0)
-        ));
-    }
-    let state = match gate.merge_state(pr.pr_number) {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = repo
-                .audit(
-                    user.clone(),
-                    "foundry.pr.merge_denied",
-                    &pr.id,
-                    json!({ "reason": "forge_error", "error": err.to_string() }),
-                )
-                .await;
-            return Err(format!("Merge failed checking PR #{}: {err}", pr.pr_number));
-        }
-    };
-    if !state.open
-        || state.draft
-        || state.blocked
-        || state.mergeable != crate::foundry::forge::Mergeable::Yes
-    {
-        let _ = repo
-            .audit(
-                user.clone(),
-                "foundry.pr.merge_denied",
-                &pr.id,
-                json!({
-                    "reason": "not_mergeable",
-                    "open": state.open,
-                    "draft": state.draft,
-                    "blocked": state.blocked,
-                    "mergeable": format!("{:?}", state.mergeable),
-                }),
-            )
-            .await;
-        return Err(format!(
-            "Merge blocked for PR #{}: open={} draft={} blocked={} mergeable={:?}.",
-            pr.pr_number, state.open, state.draft, state.blocked, state.mergeable
-        ));
-    }
-    if state.head_sha != pr.head_sha {
-        let _ = repo
-            .audit(
-                user.clone(),
-                "foundry.pr.merge_denied",
-                &pr.id,
-                json!({ "reason": "stale_head_sha", "expected": pr.head_sha, "actual": state.head_sha }),
-            )
-            .await;
-        return Err(format!(
-            "Merge blocked for PR #{}: head SHA moved (stale).",
-            pr.pr_number
-        ));
-    }
-    let checks = match gate.list_checks(&state.head_sha) {
-        Ok(c) => c,
-        Err(err) => {
-            let _ = repo
-                .audit(
-                    user.clone(),
-                    "foundry.pr.merge_denied",
-                    &pr.id,
-                    json!({ "reason": "checks_error", "error": err.to_string() }),
-                )
-                .await;
-            return Err(format!(
-                "Merge failed listing checks for PR #{}: {err}",
-                pr.pr_number
-            ));
-        }
-    };
-    let ci = crate::foundry::forge::summarize(&checks).status;
-    let review_ok = state.review == crate::foundry::forge::ReviewDecision::Approved;
-    if ci != crate::prs::CiStatus::Passed || !review_ok {
-        let _ = repo
-            .audit(
-                user.clone(),
-                "foundry.pr.merge_denied",
-                &pr.id,
-                json!({ "reason": "gates_unmet", "ci": format!("{ci:?}"), "review": format!("{:?}", state.review) }),
-            )
-            .await;
-        return Err(format!(
-            "Merge blocked for PR #{}: CI={ci:?} review={:?}.",
-            pr.pr_number, state.review
-        ));
-    }
-    Ok(state.head_sha)
-}
-
-pub async fn execute_tui_merge_pr<D: FoundryDb>(
-    repo: &Repo<D>,
-    pr_id: &str,
-    gate: Option<&dyn crate::mcp::foundry_prs::LiveMergeGate>,
-) -> String {
-    let user = Actor {
-        kind: ActorKind::User,
-        id: "user".to_string(),
-    };
-    if agent_session_active() {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.merge_denied",
-                pr_id,
-                json!({ "reason": "agent_env" }),
-            )
-            .await;
-        return "PR merge requires a direct user session (not an agent terminal).".to_string();
-    }
-    let Ok(Some(mut pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
-        return format!("PR {pr_id} not found.");
-    };
-    let Some(gate) = gate else {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.merge_denied",
-                pr_id,
-                json!({ "reason": "forge_unavailable" }),
-            )
-            .await;
-        return format!(
-            "Merge blocked for PR #{}: no live forge gate available.",
-            pr.pr_number
-        );
-    };
-    let head_sha = match validate_pr_for_merge(repo, &pr, gate, &user).await {
-        Ok(sha) => sha,
-        Err(msg) => return msg,
-    };
-    let _ = repo
-        .audit(
-            user.clone(),
-            "foundry.pr.merge",
-            pr_id,
-            json!({ "pr_number": pr.pr_number, "head_sha": head_sha, "phase": "pre_merge" }),
-        )
-        .await;
-    if let Err(err) = gate.merge_pr(pr.pr_number, &head_sha, false) {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.merge_failed",
-                pr_id,
-                json!({ "error": err.to_string() }),
-            )
-            .await;
-        return format!("Merge failed for PR #{}: {err}", pr.pr_number);
-    }
-    pr.state = PrState::Merged;
-    pr.ci_status = "PASS".to_string();
-    let _ = repo.put(pr.clone()).await;
-    let _ = repo
-        .audit(
-            user,
-            "foundry.pr.merge",
-            pr_id,
-            json!({ "pr_number": pr.pr_number, "head_sha": head_sha, "phase": "completed" }),
-        )
-        .await;
-    format!(
-        "Merged PR #{} at {}.",
-        pr.pr_number,
-        &head_sha[..head_sha.len().min(7)]
-    )
-}
-
-async fn execute_tui_merge_set<D: FoundryDb + 'static>(
-    workspace: &Path,
-    config: &FactoryConfig,
-    repo: &Repo<D>,
-    group: &str,
-) -> String {
-    let user = Actor {
-        kind: ActorKind::User,
-        id: "user".to_string(),
-    };
-    if agent_session_active() {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.merge_set_denied",
-                group,
-                json!({ "reason": "agent_env" }),
-            )
-            .await;
-        return "Merge set requires a direct user session (not an agent terminal).".to_string();
-    }
-    let Ok(mut prs) = repo.list::<PullRequestRecord>().await else {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.merge_set_denied",
-                group,
-                json!({ "reason": "store_error" }),
-            )
-            .await;
-        return format!("Could not read PRs for merge set '{group}'.");
-    };
-    prs.retain(|pr| pr.state == PrState::Open && pr.merge_set.as_deref() == Some(group));
-    prs.sort_by_key(|pr| (pr.merge_order.unwrap_or(999), pr.pr_number));
-    if prs.is_empty() {
-        let _ = repo
-            .audit(
-                user,
-                "foundry.pr.merge_set_denied",
-                group,
-                json!({ "reason": "empty" }),
-            )
-            .await;
-        return format!("No open PRs in merge set '{group}'.");
-    }
-    // Pre-validate every PR in the set before merging any PR.
-    let mut gates = Vec::with_capacity(prs.len());
-    for pr in &prs {
-        let Some(gate) = build_live_merge_gate(workspace, config, repo, &pr.id).await else {
-            let _ = repo
-                .audit(
-                    user.clone(),
-                    "foundry.pr.merge_set_denied",
-                    group,
-                    json!({ "reason": "forge_unavailable", "pr_id": pr.id }),
-                )
-                .await;
-            return format!(
-                "Merge set '{group}' blocked before merge: no live forge gate for PR #{}.",
-                pr.pr_number
-            );
-        };
-        if let Err(msg) = validate_pr_for_merge(repo, pr, gate.as_ref(), &user).await {
-            return format!("Merge set '{group}' blocked before merge: {msg}");
-        }
-        gates.push(gate);
-    }
-    let mut merged = Vec::new();
-    for (pr, gate) in prs.into_iter().zip(gates) {
-        let msg = execute_tui_merge_pr(repo, &pr.id, Some(gate.as_ref())).await;
-        if msg.starts_with("Merged PR #") {
-            merged.push(format!("#{}", pr.pr_number));
-        } else {
-            return format!(
-                "Merge set '{group}' stopped after [{}]: {msg}",
-                merged.join(", ")
-            );
-        }
-    }
-    format!("Merge set '{group}' merged: {}.", merged.join(", "))
 }
 
 pub async fn execute_save_session<D: FoundryDb>(
     repo: &Repo<D>,
     tui_state: FoundryTuiState,
-) -> String {
+) -> Result<String, String> {
     let user = Actor {
         kind: ActorKind::User,
         id: "user".to_string(),
@@ -2780,7 +2493,7 @@ pub async fn execute_save_session<D: FoundryDb>(
                     json!({ "ok": true }),
                 )
                 .await;
-            "Session saved (TUI state flushed to store).".to_string()
+            Ok("Session saved (TUI state flushed to store).".to_string())
         }
         Err(err) => {
             let _ = repo
@@ -2791,12 +2504,15 @@ pub async fn execute_save_session<D: FoundryDb>(
                     json!({ "error": err.to_string() }),
                 )
                 .await;
-            format!("Session save failed: {err}")
+            Err(format!("Session save failed: {err}"))
         }
     }
 }
 
-pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<D>) -> String {
+pub async fn execute_update_foundry<D: FoundryDb>(
+    workspace: &Path,
+    repo: &Repo<D>,
+) -> Result<String, String> {
     let user = Actor {
         kind: ActorKind::User,
         id: "user".to_string(),
@@ -2810,7 +2526,7 @@ pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<
                 json!({ "reason": "agent_env" }),
             )
             .await;
-        return "Update requires a direct user session (not an agent terminal).".to_string();
+        return Err("Update requires a direct user session (not an agent terminal).".to_string());
     }
     let _ = repo
         .audit(
@@ -2821,12 +2537,12 @@ pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<
         )
         .await;
     let msg = match crate::ui::link::run_workspace_update_check(workspace).await {
-        Ok(true) => {
+        Ok(true) => Ok(
             "Foundry & tandem update check completed. Restart if a newer version was installed."
-                .to_string()
-        }
-        Ok(false) => "Update check failed (non-zero exit).".to_string(),
-        Err(err) => format!("Update failed: {err}"),
+                .to_string(),
+        ),
+        Ok(false) => Err("Update check failed (non-zero exit).".to_string()),
+        Err(err) => Err(format!("Update failed: {err}")),
     };
     let _ = repo
         .audit(
@@ -2842,9 +2558,7 @@ pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<
 #[cfg(test)]
 mod tui_pr_action_tests {
     use super::*;
-    use crate::foundry::forge::{Check, ForgeError, MergeState, ReviewDecision};
     use crate::foundry::store::FakeFoundryDb;
-    use crate::prs::CiStatus;
     use std::sync::Mutex;
 
     struct RecordingSpawner {
@@ -2854,23 +2568,6 @@ mod tui_pr_action_tests {
     impl crate::ui::link::UrlSpawner for RecordingSpawner {
         fn spawn(&self, _program: &str, args: &[&str]) -> std::io::Result<()> {
             self.calls.lock().unwrap().push(args.join(" "));
-            Ok(())
-        }
-    }
-
-    struct StubGate {
-        state: MergeState,
-        checks: Vec<Check>,
-    }
-
-    impl crate::mcp::foundry_prs::LiveMergeGate for StubGate {
-        fn merge_state(&self, _pr: u64) -> Result<MergeState, ForgeError> {
-            Ok(self.state.clone())
-        }
-        fn list_checks(&self, _sha: &str) -> Result<Vec<Check>, ForgeError> {
-            Ok(self.checks.clone())
-        }
-        fn merge_pr(&self, _pr: u64, _sha: &str, _force: bool) -> Result<(), ForgeError> {
             Ok(())
         }
     }
@@ -2916,104 +2613,19 @@ mod tui_pr_action_tests {
             calls: Mutex::new(Vec::new()),
         };
 
-        let denied = execute_tui_open_pr(&repo, "bad", "macos", &spawner).await;
+        let denied = execute_tui_open_pr(&repo, "bad", "macos", &spawner)
+            .await
+            .unwrap_err();
         assert!(denied.contains("Refused"));
         assert!(spawner.calls.lock().unwrap().is_empty());
 
-        let allowed = execute_tui_open_pr(&repo, "good", "macos", &spawner).await;
+        let allowed = execute_tui_open_pr(&repo, "good", "macos", &spawner)
+            .await
+            .unwrap();
         assert!(allowed.contains("Opened PR #42"));
         assert_eq!(
             *spawner.calls.lock().unwrap(),
             vec!["https://github.com/org/repo/pull/42"]
-        );
-    }
-
-    #[tokio::test]
-    async fn approve_and_merge_enforce_user_audit_and_live_gates() {
-        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
-        repo.put(open_pr("pr-1", 7, "https://github.com/org/repo/pull/7"))
-            .await
-            .unwrap();
-
-        let approved = execute_tui_approve_pr(&repo, "pr-1").await;
-        assert!(approved.contains("Approved PR #7"));
-        let pr = repo
-            .get::<PullRequestRecord>("pr-1")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(pr.review_status, "APPROVED");
-
-        let stale = StubGate {
-            state: MergeState {
-                open: true,
-                draft: false,
-                mergeable: crate::foundry::forge::Mergeable::Yes,
-                blocked: false,
-                head_sha: "b".repeat(40),
-                review: ReviewDecision::Approved,
-            },
-            checks: vec![],
-        };
-        let blocked = execute_tui_merge_pr(&repo, "pr-1", Some(&stale)).await;
-        assert!(blocked.contains("stale"));
-
-        let failing_ci = StubGate {
-            state: MergeState {
-                open: true,
-                draft: false,
-                mergeable: crate::foundry::forge::Mergeable::Yes,
-                blocked: false,
-                head_sha: "a".repeat(40),
-                review: ReviewDecision::Approved,
-            },
-            checks: vec![Check {
-                id: "1".into(),
-                run_id: "1".into(),
-                name: "ci".into(),
-                workflow: "ci".into(),
-                status: CiStatus::Failed,
-                conclusion: Some("failure".into()),
-                failure: None,
-                started_at: None,
-                completed_at: None,
-                url: String::new(),
-            }],
-        };
-        let blocked_ci = execute_tui_merge_pr(&repo, "pr-1", Some(&failing_ci)).await;
-        assert!(blocked_ci.contains("Merge blocked"));
-
-        let green = StubGate {
-            state: MergeState {
-                open: true,
-                draft: false,
-                mergeable: crate::foundry::forge::Mergeable::Yes,
-                blocked: false,
-                head_sha: "a".repeat(40),
-                review: ReviewDecision::Approved,
-            },
-            checks: vec![Check {
-                id: "1".into(),
-                run_id: "1".into(),
-                name: "ci".into(),
-                workflow: "ci".into(),
-                status: CiStatus::Passed,
-                conclusion: Some("success".into()),
-                failure: None,
-                started_at: None,
-                completed_at: None,
-                url: String::new(),
-            }],
-        };
-        let merged = execute_tui_merge_pr(&repo, "pr-1", Some(&green)).await;
-        assert!(merged.contains("Merged PR #7"));
-        assert_eq!(
-            repo.get::<PullRequestRecord>("pr-1")
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            PrState::Merged
         );
     }
 }
@@ -3023,14 +2635,19 @@ mod command_log_tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    use crate::foundry::forge::mock::MockForge;
+    use crate::foundry::forge::{ForgeError, MergeState, Mergeable, ReviewDecision};
     use crate::foundry::runner::RunnerEvent;
     use crate::foundry::runner::env::SignIn;
     use crate::foundry::runner::installed::InstalledRunner;
     use crate::foundry::runner::mock::MockAgentRunner;
     use crate::foundry::store::FakeFoundryDb;
     use crate::foundry::store::models::FactoryStatus;
+    use crate::foundry::store::models::{PrState, PullRequestRecord, VcsProvider};
+    use crate::foundry::store::repo::sha256_hex;
     use crate::foundry::tui::dashboard::{DashboardEffect, FocusZone, FoundryDashboard};
     use crate::foundry::tui::logs_panel::LogLevel;
+    use crate::foundry::tui::topbar::FoundryTab;
 
     #[tokio::test]
     async fn command_lines_and_replies_show_under_any_repo_scope() {
@@ -3060,8 +2677,8 @@ mod command_log_tests {
             execute_dashboard_command(&raw, &mut dash, &repo, &executor, tx.clone()).await;
         }
         for _ in 0..2 {
-            let (level, line, done) = rx.recv().await.unwrap();
-            apply_command_reply(&mut dash, level, &line, done);
+            let reply = rx.recv().await.unwrap();
+            apply_command_reply(&mut dash, reply);
         }
 
         let shown: Vec<&str> = dash
@@ -3083,14 +2700,14 @@ mod command_log_tests {
     const REPORT: &str = "# Feasibility: dark mode\n<!-- feasibility: {\"verdict\": \"feasible\", \"effort\": \"M\", \"recommended\": \"A\", \"unknowns\": 0} -->\n\n**Verdict**: Feasible — one stylesheet\n**Effort**: M — three components\n\n## Approaches\n| | Approach | Pros | Cons | Effort |\n|---|---|---|---|---|\n| A (Recommended) | CSS variables | a | b | M |\n\n## Risks & regressions\n- none known\n";
     const TASK: &str = "# t-001: Theme tokens\n\n## Objectives\n- [ ] do it\n\n## Affected Paths\n- `web/theme`\n\n## Depends On\n- None\n\n## Status\n- [ ] Pending\n";
 
-    type Replies = mpsc::Receiver<(LogLevel, String, bool)>;
+    type Replies = mpsc::Receiver<CommandReply>;
     type MockExecutor = Arc<Executor<FakeFoundryDb, MockAgentRunner>>;
 
     struct Screen {
         dash: FoundryDashboard,
         repo: Repo<FakeFoundryDb>,
         executor: MockExecutor,
-        tx: mpsc::Sender<(LogLevel, String, bool)>,
+        tx: mpsc::Sender<CommandReply>,
         rx: Replies,
     }
 
@@ -3118,24 +2735,29 @@ mod command_log_tests {
             }
         }
 
-        async fn command(&mut self, text: &str) {
+        /// Types `text` and Enter, leaving whatever it opened on screen.
+        async fn ask(&mut self, text: &str) {
             self.dash.focus = FocusZone::Command;
             for c in text.chars() {
                 self.press(KeyCode::Char(c)).await;
             }
             self.press(KeyCode::Enter).await;
+        }
+
+        async fn command(&mut self, text: &str) {
+            self.ask(text).await;
             self.press(KeyCode::Esc).await;
         }
 
         /// Waits for the running action's last reply, then reloads from the store.
         async fn settle(&mut self) {
             loop {
-                let (level, line, done) =
-                    tokio::time::timeout(Duration::from_secs(60), self.rx.recv())
-                        .await
-                        .expect("a reply")
-                        .unwrap();
-                apply_command_reply(&mut self.dash, level, &line, done);
+                let reply = tokio::time::timeout(Duration::from_secs(60), self.rx.recv())
+                    .await
+                    .expect("a reply")
+                    .unwrap();
+                let done = reply.2;
+                apply_command_reply(&mut self.dash, reply);
                 if done {
                     break;
                 }
@@ -3222,6 +2844,187 @@ mod command_log_tests {
         }
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         (dir, root)
+    }
+
+    #[tokio::test]
+    async fn the_prs_tab_buttons_say_how_they_went_in_logs() {
+        let (_dir, root) = workspace();
+        let hash = &sha256_hex(root.to_string_lossy().as_bytes())[..8];
+        let id = format!("pr-github-42-{hash}");
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        repo.put(PullRequestRecord {
+            id: id.clone(),
+            task: None,
+            provider: VcsProvider::Github,
+            pr_number: 42,
+            url: "https://github.com/o/r/pull/42".into(),
+            head_branch: "feature/x".into(),
+            head_sha: head.into(),
+            ci_status: "PASSED".into(),
+            review_status: "PENDING".into(),
+            staging_status: "PENDING".into(),
+            state: PrState::Open,
+            review_rounds: 0,
+            open_review_issues: None,
+            waiting_ci_since: None,
+            title: None,
+            author: None,
+            repo_id: None,
+            room_id: None,
+            merge_set: None,
+            merge_order: None,
+            additions: 1,
+            deletions: 0,
+            diff_preview: None,
+        })
+        .await
+        .unwrap();
+        repo.put(ReviewCycleRecord {
+            id: "review-1".into(),
+            task: String::new(),
+            pull_request: id.clone(),
+            head_sha: head.into(),
+            round: 1,
+            verdict: ReviewVerdict::Pass,
+            blocking_issues: 0,
+            summary: None,
+            reviewer_slot: Some(2),
+            at: 1.0,
+        })
+        .await
+        .unwrap();
+        let forge = Arc::new(MockForge::new());
+        forge.set_merge_state(
+            42,
+            MergeState {
+                open: true,
+                draft: false,
+                mergeable: Mergeable::Yes,
+                blocked: false,
+                review: ReviewDecision::None,
+                head_sha: head.into(),
+            },
+        );
+        let probe: Arc<dyn MergeProbe> = forge.clone();
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
+        let executor = Executor::with_agents(
+            repo.clone(),
+            sync,
+            root.clone(),
+            Arc::new(MockAgentRunner::new()),
+        )
+        .with_env(Arc::new(|_| None))
+        .with_probes(Arc::new(move |_, _| Some(probe.clone())));
+        let (tx, rx) = mpsc::channel(64);
+        let mut screen = Screen {
+            dash: FoundryDashboard::new(FactoryConfig::default(), true),
+            repo,
+            executor: Arc::new(executor),
+            tx,
+            rx,
+        };
+        screen.dash.snapshot = load_snapshot(&screen.repo).await.unwrap();
+        screen.dash.active_tab = FoundryTab::Prs;
+
+        screen.press(KeyCode::Char('a')).await;
+
+        let logs = screen.logs();
+        assert!(logs.contains("Approving PR #42…"), "{logs}");
+        assert!(logs.contains("Approved PR #42 at 0123456."), "{logs}");
+
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        forge.fail(
+            "merge_state",
+            ForgeError::Git(format!("denied for {token}")),
+        );
+        screen.press(KeyCode::Char('a')).await;
+
+        let logs = screen.logs();
+        assert!(logs.contains("denied for"), "{logs}");
+        assert!(!logs.contains(token), "{logs}");
+        let refused = screen
+            .dash
+            .logs
+            .visible("proving-grounds")
+            .iter()
+            .any(|entry| entry.level == LogLevel::Error && entry.message.contains("denied for"));
+        assert!(refused, "{logs}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_terminal_changes_nothing_the_dashboard_writes_itself() {
+        let (_dir, root) = workspace();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
+        let executor = Executor::new(repo.clone(), sync, root)
+            .with_env(Arc::new(|name| {
+                (name == "TANDEM_ROLE").then(|| "orchestrator".to_string())
+            }))
+            .with_pane_role(Arc::new(|_| None));
+        let effects = [
+            DashboardEffect::ConfirmSetting {
+                target: "auto_merge",
+            },
+            DashboardEffect::SetConfig {
+                key: "max_workers".into(),
+                value: "9".into(),
+            },
+            DashboardEffect::ToggleRunning(true),
+            DashboardEffect::CycleTaskStatus {
+                task_id: "task-1".into(),
+                next: TaskStatus::MergeReady,
+            },
+        ];
+
+        for effect in &effects {
+            let what = user_only_change(effect).expect("the user's alone");
+            let refused = executor.refuse_change(&what).await;
+            assert!(refused.is_some_and(|why| why.contains("agent")), "{what}");
+        }
+
+        assert_eq!(user_only_change(&DashboardEffect::SaveSession), None);
+        let audits: Vec<AuditRecord> = repo.list().await.unwrap();
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|a| a.action == "settings.refused")
+                .count(),
+            effects.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_sprint_opens_a_dialog_and_runs_only_after_confirm() {
+        let (_dir, root) = workspace();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let mut screen = screen(&root, &MockAgentRunner::new(), repo);
+        let mut state = screen.repo.factory_state().await.unwrap();
+        state.status = FactoryStatus::ExecutingSprint;
+        state.current_sprint = Some("s-002-demo".into());
+        screen.repo.put(state).await.unwrap();
+
+        screen.ask("/cancel-sprint").await;
+
+        let shown = screen.text();
+        assert!(shown.contains("CANCEL SPRINT s-002-demo"), "{shown}");
+        assert!(shown.contains("Stops 0 agents."), "{shown}");
+        screen.press(KeyCode::Esc).await;
+        assert_eq!(screen.dash.dialog, None);
+        let state = screen.repo.factory_state().await.unwrap();
+        assert_eq!(state.status, FactoryStatus::ExecutingSprint);
+
+        screen.ask("/cancel-sprint").await;
+        for c in "CONFIRM".chars() {
+            screen.press(KeyCode::Char(c)).await;
+        }
+        screen.press(KeyCode::Enter).await;
+
+        let logs = screen.logs();
+        assert!(logs.contains("Cancelling the sprint…"), "{logs}");
+        assert!(logs.contains("s-002-demo is cancelled."), "{logs}");
+        let state = screen.repo.factory_state().await.unwrap();
+        assert_eq!(state.status, FactoryStatus::Idle);
     }
 
     #[tokio::test]

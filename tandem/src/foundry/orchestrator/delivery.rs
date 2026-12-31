@@ -501,6 +501,8 @@ pub enum Delivered {
     /// A fix run asked this question: the task waits for its answer, or runs
     /// again with it when the knowledgebase answered.
     Asked(String),
+    /// The request (its record id) was merged while the run was working on it.
+    Merged(String),
 }
 
 /// Where the next pass of the loop stands.
@@ -593,11 +595,16 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             .map_err(storage)?
             .ok_or_else(|| OrchestratorError::NotReady(format!("no task {task}")))?;
         let pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(storage)?;
+        // A task already merged keeps its request, so that the run ends at once.
+        let wanted = match record.status {
+            TaskStatus::Merged => PrState::Merged,
+            _ => PrState::Open,
+        };
         let pull = pulls
             .into_iter()
             .find(|p| {
                 p.task.as_deref() == Some(task)
-                    && p.state == PrState::Open
+                    && p.state == wanted
                     && p.head_branch == worktree.branch
             })
             .map(|p| Pull {
@@ -618,16 +625,41 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
             task: record,
         };
         loop {
+            if let Some(end) = self.landed(&job).await? {
+                return Ok(end);
+            }
             match self.pass(&mut job).await {
                 Ok(Next::Again) => continue,
                 Ok(Next::Done(end)) => return Ok(end),
                 Err(error) => {
-                    self.escalate(&job, "The delivery loop stopped", &error.to_string())
+                    // A merge deletes the branch, which fails a push.
+                    let end = self
+                        .escalate(&job, "The delivery loop stopped", &error.to_string())
                         .await?;
-                    return Err(error);
+                    return match end {
+                        Delivered::Merged(_) => Ok(end),
+                        _ => Err(error),
+                    };
                 }
             }
         }
+    }
+
+    /// The end of a run whose request was merged while it was working on it.
+    async fn landed(&self, job: &Job) -> Result<Option<Delivered>, OrchestratorError> {
+        let Some(pull) = &job.pull else {
+            return Ok(None);
+        };
+        let task = self.repo.get::<TaskRecord>(&job.task.id).await;
+        if !task
+            .map_err(storage)?
+            .is_some_and(|t| t.status == TaskStatus::Merged)
+        {
+            return Ok(None);
+        }
+        self.note("delivery.merged", job, json!({ "pr": pull.number }))
+            .await?;
+        Ok(Some(Delivered::Merged(pull.id.clone())))
     }
 
     /// One pass: checks, push, review, CI.
@@ -1012,6 +1044,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
                 .update::<PullRequestRecord>(&pull_id, |p| p.ci_status = label.into())
                 .await
                 .map_err(storage)?;
+            if let Some(end) = self.landed(job).await? {
+                return Ok(Next::Done(end));
+            }
             match summary.status {
                 CiStatus::Passed => return self.ready(job, head).await.map(Next::Done),
                 CiStatus::Failed
@@ -1101,13 +1136,20 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
     }
 
     async fn fix(&self, job: &mut Job, brief: String) -> Result<Next, OrchestratorError> {
+        if let Some(end) = self.landed(job).await? {
+            return Ok(Next::Done(end));
+        }
         self.set_status(&job.task.id, TaskStatus::Remediating)
             .await?;
         let worktree = job.worktree.clone();
-        match self
+        let ran = self
             .run_agent(job, SlotRole::Coder, worktree, brief)
-            .await?
-        {
+            .await?;
+        // Merged while the coder worked: whatever it says, there is nothing to do.
+        if let Some(end) = self.landed(job).await? {
+            return Ok(Next::Done(end));
+        }
+        match ran {
             Ok((_, outcome)) if outcome.question.is_some() => {
                 let question = outcome.question.unwrap_or_default();
                 let answered = match &self.kb {
@@ -1192,6 +1234,10 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         reason: &str,
         detail: &str,
     ) -> Result<Delivered, OrchestratorError> {
+        // Nothing is left to ask about a merged request.
+        if let Some(end) = self.landed(job).await? {
+            return Ok(end);
+        }
         let id = ask_the_user(&self.repo, &job.task, system(), reason, detail).await?;
         self.note(
             "delivery.escalated",
@@ -1243,7 +1289,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
 
     async fn set_status(&self, task: &str, status: TaskStatus) -> Result<(), OrchestratorError> {
         self.repo
-            .update::<TaskRecord>(task, |t| t.status = status)
+            .update::<TaskRecord>(task, |t| t.move_to(status))
             .await
             .map_err(storage)?;
         Ok(())
@@ -1322,6 +1368,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, F: ForgeClient, G: GitRunner + 'sta
         Box::pin(async move {
             match self.deliver_task(task, worktree).await {
                 Ok(Delivered::MergeReady(pr)) => Ok(format!("{pr} is ready to merge")),
+                Ok(Delivered::Merged(pr)) => Ok(format!("{pr} was merged")),
                 Ok(Delivered::Escalated(question) | Delivered::Asked(question)) => {
                     Ok(format!("waiting for the answer to {question}"))
                 }

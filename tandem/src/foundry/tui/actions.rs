@@ -19,8 +19,9 @@ use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use crate::foundry::orchestrator::auto_merge::{self, Checkout};
 use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
+use crate::foundry::orchestrator::cancel;
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
-use crate::foundry::orchestrator::merge::{self, MergeProbe, NextStep, Readiness};
+use crate::foundry::orchestrator::merge::{self, MergeProbe, NextStep, Readiness, Reason};
 use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
 use crate::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use crate::foundry::orchestrator::pr_status::{PrStatus, tool_actions};
@@ -49,6 +50,9 @@ use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_LISTED: usize = 10;
+const NEW_COMMIT: &str = "it has a new commit since it was checked.";
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+const SETTLE_TRIES: u32 = 4;
 const DELIVERY: &str = "The Foundry opens a pull request for each task and fixes what its review \
      and CI find; each merge waits for your /merge.";
 
@@ -87,6 +91,22 @@ pub enum Action {
         pr_id: String,
         evidence: MergeGateEvidence,
     },
+    /// [APPROVE]: the user's review of the commit on a request now.
+    Approve {
+        pr_id: String,
+        /// The commit the screen showed, or the one the dialog named.
+        head_sha: String,
+        /// The open findings the dialog named, once the user confirmed it.
+        confirmed: Option<u32>,
+    },
+    /// [MERGE]: check a request and merge it, as Enter on a ready `/merge` does.
+    MergeNow {
+        pr_id: String,
+    },
+    /// Every open request of a merge set, in order.
+    MergeSet {
+        group: String,
+    },
     /// A step chosen for a request that is not ready, other than the risk step.
     MergeStep {
         pr_id: String,
@@ -101,6 +121,10 @@ pub enum Action {
     Dismiss(String),
     /// `/abort`, confirmed: drop the plan, or pause the sprint.
     Abort,
+    /// `/cancel-sprint`: first asks what it would do, then does it.
+    CancelSprint {
+        confirmed: bool,
+    },
     Inspect {
         slot: u32,
     },
@@ -142,6 +166,26 @@ pub enum Reply {
     ConfirmForceMerge {
         pr_id: String,
         evidence: MergeGateEvidence,
+    },
+    /// The reviewer has findings open on the commit the user asked to approve.
+    /// What the loop that merges has to say: new reasons it left a request, and
+    /// whether auto-merge waits for the user's confirmation.
+    AutoMerge {
+        unconfirmed: bool,
+        held: Vec<String>,
+    },
+    /// What `/cancel-sprint` would stop and keep, for the user to confirm.
+    ConfirmCancel {
+        sprint: String,
+        lines: Vec<String>,
+    },
+    ConfirmApproval {
+        /// Why it asks, for the dialog.
+        lines: Vec<String>,
+        pr_id: String,
+        label: String,
+        head_sha: String,
+        findings: u32,
     },
     MergeChecked {
         pr_id: String,
@@ -230,6 +274,24 @@ async fn newest_run(folder: PathBuf, logs: Vec<PathBuf>) -> Result<Option<RunTai
     })
     .await
     .map_err(text)
+}
+
+/// Why [MERGE] merged nothing. It never offers a way past what holds it back.
+fn held_back(label: &str, reasons: &[Reason], url: Option<&str>) -> String {
+    let why: Vec<String> = reasons.iter().map(Reason::text).collect();
+    let mut said = format!("{label} can't be merged yet. {}", why.join(" "));
+    if reasons.iter().any(|r| {
+        matches!(
+            r,
+            Reason::ReviewMissing | Reason::ReviewOutdated | Reason::ReviewChanges(_)
+        )
+    }) {
+        said.push_str(" [APPROVE] records your own review of this commit.");
+    }
+    if let Some(url) = url {
+        said.push_str(&format!(" See {url}"));
+    }
+    said
 }
 
 fn user() -> Actor {
@@ -541,7 +603,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             return vec![Reply::Log { slot, lines }];
         }
         if let Some(refusal) = self.agent_refusal() {
-            self.record_refused_setting(&action).await;
+            self.record_refused(&action).await;
             return vec![Reply::Failed(refusal)];
         }
         match self.run(action).await {
@@ -550,21 +612,39 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         }
     }
 
-    async fn record_refused_setting(&self, action: &Action) {
-        let subject = match action {
-            Action::SetSetting { key, .. } => key.chars().take(64).collect(),
-            Action::Confirm(confirmation) => confirmation.setting().to_string(),
-            Action::SaveGeminiKey(_) | Action::RemoveGeminiKey => "gemini_key".to_string(),
+    /// Refuses, and records, a change the dashboard would write itself when the
+    /// terminal is an agent's. `what` is the setting or record it would change.
+    pub(crate) async fn refuse_change(&self, what: &str) -> Option<String> {
+        let refusal = self.agent_refusal()?;
+        self.record_refused(&Action::SetSetting {
+            key: what.to_string(),
+            value: String::new(),
+        })
+        .await;
+        Some(refusal)
+    }
+
+    /// Keeps note of a setting or a merge an agent's terminal asked for.
+    async fn record_refused(&self, action: &Action) {
+        const SETTING: &str = "settings.refused";
+        const MERGE: &str = "foundry.pr.merge_denied";
+        let (denied, subject) = match action {
+            Action::SetSetting { key, .. } => (SETTING, key.chars().take(64).collect()),
+            Action::Confirm(confirmation) => (SETTING, confirmation.setting().to_string()),
+            Action::SaveGeminiKey(_) | Action::RemoveGeminiKey => {
+                (SETTING, "gemini_key".to_string())
+            }
+            Action::Approve { pr_id, .. } => ("foundry.pr.approve_denied", pr_id.clone()),
+            Action::Merge { pr_id, .. } | Action::MergeNow { pr_id } => (MERGE, pr_id.clone()),
+            Action::MergeSet { group } => ("foundry.pr.merge_set_denied", group.clone()),
+            Action::CancelSprint { .. } => ("sprint.cancel_denied", "sprint".to_string()),
             _ => return,
         };
         let agent = Actor {
             kind: ActorKind::Agent,
             id: "agent".to_string(),
         };
-        let _ = self
-            .repo
-            .audit(agent, "settings.refused", &subject, json!({}))
-            .await;
+        let _ = self.repo.audit(agent, denied, &subject, json!({})).await;
     }
 
     fn config(&self) -> Result<FactoryConfig, String> {
@@ -689,6 +769,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Hotfix(description) => self.hotfix(&description).await,
             Action::CheckMerge { pr_id, force } => Ok(self.check_merge(pr_id, force, None).await),
             Action::Merge { pr_id, evidence } => self.merge(pr_id, &evidence).await,
+            Action::Approve {
+                pr_id,
+                head_sha,
+                confirmed,
+            } => self.approve(pr_id, head_sha, confirmed).await,
+            Action::MergeNow { pr_id } => self.merge_now(&pr_id).await.map(Reply::Said),
+            Action::MergeSet { group } => self.merge_set(&group).await.map(Reply::Said),
             Action::MergeStep { pr_id, step } => self.merge_step(&pr_id, step).await,
             Action::ForceMerge {
                 pr_id,
@@ -698,6 +785,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Wake(dwarf) => self.wake_or_dismiss(&dwarf, true).await,
             Action::Dismiss(dwarf) => self.wake_or_dismiss(&dwarf, false).await,
             Action::Abort => self.abort().await,
+            Action::CancelSprint { confirmed } => self.cancel_sprint(confirmed).await,
             Action::OpenSettings => self.settings_reply().await,
             Action::SetSetting { key, value } => self.set_setting(&key, &value).await,
             Action::Confirm(setting) => self.confirm(setting).await,
@@ -968,6 +1056,32 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         )))
     }
 
+    async fn cancel_sprint(&self, confirmed: bool) -> Result<Reply, String> {
+        if !confirmed {
+            // Refused before the question, when it could not be done anyway.
+            self.orchestrator
+                .check(&TransitionCommand::CancelSprint, &user())
+                .await
+                .map_err(text)?;
+            let summary = cancel::preview(&self.repo).await.map_err(text)?;
+            return Ok(Reply::ConfirmCancel {
+                lines: summary.plan(),
+                sprint: summary.sprint,
+            });
+        }
+        self.log("cancel-sprint", json!({})).await?;
+        let summary = cancel::cancel_sprint(
+            &self.orchestrator,
+            &self.repo,
+            &self.runner,
+            user(),
+            cancel::STOP_LIMIT,
+        )
+        .await
+        .map_err(text)?;
+        Ok(Reply::Said(summary.done()))
+    }
+
     async fn abort(&self) -> Result<Reply, String> {
         let state = self.repo.factory_state().await.map_err(text)?;
         match state.status {
@@ -982,14 +1096,14 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
                 let sprint = state.current_sprint.unwrap_or_default();
                 if state.paused {
                     return Ok(Reply::Said(format!(
-                        "{sprint} is already paused. /build resumes it."
+                        "{sprint} is already paused. /build resumes it; /cancel-sprint ends it."
                     )));
                 }
                 self.log("abort", json!({ "sprint": sprint })).await?;
                 self.set_paused(true).await?;
                 Ok(Reply::Said(format!(
                     "{sprint} is paused: running workers save their sessions and their tasks \
-                     go back to the queue. /build resumes it."
+                     go back to the queue. /build resumes it; /cancel-sprint ends it."
                 )))
             }
             _ => Ok(Reply::Said("There is nothing to abort now.".to_string())),
@@ -1101,12 +1215,20 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         (self.probes)(Path::new(&repository.path), provider)
     }
 
+    /// Whether auto-merge is turned on without the user's confirmation.
+    pub async fn auto_merge_unconfirmed(&self) -> bool {
+        auto_merge::unconfirmed(&self.repo, &factory_root(&self.workspace)).await
+    }
+
     /// Merges a request that passed everything, when the user has turned that on.
     /// `seen` is what the last poll of the forge found. Nothing is merged from an
-    /// agent's terminal.
-    pub async fn auto_merge(&self, seen: &BTreeMap<String, PrStatus>) -> Result<(), String> {
+    /// agent's terminal. Returns why requests were left to the user.
+    pub async fn auto_merge(
+        &self,
+        seen: &BTreeMap<String, PrStatus>,
+    ) -> Result<Vec<String>, String> {
         if self.agent_refusal().is_some() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let checkout = |pull: &PullRequestRecord| {
             let path = repository_of(&self.workspace, &pull.id)?.path;
@@ -1160,8 +1282,25 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
     }
 
     async fn merge(&self, pr_id: String, evidence: &MergeGateEvidence) -> Result<Reply, String> {
+        if let Some(said) = self.merge_at(&pr_id, evidence).await? {
+            return Ok(Reply::Said(said));
+        }
+        let note = format!(
+            "{} has a new commit since it was checked, so nothing was merged. \
+             Here is the check of the new commit.",
+            request_label(evidence)
+        );
+        Ok(self.check_merge(pr_id, false, Some(note)).await)
+    }
+
+    /// Merges at the checked commit. `None` when the request has a newer one.
+    async fn merge_at(
+        &self,
+        pr_id: &str,
+        evidence: &MergeGateEvidence,
+    ) -> Result<Option<String>, String> {
         let label = request_label(evidence);
-        let repository = repository_of(&self.workspace, &pr_id)
+        let repository = repository_of(&self.workspace, pr_id)
             .ok_or_else(|| format!("The repository of {label} is not in this workspace."))?;
         let origin = remote::origin(&repository.path)
             .ok_or_else(|| format!("{} has no origin remote.", repository.name))?;
@@ -1186,23 +1325,166 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         .await
         {
             Ok(_) => {
-                merge::record_merged(&self.repo, &pr_id)
+                merge::record_merged(&self.repo, pr_id)
                     .await
                     .map_err(text)?;
-                Ok(Reply::Said(format!("Merged {label}.")))
+                Ok(Some(format!("Merged {label}.")))
             }
-            Err(MergeError::ShaMismatch) => Ok(self
-                .check_merge(
-                    pr_id,
-                    false,
-                    Some(format!(
-                        "{label} has a new commit since it was checked, so nothing was merged. \
-                         Here is the check of the new commit."
-                    )),
-                )
-                .await),
+            Err(MergeError::ShaMismatch) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    async fn approve(
+        &self,
+        pr_id: String,
+        head_sha: String,
+        confirmed: Option<u32>,
+    ) -> Result<Reply, String> {
+        let probe = self.probe(&pr_id).await?;
+        let seen = merge::head_review(&self.repo, probe, &pr_id)
+            .await
+            .map_err(text)?;
+        let label = seen.label;
+        let short: String = seen.head_sha.chars().take(7).collect();
+        let newer = head_sha != seen.head_sha;
+        match confirmed {
+            Some(findings) if newer || findings != seen.open_findings => {
+                return Err(format!(
+                    "{label} changed since you confirmed, so nothing was approved. \
+                     Press [APPROVE] again."
+                ));
+            }
+            None if newer || seen.open_findings > 0 || !seen.reviewed => {
+                let mut lines = Vec::new();
+                if newer {
+                    lines.push(format!("{short} is newer than the one on screen."));
+                }
+                if seen.open_findings > 0 {
+                    lines.push(format!(
+                        "The reviewer has {} open finding(s) on {short}. Your approval settles them.",
+                        seen.open_findings
+                    ));
+                } else if !seen.reviewed {
+                    lines.push(format!("Nothing has reviewed {short} yet."));
+                }
+                lines.push("Your approval lets the request be merged.".to_string());
+                return Ok(Reply::ConfirmApproval {
+                    pr_id,
+                    label,
+                    head_sha: seen.head_sha,
+                    findings: seen.open_findings,
+                    lines,
+                });
+            }
+            _ => {}
+        }
+        let settled = merge::approve(&self.repo, &pr_id, &seen.head_sha, user())
+            .await
+            .map_err(text)?;
+        let over = match settled {
+            0 => String::new(),
+            n => format!(" This settles {n} open finding(s) of the reviewer."),
+        };
+        Ok(Reply::Said(format!("Approved {label} at {short}.{over}")))
+    }
+
+    /// The evidence to merge `pull` with, or why it can't be merged now.
+    async fn ready_to_merge(&self, pull: &PullRequestRecord) -> Result<MergeGateEvidence, String> {
+        let label = merge::request_label(pull.provider, pull.pr_number);
+        let probe = self.probe(&pull.id).await?;
+        let checked = merge::readiness(&self.repo, probe, &pull.id)
+            .await
+            .map_err(|error| format!("{label} could not be checked: {error}"))?;
+        match checked {
+            Readiness::Ready { evidence } => Ok(evidence),
+            Readiness::NotReady { reasons, .. } => Err(held_back(&label, &reasons, None)),
+            Readiness::Blocked { reasons, url } => Err(held_back(&label, &reasons, Some(&url))),
+        }
+    }
+
+    /// As `ready_to_merge`, giving the forge a moment to work a request out again
+    /// after another one was merged into the same branch.
+    async fn ready_once_settled(
+        &self,
+        pull: &PullRequestRecord,
+    ) -> Result<MergeGateEvidence, String> {
+        for _ in 0..SETTLE_TRIES {
+            let probe = self.probe(&pull.id).await?;
+            let checked = merge::readiness(&self.repo, probe, &pull.id).await;
+            let unknown = matches!(
+                &checked,
+                Ok(Readiness::NotReady { reasons, .. })
+                    if reasons == &[merge::Reason::MergeabilityUnknown]
+            );
+            if !unknown {
+                break;
+            }
+            tokio::time::sleep(SETTLE).await;
+        }
+        self.ready_to_merge(pull).await
+    }
+
+    async fn merge_now(&self, pr_id: &str) -> Result<String, String> {
+        let pull: PullRequestRecord = self
+            .repo
+            .get(pr_id)
+            .await
+            .map_err(text)?
+            .ok_or_else(|| format!("{pr_id} is not a request the Foundry opened."))?;
+        let evidence = self.ready_to_merge(&pull).await?;
+        self.merge_at(pr_id, &evidence).await?.ok_or_else(|| {
+            format!(
+                "{} has a new commit since it was checked, so nothing was merged.",
+                request_label(&evidence)
+            )
+        })
+    }
+
+    /// Checks every open request of the set before merging the first one, and each
+    /// again right before its own merge.
+    async fn merge_set(&self, group: &str) -> Result<String, String> {
+        let mut pulls: Vec<PullRequestRecord> = self.repo.list().await.map_err(text)?;
+        pulls.retain(|p| p.state == PrState::Open && p.merge_set.as_deref() == Some(group));
+        pulls.sort_by_key(|p| (p.merge_order.unwrap_or(u32::MAX), p.pr_number));
+        if pulls.is_empty() {
+            return Err(format!("No open request is in merge set '{group}'."));
+        }
+        let mut ready = Vec::with_capacity(pulls.len());
+        for pull in &pulls {
+            let evidence = self
+                .ready_to_merge(pull)
+                .await
+                .map_err(|why| format!("Merge set '{group}' was not merged. {why}"))?;
+            ready.push((pull.id.as_str(), evidence));
+        }
+        let mut merged = Vec::with_capacity(ready.len());
+        for (pull, (pr_id, checked)) in pulls.iter().zip(ready) {
+            let label = request_label(&checked);
+            // Merging the ones before it may have changed it.
+            let why = match self.ready_once_settled(pull).await {
+                Ok(evidence) if evidence.head_sha == checked.head_sha => {
+                    match self.merge_at(pr_id, &evidence).await {
+                        Ok(Some(_)) => {
+                            merged.push(label);
+                            continue;
+                        }
+                        Ok(None) => NEW_COMMIT.to_string(),
+                        Err(error) => error,
+                    }
+                }
+                Ok(_) => NEW_COMMIT.to_string(),
+                Err(why) => why,
+            };
+            return Err(format!(
+                "Merge set '{group}' stopped after [{}]. {label}: {why}",
+                merged.join(", ")
+            ));
+        }
+        Ok(format!(
+            "Merge set '{group}' merged: {}.",
+            merged.join(", ")
+        ))
     }
 
     async fn merge_step(&self, pr_id: &str, step: NextStep) -> Result<Reply, String> {

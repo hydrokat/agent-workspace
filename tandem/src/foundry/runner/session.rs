@@ -183,6 +183,9 @@ pub struct WorkerRunner<D: FoundryDb, R: AgentRunner> {
     access: Option<Arc<dyn SlotAccess>>,
     config: RunnerConfig,
     live: Mutex<HashMap<u32, Arc<Control>>>,
+    /// The runs the supervisor has in flight. It holds this while it dispatches, so
+    /// whoever holds it and reads 0 knows that no run starts until they let go.
+    pub dispatching: tokio::sync::Mutex<usize>,
 }
 
 /// The worktree must be a real directory directly under `<factory>/worktrees`, or
@@ -312,6 +315,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             access,
             config,
             live: Mutex::new(HashMap::new()),
+            dispatching: tokio::sync::Mutex::new(0),
         }
     }
 
@@ -479,7 +483,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             let worktree = cwd.display().to_string();
             self.repo
                 .update::<TaskRecord>(&spec.task, |record| {
-                    record.status = TaskStatus::Coding;
+                    record.move_to(TaskStatus::Coding);
                     record.worktree_path = Some(worktree);
                 })
                 .await
@@ -576,6 +580,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                 options,
             } => {
                 let id = format!("question-{run_id}");
+                let now = self.repo.get::<TaskRecord>(&spec.task).await;
+                if now
+                    .map_err(storage)?
+                    .is_some_and(|t| t.status == TaskStatus::Merged)
+                {
+                    return Ok(());
+                }
                 self.repo
                     .put(QuestionRecord {
                         id: id.clone(),
@@ -607,7 +618,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                     .map_err(storage)?;
                 self.repo
                     .update::<TaskRecord>(&spec.task, |record| {
-                        record.status = TaskStatus::BlockedUser;
+                        record.move_to(TaskStatus::BlockedUser);
                     })
                     .await
                     .map_err(storage)?;

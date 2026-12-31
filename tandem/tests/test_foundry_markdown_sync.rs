@@ -399,6 +399,29 @@ async fn write_back_updates_markdown_and_database_without_a_false_edit() {
 }
 
 #[tokio::test]
+async fn a_status_report_never_moves_a_merged_task() {
+    let ws = demo();
+    let (sync, repo) = ws.sync();
+    sync.sync_all().await.unwrap();
+    let mut record: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    record.status = TaskStatus::Merged;
+    repo.put(record).await.unwrap();
+
+    sync.write_back_checklist_and_status(WriteBack {
+        spec: "p-001-demo".into(),
+        task: "t-001".into(),
+        ticks: vec![(Section::Objectives, 0)],
+        status: Some(TaskStatus::Coding),
+    })
+    .await
+    .unwrap();
+
+    let record: TaskRecord = repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    assert_eq!(record.status, TaskStatus::Merged);
+    assert!(ws.read(T1).contains("- [x] first"), "the tick is kept");
+}
+
+#[tokio::test]
 async fn write_back_refuses_to_overwrite_an_unsynced_edit() {
     let ws = demo();
     let (sync, _repo) = ws.sync();
