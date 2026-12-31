@@ -12,6 +12,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
+use tandem::foundry::config::FactoryConfig;
 use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::live::FoundryEvent;
 use tandem::foundry::store::models::*;
@@ -19,8 +20,12 @@ use tandem::foundry::store::repo::Repo;
 use tandem::foundry::store::sync::MarkdownSync;
 use tandem::foundry::tui::actions::{Action, Executor, Reply};
 use tandem::foundry::tui::app::{ANIMATION_TICK, FoundryApp, Snapshot};
+use tandem::foundry::tui::confirm_dialog::ConfirmDialog;
+use tandem::foundry::tui::dashboard::{DashboardEffect, FoundryDashboard};
 use tandem::foundry::tui::footer::{BudgetConfig, footer_lines};
+use tandem::foundry::tui::logs_panel::LogLevel;
 use tandem::foundry::tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
+use tandem::foundry::tui::topbar::FoundryTab;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -449,4 +454,105 @@ fn each_dwarf_carries_its_label_and_the_glyph_of_its_work() {
 #[test]
 fn animations_tick_every_83_milliseconds() {
     assert_eq!(ANIMATION_TICK, Duration::from_millis(83));
+}
+
+fn logged(dash: &FoundryDashboard) -> Vec<(LogLevel, String)> {
+    dash.logs
+        .visible(&dash.repo_scope)
+        .iter()
+        .map(|entry| (entry.level, entry.message.clone()))
+        .collect()
+}
+
+#[test]
+fn what_the_settings_tab_says_is_also_in_logs() {
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.repo_scope = "proving-grounds".into();
+    dash.active_tab = FoundryTab::Inbox;
+
+    dash.handle_key(key(KeyCode::Char('e')));
+
+    let notice = dash.notice.clone().expect("a notice");
+    assert_eq!(notice, "Select an idea to edit.");
+    assert_eq!(logged(&dash), vec![(LogLevel::Warn, notice)]);
+}
+
+#[test]
+fn a_token_in_a_message_is_masked_on_screen_and_in_logs() {
+    let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+
+    dash.say(
+        LogLevel::Error,
+        format!("the forge said \x1b]0;x\x07{token}"),
+    );
+
+    let shown = format!("{:?} {:?}", dash.notice, logged(&dash));
+    assert!(shown.contains("the forge said"), "{shown}");
+    assert!(!shown.contains(token), "{shown}");
+    assert!(!shown.contains('\u{1b}'), "{shown}");
+}
+
+#[test]
+fn an_approval_dialog_runs_only_after_confirm_and_wraps_on_a_small_screen() {
+    for (width, height) in [(80, 24), (160, 45)] {
+        let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+        let effect = DashboardEffect::ConfirmApprove {
+            pr_id: "pr-4".into(),
+            head_sha: "5216c4c0".into(),
+        };
+        dash.dialog = Some(ConfirmDialog::new(
+            "APPROVE PR #4".into(),
+            vec![format!(
+                "The reviewer has 2 open finding(s). {}",
+                "word ".repeat(30)
+            )],
+            effect.clone(),
+        ));
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        dash.render(area, &mut buf);
+        let shown: String = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|at| buf[at].symbol())
+            .collect();
+        for expected in [
+            "APPROVE PR #4",
+            "2 open finding(s)",
+            "Type CONFIRM",
+            "Esc go back",
+        ] {
+            assert!(
+                shown.contains(expected),
+                "{width}x{height}: {expected}\n{shown}"
+            );
+        }
+
+        assert_eq!(dash.handle_key(key(KeyCode::Enter)), DashboardEffect::None);
+        for c in "CONFIRM".chars() {
+            assert_eq!(
+                dash.handle_key(key(KeyCode::Char(c))),
+                DashboardEffect::None
+            );
+        }
+        assert_eq!(dash.handle_key(key(KeyCode::Enter)), effect);
+        assert_eq!(dash.dialog, None);
+    }
+}
+
+#[test]
+fn escaping_the_dialog_changes_nothing() {
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.dialog = Some(ConfirmDialog::new(
+        "APPROVE PR #4".into(),
+        vec![],
+        DashboardEffect::Quit,
+    ));
+    for c in "CONFIRM".chars() {
+        dash.handle_key(key(KeyCode::Char(c)));
+    }
+
+    assert_eq!(dash.handle_key(key(KeyCode::Esc)), DashboardEffect::None);
+
+    assert_eq!(dash.dialog, None);
 }

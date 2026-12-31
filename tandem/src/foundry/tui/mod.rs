@@ -1304,6 +1304,7 @@ pub fn clear_factory_logs(logs_dir: &Path) -> Result<usize, std::io::Error> {
 
 #[cfg(unix)]
 async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), FoundryTuiError> {
+    use self::logs_panel::LogLevel;
     use crossterm::event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     };
@@ -1332,17 +1333,20 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
     snap.repos = discover_repos_for_snapshot(workspace, &snap.repos, &snap.prs);
     dash.load(snap);
     for notice in runtime.take_notices() {
-        dash.notice = Some(notice);
+        dash.say(LogLevel::Warn, notice);
     }
     runtime.start_polling();
     let executor = Arc::new(runtime.executor());
     match executor.code_repository() {
         Ok(code) => {
             if let Some(warning) = runtime.start_supervisor(executor.workers(), code) {
-                dash.notice = Some(warning);
+                dash.say(LogLevel::Warn, warning);
             }
         }
-        Err(reason) => dash.notice = Some(format!("No task will be started: {reason}")),
+        Err(reason) => dash.say(
+            LogLevel::Error,
+            format!("No task will be started: {reason}"),
+        ),
     }
 
     let sampler = TelemetrySampler::new();
@@ -1413,9 +1417,12 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         let _ = repo.put(st).await;
                     }
                     DashboardEffect::SetConfig { key, value } => {
-                        if let Ok(updated) = FactoryConfig::set(&factory_dir, &key, &value) {
-                            dash.config = updated;
-                            dash.notice = Some(format!("Saved {key} = {value}"));
+                        match FactoryConfig::set(&factory_dir, &key, &value) {
+                            Ok(updated) => {
+                                dash.config = updated;
+                                dash.say(LogLevel::Info, format!("Saved {key} = {value}"));
+                            }
+                            Err(err) => dash.say(LogLevel::Error, format!("{key} was not saved: {err}")),
                         }
                     }
                     DashboardEffect::ConfirmSetting { target } => {
@@ -1444,7 +1451,9 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     let _ = repo.delete::<AuditRecord>(&conf_id).await;
                                 }
                                 dash.config = updated;
-                                dash.notice = Some(format!("auto_merge = {next}"));
+                                dash.say(LogLevel::Info, format!("auto_merge = {next}"));
+                            } else {
+                                dash.say(LogLevel::Error, "auto_merge was not saved.");
                             }
                         } else if target == "agy_permissions_auto" || target == "agy_permissions_skip" {
                             let (mode, perm) = if target == "agy_permissions_auto" {
@@ -1466,7 +1475,9 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     })
                                     .await;
                                 dash.config = updated;
-                                dash.notice = Some(format!("agy_permissions = {mode}"));
+                                dash.say(LogLevel::Info, format!("agy_permissions = {mode}"));
+                            } else {
+                                dash.say(LogLevel::Error, "agy_permissions was not saved.");
                             }
                         }
                     }
@@ -1511,15 +1522,14 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         }
                     }
                     DashboardEffect::OpenPrUrl { pr_id } => {
-                        dash.notice = Some(
-                            execute_tui_open_pr(
-                                &repo,
-                                &pr_id,
-                                std::env::consts::OS,
-                                &crate::ui::link::ProcessUrlSpawner,
-                            )
-                            .await,
-                        );
+                        let opened = execute_tui_open_pr(
+                            &repo,
+                            &pr_id,
+                            std::env::consts::OS,
+                            &crate::ui::link::ProcessUrlSpawner,
+                        )
+                        .await;
+                        dash.report(opened);
                     }
                     DashboardEffect::LinkRepo { path } => {
                         match crate::prs::repos::link_codebase_repo(workspace, Path::new(&path), None) {
@@ -1536,10 +1546,10 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     is_symlink: true,
                                 };
                                 let _ = repo.put(rec).await;
-                                dash.notice = Some("Repository linked.".into());
+                                dash.say(LogLevel::Info, "Repository linked.");
                             }
                             Err(err) => {
-                                dash.notice = Some(format!("Link failed: {err}"));
+                                dash.say(LogLevel::Error, format!("Link failed: {err}"));
                             }
                         }
                     }
@@ -1552,7 +1562,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                 let _ = FactoryConfig::set(&factory_dir, "gemini_sdk_enabled", "on")
                                     .map(|u| dash.config = u);
                                 dash.gemini_key_status = "key saved".into();
-                                dash.notice = Some("Gemini API key saved (never written to files or logs).".into());
+                                dash.say(LogLevel::Info, "Gemini API key saved (never written to files or logs).");
                                 let _ = repo
                                     .audit(
                                         Actor {
@@ -1566,9 +1576,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     .await;
                             }
                             Err(err) => {
-                                dash.notice = Some(format!(
-                                    "Could not save key ({err}). Set GEMINI_API_KEY in your environment."
-                                ));
+                                dash.say(LogLevel::Error, format!("Could not save key ({err}). Set GEMINI_API_KEY in your environment."));
                             }
                         }
                     }
@@ -1580,7 +1588,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                 let _ = FactoryConfig::set(&factory_dir, "gemini_sdk_enabled", "off")
                                     .map(|u| dash.config = u);
                                 dash.gemini_key_status = "no key".into();
-                                dash.notice = Some("Gemini API key removed.".into());
+                                dash.say(LogLevel::Info, "Gemini API key removed.");
                                 let _ = repo
                                     .audit(
                                         Actor {
@@ -1594,29 +1602,33 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                                     .await;
                             }
                             Err(err) => {
-                                dash.notice = Some(format!("Could not remove key: {err}"));
+                                dash.say(LogLevel::Error, format!("Could not remove key: {err}"));
                             }
                         }
                     }
                     DashboardEffect::ToggleAgyProvider(enabled) => {
                         let val = if enabled { "on" } else { "off" };
-                        if let Ok(updated) = FactoryConfig::set(&factory_dir, "agy_enabled", val) {
-                            dash.config = updated;
-                            dash.notice = Some(if enabled {
-                                "agy enabled. Run `agy login` in a terminal if not signed in.".into()
-                            } else {
-                                "agy disabled.".into()
-                            });
+                        match FactoryConfig::set(&factory_dir, "agy_enabled", val) {
+                            Ok(updated) => {
+                                dash.config = updated;
+                                let said = if enabled {
+                                    "agy enabled. Run `agy login` in a terminal if not signed in."
+                                } else {
+                                    "agy disabled."
+                                };
+                                dash.say(LogLevel::Info, said);
+                            }
+                            Err(err) => dash.say(LogLevel::Error, format!("agy was not changed: {err}")),
                         }
                     }
                     DashboardEffect::SaveSession => {
-                        dash.notice = Some(
-                            execute_save_session(&repo, dash.current_tui_state()).await,
-                        );
+                        let saved = execute_save_session(&repo, dash.current_tui_state()).await;
+                        dash.report(saved);
                     }
                     DashboardEffect::UpdateFoundry => {
                         let _ = execute_save_session(&repo, dash.current_tui_state()).await;
-                        dash.notice = Some(execute_update_foundry(workspace, &repo).await);
+                        let updated = execute_update_foundry(workspace, &repo).await;
+                        dash.report(updated);
                     }
                     DashboardEffect::RunCommand(raw) => {
                         execute_dashboard_command(
@@ -1629,13 +1641,13 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         .await;
                     }
                     DashboardEffect::CreateIdea { title, text } => {
-                        dash.notice = Some(execute_tui_create_idea(&repo, title, text).await);
+                        dash.report(execute_tui_create_idea(&repo, title, text).await);
                     }
                     DashboardEffect::UpdateIdea { id, title, text } => {
-                        dash.notice = Some(execute_tui_update_idea(&repo, &id, title, text).await);
+                        dash.report(execute_tui_update_idea(&repo, &id, title, text).await);
                     }
                     DashboardEffect::CommentIdea { id, text } => {
-                        dash.notice = Some(execute_tui_comment_idea(&repo, &id, text).await);
+                        dash.report(comment_idea(&repo, &id, text).await);
                     }
                     DashboardEffect::OpenText(target) => {
                         let result = open_text(workspace, &repo, &target).await;
@@ -1669,17 +1681,15 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         .await;
                     }
                     DashboardEffect::DeleteIdea { id } => {
-                        dash.notice = Some(execute_tui_delete_idea(&repo, &id).await);
+                        dash.report(execute_tui_delete_idea(&repo, &id).await);
                     }
                     DashboardEffect::ResetFactory => {
                         match clear_factory_logs(&factory_dir.join("logs")) {
                             Ok(count) => {
-                                dash.notice = Some(format!(
-                                    "Reset confirmed; cleared {count} log file(s)."
-                                ));
+                                dash.say(LogLevel::Info, format!("Reset confirmed; cleared {count} log file(s)."));
                             }
                             Err(err) => {
-                                dash.notice = Some(format!("Reset failed clearing logs: {err}"));
+                                dash.say(LogLevel::Error, format!("Reset failed clearing logs: {err}"));
                             }
                         }
                     }
@@ -1821,8 +1831,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
             match resolve_choice(&dash.snapshot.ideas, idea.as_deref(), option) {
                 Ok((idea, option)) => choose_action(dash, idea, option),
                 Err(reason) => {
-                    dash.log_command(LogLevel::Warn, &reason);
-                    dash.notice = Some(reason);
+                    dash.say(LogLevel::Warn, reason);
                     return;
                 }
             }
@@ -1850,8 +1859,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
                 Some(&slot) => Action::Inspect { slot },
                 None => {
                     let msg = format!("No {role:?} #{number} found.");
-                    dash.log_command(LogLevel::Warn, &msg);
-                    dash.notice = Some(msg);
+                    dash.say(LogLevel::Warn, msg);
                     return;
                 }
             }
@@ -1876,8 +1884,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
             let pr = match scoped.as_slice() {
                 [] => {
                     let msg = format!("Open PR/MR #{number} not found.");
-                    dash.log_command(LogLevel::Warn, &msg);
-                    dash.notice = Some(msg);
+                    dash.say(LogLevel::Warn, msg);
                     return;
                 }
                 [single] => *single,
@@ -1890,8 +1897,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
                         "Ambiguous PR/MR #{number} across repos ({}); switch repo scope first.",
                         repos.join(", ")
                     );
-                    dash.log_command(LogLevel::Warn, &msg);
-                    dash.notice = Some(msg);
+                    dash.say(LogLevel::Warn, msg);
                     return;
                 }
             };
@@ -1904,8 +1910,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
                 let msg = format!(
                     "Force merge for #{pr_number} requires explicit confirmation in PRS or via confirmed MCP tool."
                 );
-                dash.log_command(LogLevel::Warn, &msg);
-                dash.notice = Some(msg);
+                dash.say(LogLevel::Warn, msg);
                 return;
             }
             Action::CheckMerge {
@@ -2175,19 +2180,21 @@ async fn execute_tui_create_idea<D: FoundryDb>(
     repo: &Repo<D>,
     title: String,
     text: String,
-) -> String {
+) -> Result<String, String> {
     let title = crate::sanitize::clean(&title).trim().to_string();
     let text = crate::sanitize::clean(&text).trim().to_string();
     if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
-        return format!("Idea title must be 1..={MAX_IDEA_TITLE} characters.");
+        return Err(format!(
+            "Idea title must be 1..={MAX_IDEA_TITLE} characters."
+        ));
     }
     if text.chars().count() > MAX_IDEA_TEXT {
-        return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
+        return Err(format!("Idea text exceeds {MAX_IDEA_TEXT} characters."));
     }
     let _guard = repo.write_guard().await;
     let ideas = match repo.list::<IdeaRecord>().await {
         Ok(ideas) => ideas,
-        Err(err) => return format!("Failed to list ideas: {err}"),
+        Err(err) => return Err(format!("Failed to list ideas: {err}")),
     };
     let next = ideas
         .iter()
@@ -2219,9 +2226,9 @@ async fn execute_tui_create_idea<D: FoundryDb>(
             let _ = repo
                 .audit(actor, "foundry.idea.create", &id, json!({ "title": title }))
                 .await;
-            format!("Created {id}.")
+            Ok(format!("Created {id}."))
         }
-        Err(err) => format!("Failed to create idea: {err}"),
+        Err(err) => Err(format!("Failed to create idea: {err}")),
     }
 }
 
@@ -2231,14 +2238,16 @@ async fn execute_tui_update_idea<D: FoundryDb>(
     id: &str,
     title: String,
     text: String,
-) -> String {
+) -> Result<String, String> {
     let title = crate::sanitize::clean(&title).trim().to_string();
     let text = crate::sanitize::clean(&text).trim().to_string();
     if title.is_empty() || title.chars().count() > MAX_IDEA_TITLE {
-        return format!("Idea title must be 1..={MAX_IDEA_TITLE} characters.");
+        return Err(format!(
+            "Idea title must be 1..={MAX_IDEA_TITLE} characters."
+        ));
     }
     if text.chars().count() > MAX_IDEA_TEXT {
-        return format!("Idea text exceeds {MAX_IDEA_TEXT} characters.");
+        return Err(format!("Idea text exceeds {MAX_IDEA_TEXT} characters."));
     }
     match repo
         .update::<IdeaRecord>(id, |idea| {
@@ -2256,16 +2265,11 @@ async fn execute_tui_update_idea<D: FoundryDb>(
                     json!({ "via": "inbox" }),
                 )
                 .await;
-            format!("Updated {id}.")
+            Ok(format!("Updated {id}."))
         }
-        Ok(None) => format!("Idea {id} not found."),
-        Err(err) => format!("Failed to update {id}: {err}"),
+        Ok(None) => Err(format!("Idea {id} not found.")),
+        Err(err) => Err(format!("Failed to update {id}: {err}")),
     }
-}
-
-#[cfg(unix)]
-async fn execute_tui_comment_idea<D: FoundryDb>(repo: &Repo<D>, id: &str, text: String) -> String {
-    comment_idea(repo, id, text).await.unwrap_or_else(|e| e)
 }
 
 /// Adds the user's comment to an idea. Both results are messages for the user.
@@ -2320,20 +2324,20 @@ async fn comment_idea<D: FoundryDb>(
 }
 
 #[cfg(unix)]
-async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> String {
+async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> Result<String, String> {
     match repo.get::<IdeaRecord>(id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return format!("Idea {id} not found."),
-        Err(err) => return format!("Failed to delete {id}: {err}"),
+        Ok(None) => return Err(format!("Idea {id} not found.")),
+        Err(err) => return Err(format!("Failed to delete {id}: {err}")),
     }
     match repo.delete::<IdeaRecord>(id).await {
         Ok(()) => {
             let _ = repo
                 .audit(dashboard_user_actor(), "foundry.idea.delete", id, json!({}))
                 .await;
-            format!("Deleted {id}.")
+            Ok(format!("Deleted {id}."))
         }
-        Err(err) => format!("Failed to delete {id}: {err}"),
+        Err(err) => Err(format!("Failed to delete {id}: {err}")),
     }
 }
 
@@ -2348,13 +2352,13 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
     pr_id: &str,
     platform: &str,
     spawner: &dyn crate::ui::link::UrlSpawner,
-) -> String {
+) -> Result<String, String> {
     let user = Actor {
         kind: ActorKind::User,
         id: "user".to_string(),
     };
     let Ok(Some(pr)) = repo.get::<PullRequestRecord>(pr_id).await else {
-        return format!("PR {pr_id} not found.");
+        return Err(format!("PR {pr_id} not found."));
     };
     match crate::ui::link::open_pr_url(&pr.url, platform, spawner) {
         Ok(()) => {
@@ -2366,7 +2370,7 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
                     json!({ "pr_number": pr.pr_number }),
                 )
                 .await;
-            format!("Opened PR #{} in browser.", pr.pr_number)
+            Ok(format!("Opened PR #{} in browser.", pr.pr_number))
         }
         Err(err) => {
             let _ = repo
@@ -2377,7 +2381,7 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
                     json!({ "reason": err.to_string() }),
                 )
                 .await;
-            format!("Refused PR #{} link: {err}", pr.pr_number)
+            Err(format!("Refused PR #{} link: {err}", pr.pr_number))
         }
     }
 }
@@ -2385,7 +2389,7 @@ pub async fn execute_tui_open_pr<D: FoundryDb>(
 pub async fn execute_save_session<D: FoundryDb>(
     repo: &Repo<D>,
     tui_state: FoundryTuiState,
-) -> String {
+) -> Result<String, String> {
     let user = Actor {
         kind: ActorKind::User,
         id: "user".to_string(),
@@ -2400,7 +2404,7 @@ pub async fn execute_save_session<D: FoundryDb>(
                     json!({ "ok": true }),
                 )
                 .await;
-            "Session saved (TUI state flushed to store).".to_string()
+            Ok("Session saved (TUI state flushed to store).".to_string())
         }
         Err(err) => {
             let _ = repo
@@ -2411,12 +2415,15 @@ pub async fn execute_save_session<D: FoundryDb>(
                     json!({ "error": err.to_string() }),
                 )
                 .await;
-            format!("Session save failed: {err}")
+            Err(format!("Session save failed: {err}"))
         }
     }
 }
 
-pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<D>) -> String {
+pub async fn execute_update_foundry<D: FoundryDb>(
+    workspace: &Path,
+    repo: &Repo<D>,
+) -> Result<String, String> {
     let user = Actor {
         kind: ActorKind::User,
         id: "user".to_string(),
@@ -2430,7 +2437,7 @@ pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<
                 json!({ "reason": "agent_env" }),
             )
             .await;
-        return "Update requires a direct user session (not an agent terminal).".to_string();
+        return Err("Update requires a direct user session (not an agent terminal).".to_string());
     }
     let _ = repo
         .audit(
@@ -2441,12 +2448,12 @@ pub async fn execute_update_foundry<D: FoundryDb>(workspace: &Path, repo: &Repo<
         )
         .await;
     let msg = match crate::ui::link::run_workspace_update_check(workspace).await {
-        Ok(true) => {
+        Ok(true) => Ok(
             "Foundry & tandem update check completed. Restart if a newer version was installed."
-                .to_string()
-        }
-        Ok(false) => "Update check failed (non-zero exit).".to_string(),
-        Err(err) => format!("Update failed: {err}"),
+                .to_string(),
+        ),
+        Ok(false) => Err("Update check failed (non-zero exit).".to_string()),
+        Err(err) => Err(format!("Update failed: {err}")),
     };
     let _ = repo
         .audit(
@@ -2517,11 +2524,15 @@ mod tui_pr_action_tests {
             calls: Mutex::new(Vec::new()),
         };
 
-        let denied = execute_tui_open_pr(&repo, "bad", "macos", &spawner).await;
+        let denied = execute_tui_open_pr(&repo, "bad", "macos", &spawner)
+            .await
+            .unwrap_err();
         assert!(denied.contains("Refused"));
         assert!(spawner.calls.lock().unwrap().is_empty());
 
-        let allowed = execute_tui_open_pr(&repo, "good", "macos", &spawner).await;
+        let allowed = execute_tui_open_pr(&repo, "good", "macos", &spawner)
+            .await
+            .unwrap();
         assert!(allowed.contains("Opened PR #42"));
         assert_eq!(
             *spawner.calls.lock().unwrap(),
@@ -2535,14 +2546,19 @@ mod command_log_tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    use crate::foundry::forge::mock::MockForge;
+    use crate::foundry::forge::{ForgeError, MergeState, Mergeable, ReviewDecision};
     use crate::foundry::runner::RunnerEvent;
     use crate::foundry::runner::env::SignIn;
     use crate::foundry::runner::installed::InstalledRunner;
     use crate::foundry::runner::mock::MockAgentRunner;
     use crate::foundry::store::FakeFoundryDb;
     use crate::foundry::store::models::FactoryStatus;
+    use crate::foundry::store::models::{PrState, PullRequestRecord, VcsProvider};
+    use crate::foundry::store::repo::sha256_hex;
     use crate::foundry::tui::dashboard::{DashboardEffect, FocusZone, FoundryDashboard};
     use crate::foundry::tui::logs_panel::LogLevel;
+    use crate::foundry::tui::topbar::FoundryTab;
 
     #[tokio::test]
     async fn command_lines_and_replies_show_under_any_repo_scope() {
@@ -2734,6 +2750,98 @@ mod command_log_tests {
         }
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         (dir, root)
+    }
+
+    #[tokio::test]
+    async fn the_prs_tab_buttons_say_how_they_went_in_logs() {
+        let (_dir, root) = workspace();
+        let hash = &sha256_hex(root.to_string_lossy().as_bytes())[..8];
+        let id = format!("pr-github-42-{hash}");
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        repo.put(PullRequestRecord {
+            id: id.clone(),
+            task: None,
+            provider: VcsProvider::Github,
+            pr_number: 42,
+            url: "https://github.com/o/r/pull/42".into(),
+            head_branch: "feature/x".into(),
+            head_sha: head.into(),
+            ci_status: "PASSED".into(),
+            review_status: "PENDING".into(),
+            staging_status: "PENDING".into(),
+            state: PrState::Open,
+            review_rounds: 0,
+            open_review_issues: None,
+            waiting_ci_since: None,
+            title: None,
+            author: None,
+            repo_id: None,
+            room_id: None,
+            merge_set: None,
+            merge_order: None,
+            additions: 1,
+            deletions: 0,
+            diff_preview: None,
+        })
+        .await
+        .unwrap();
+        let forge = Arc::new(MockForge::new());
+        forge.set_merge_state(
+            42,
+            MergeState {
+                open: true,
+                draft: false,
+                mergeable: Mergeable::Yes,
+                blocked: false,
+                review: ReviewDecision::None,
+                head_sha: head.into(),
+            },
+        );
+        let probe: Arc<dyn MergeProbe> = forge.clone();
+        let sync = Arc::new(MarkdownSync::new(repo.clone(), &root));
+        let executor = Executor::with_agents(
+            repo.clone(),
+            sync,
+            root.clone(),
+            Arc::new(MockAgentRunner::new()),
+        )
+        .with_env(Arc::new(|_| None))
+        .with_probes(Arc::new(move |_, _| Some(probe.clone())));
+        let (tx, rx) = mpsc::channel(64);
+        let mut screen = Screen {
+            dash: FoundryDashboard::new(FactoryConfig::default(), true),
+            repo,
+            executor: Arc::new(executor),
+            tx,
+            rx,
+        };
+        screen.dash.snapshot = load_snapshot(&screen.repo).await.unwrap();
+        screen.dash.active_tab = FoundryTab::Prs;
+
+        screen.press(KeyCode::Char('a')).await;
+
+        let logs = screen.logs();
+        assert!(logs.contains("Approving PR #42…"), "{logs}");
+        assert!(logs.contains("Approved PR #42 at 0123456."), "{logs}");
+
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        forge.fail(
+            "merge_state",
+            ForgeError::Git(format!("denied for {token}")),
+        );
+        screen.press(KeyCode::Char('a')).await;
+
+        let logs = screen.logs();
+        assert!(logs.contains("denied for"), "{logs}");
+        assert!(!logs.contains(token), "{logs}");
+        let refused = screen
+            .dash
+            .logs
+            .visible("proving-grounds")
+            .iter()
+            .any(|entry| entry.level == LogLevel::Error && entry.message.contains("denied for"));
+        assert!(refused, "{logs}");
     }
 
     #[tokio::test]

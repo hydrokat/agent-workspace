@@ -55,7 +55,7 @@ use super::views::{
     HIT_VIEW_ACT_BASE, HIT_VIEW_ACT2_BASE, HIT_VIEW_FILTER_BASE, HIT_VIEW_OPTION_BASE,
     HIT_VIEW_ROW_BASE,
 };
-use crate::factory::redact::RedactContext;
+use crate::factory::redact::{RedactContext, redact};
 use crate::foundry::config::FactoryConfig;
 use crate::foundry::orchestrator::intake::label;
 use crate::foundry::store::Table;
@@ -404,7 +404,7 @@ impl FoundryDashboard {
     }
 
     fn ask_direction(&mut self, ideas: &str) {
-        self.notify(&format!(
+        self.say(LogLevel::Warn, format!(
             "{ideas}: choose a direction. Press i, select the idea, then press an option's number."
         ));
     }
@@ -613,7 +613,7 @@ impl FoundryDashboard {
             (Ok(doc), Some((open, reader))) if *open == target => reader.replace(doc, "Reloaded."),
             (Err(reason), Some((_, reader))) => reader.failed(&reason),
             (Ok(doc), _) => self.reader = Some((target, Reader::new(doc))),
-            (Err(reason), None) => self.notify(&format!("Could not open it: {reason}")),
+            (Err(reason), None) => self.say(LogLevel::Warn, format!("Could not open it: {reason}")),
         }
     }
 
@@ -639,9 +639,21 @@ impl FoundryDashboard {
         }
     }
 
-    fn notify(&mut self, message: &str) {
-        self.log_command(LogLevel::Warn, message);
-        self.notice = Some(message.to_string());
+    /// Keeps a message in Logs, which every tab shows, and as the notice the
+    /// Settings tab shows.
+    pub fn say(&mut self, level: LogLevel, message: impl Into<String>) {
+        let context = RedactContext::from_env();
+        let safe = redact(&clean(&message.into()), &context).into_string();
+        self.log_command(level, &safe);
+        self.notice = Some(safe);
+    }
+
+    /// Says how a button or form turned out.
+    pub fn report(&mut self, outcome: Result<String, String>) {
+        match outcome {
+            Ok(message) => self.say(LogLevel::Info, message),
+            Err(message) => self.say(LogLevel::Error, message),
+        }
     }
 
     fn reader_action(&mut self, action: ReaderAction) -> DashboardEffect {
@@ -791,7 +803,7 @@ impl FoundryDashboard {
                 DialogAction::None => DashboardEffect::None,
                 DialogAction::Close => {
                     self.dialog = None;
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     DashboardEffect::None
                 }
                 DialogAction::Confirm => self
@@ -1008,7 +1020,7 @@ impl FoundryDashboard {
                     }
                     None => {
                         let last = idea.options.len();
-                        self.notify(&format!("Pick an option from 1 to {last}."));
+                        self.say(LogLevel::Warn, format!("Pick an option from 1 to {last}."));
                     }
                 }
                 Some(DashboardEffect::None)
@@ -1054,7 +1066,7 @@ impl FoundryDashboard {
                 }
                 KeyCode::Esc => {
                     self.pending_choice = None;
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     DashboardEffect::None
                 }
                 _ => DashboardEffect::None,
@@ -1116,7 +1128,7 @@ impl FoundryDashboard {
                     self.inbox_input_mode = None;
                     self.inbox_title_input.clear();
                     self.inbox_text_input.clear();
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     DashboardEffect::None
                 }
                 KeyCode::Backspace => {
@@ -1135,7 +1147,7 @@ impl FoundryDashboard {
                 KeyCode::Enter => match mode {
                     InboxInputMode::NewTitle => {
                         if self.inbox_title_input.trim().is_empty() {
-                            self.notice = Some("Idea title cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Idea title cannot be empty.");
                         } else {
                             self.inbox_input_mode = Some(InboxInputMode::NewText);
                         }
@@ -1148,7 +1160,7 @@ impl FoundryDashboard {
                         self.inbox_title_input.clear();
                         self.inbox_text_input.clear();
                         if title.is_empty() {
-                            self.notice = Some("Idea title cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Idea title cannot be empty.");
                             DashboardEffect::None
                         } else {
                             let body = if text.is_empty() { title.clone() } else { text };
@@ -1157,7 +1169,7 @@ impl FoundryDashboard {
                     }
                     InboxInputMode::EditTitle(id) => {
                         if self.inbox_title_input.trim().is_empty() {
-                            self.notice = Some("Idea title cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Idea title cannot be empty.");
                         } else {
                             self.inbox_input_mode = Some(InboxInputMode::EditText(id));
                         }
@@ -1182,7 +1194,7 @@ impl FoundryDashboard {
                                 },
                             }
                         } else {
-                            self.notice = Some(format!("Idea {id} is no longer available."));
+                            self.say(LogLevel::Warn, format!("Idea {id} is no longer available."));
                             DashboardEffect::None
                         }
                     }
@@ -1191,12 +1203,12 @@ impl FoundryDashboard {
                         self.inbox_input_mode = None;
                         self.inbox_text_input.clear();
                         if text.is_empty() {
-                            self.notice = Some("Comment cannot be empty.".into());
+                            self.say(LogLevel::Warn, "Comment cannot be empty.");
                             DashboardEffect::None
                         } else if self.snapshot.ideas.contains_key(&id) {
                             DashboardEffect::CommentIdea { id, text }
                         } else {
-                            self.notice = Some(format!("Idea {id} is no longer available."));
+                            self.say(LogLevel::Warn, format!("Idea {id} is no longer available."));
                             DashboardEffect::None
                         }
                     }
@@ -1240,7 +1252,7 @@ impl FoundryDashboard {
                 KeyCode::Esc => {
                     self.typing_gemini_key = false;
                     self.gemini_key_input.clear();
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     return Some(DashboardEffect::None);
                 }
                 KeyCode::Backspace => {
@@ -1269,7 +1281,7 @@ impl FoundryDashboard {
                     self.confirm_pending = None;
                     self.confirm_target_id = None;
                     self.confirm_input.clear();
-                    self.notice = Some("Cancelled.".into());
+                    self.say(LogLevel::Info, "Cancelled.");
                     return Some(DashboardEffect::None);
                 }
                 KeyCode::Backspace => {
@@ -1294,12 +1306,12 @@ impl FoundryDashboard {
                             {
                                 return Some(DashboardEffect::DeleteIdea { id });
                             }
-                            self.notice = Some("Idea is no longer available.".into());
+                            self.say(LogLevel::Warn, "Idea is no longer available.");
                             return Some(DashboardEffect::None);
                         }
                         return Some(DashboardEffect::ConfirmSetting { target });
                     }
-                    self.notice = Some("Type CONFIRM exactly to proceed.".into());
+                    self.say(LogLevel::Warn, "Type CONFIRM exactly to proceed.");
                     return Some(DashboardEffect::None);
                 }
                 KeyCode::Char(c) => {
@@ -1804,7 +1816,7 @@ impl FoundryDashboard {
             self.inbox_text_input = clean(&idea.text);
             self.inbox_input_mode = Some(InboxInputMode::EditTitle(idea.id.clone()));
         } else {
-            self.notice = Some("Select an idea to edit.".into());
+            self.say(LogLevel::Warn, "Select an idea to edit.");
         }
     }
 
@@ -1813,7 +1825,7 @@ impl FoundryDashboard {
             self.inbox_text_input.clear();
             self.inbox_input_mode = Some(InboxInputMode::Comment(idea.id.clone()));
         } else {
-            self.notice = Some("Select an idea to comment on.".into());
+            self.say(LogLevel::Warn, "Select an idea to comment on.");
         }
     }
 
@@ -1823,7 +1835,7 @@ impl FoundryDashboard {
                 id: idea.id.clone(),
             }
         } else {
-            self.notice = Some("Select an idea to retry.".into());
+            self.say(LogLevel::Warn, "Select an idea to retry.");
             DashboardEffect::None
         }
     }
@@ -1834,7 +1846,7 @@ impl FoundryDashboard {
             self.confirm_target_id = Some(idea.id.clone());
             self.confirm_input.clear();
         } else {
-            self.notice = Some("Select an idea to delete.".into());
+            self.say(LogLevel::Warn, "Select an idea to delete.");
         }
     }
 
@@ -1900,7 +1912,7 @@ impl FoundryDashboard {
             }
             6 => {
                 self.logs.clear();
-                self.notice = Some("Logs cleared.".into());
+                self.say(LogLevel::Info, "Logs cleared.");
                 DashboardEffect::None
             }
             7 => {
