@@ -483,7 +483,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             let worktree = cwd.display().to_string();
             self.repo
                 .update::<TaskRecord>(&spec.task, |record| {
-                    record.status = TaskStatus::Coding;
+                    record.move_to(TaskStatus::Coding);
                     record.worktree_path = Some(worktree);
                 })
                 .await
@@ -580,6 +580,13 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                 options,
             } => {
                 let id = format!("question-{run_id}");
+                let now = self.repo.get::<TaskRecord>(&spec.task).await;
+                if now
+                    .map_err(storage)?
+                    .is_some_and(|t| t.status == TaskStatus::Merged)
+                {
+                    return Ok(());
+                }
                 self.repo
                     .put(QuestionRecord {
                         id: id.clone(),
@@ -611,7 +618,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
                     .map_err(storage)?;
                 self.repo
                     .update::<TaskRecord>(&spec.task, |record| {
-                        record.status = TaskStatus::BlockedUser;
+                        record.move_to(TaskStatus::BlockedUser);
                     })
                     .await
                     .map_err(storage)?;

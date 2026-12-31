@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use foundry_e2e::*;
 use tandem::foundry::config::StagingSettings;
+use tandem::foundry::forge::Check;
 use tandem::foundry::forge::ReviewVerdict as PostedVerdict;
 use tandem::foundry::forge::mock::ForgeCall;
 use tandem::foundry::forge::{MergeState, Mergeable, ReviewDecision};
@@ -26,7 +27,7 @@ use tandem::foundry::orchestrator::Orchestrator;
 use tandem::foundry::orchestrator::build_gate::{BuildGate, BuildStep};
 use tandem::foundry::orchestrator::cleanup::{Cleaner, CleanupRequest, CleanupTarget};
 use tandem::foundry::orchestrator::intake::{Assessment, IdeaIntake};
-use tandem::foundry::orchestrator::merge::{MergeProbe, Readiness};
+use tandem::foundry::orchestrator::merge::{MergeProbe, Readiness, record_merged};
 use tandem::foundry::orchestrator::plan_review::{PlanResult, PlanReview};
 use tandem::foundry::orchestrator::planner::{Planner, PlannerConfig};
 use tandem::foundry::orchestrator::preempt::{PreemptConfig, Preemptor};
@@ -39,7 +40,7 @@ use tandem::foundry::store::FakeFoundryDb;
 use tandem::foundry::store::models::*;
 use tandem::foundry::store::sync::MarkdownSync;
 use tandem::foundry::tui::actions::{Action, Executor, Reply};
-use tandem::prs::{CliRun, CliRunner};
+use tandem::prs::{CiStatus, CliRun, CliRunner};
 
 const REPORT: &str = "# Feasibility: greetings\n<!-- feasibility: {\"verdict\": \"feasible\", \"effort\": \"S\", \"recommended\": \"A\", \"unknowns\": 0} -->\n\n**Verdict**: Feasible — two functions\n**Effort**: S — small\n\n## Approaches\n| | Approach | Pros | Cons | Effort |\n|---|---|---|---|---|\n| A (Recommended) | Two functions | a | b | S |\n\n## Risks & regressions\n- none known\n";
 const PHASE: &str = "p-001-greetings";
@@ -1389,4 +1390,163 @@ async fn delivery_sandboxed_check_blocks_hostile_write_and_audits() {
     let audit_text = serde_json::to_string(&audits).unwrap();
     assert!(!audit_text.contains("SECRET-LEAK"), "{audit_text}");
     let _ = fs::remove_dir_all(&factory_dir);
+}
+
+fn ci(status: CiStatus) -> Vec<Check> {
+    vec![Check {
+        status,
+        ..failed_ci("job-1").remove(0)
+    }]
+}
+
+async fn delivery_ends(rig: &Rig) {
+    rig.until("delivery ended", async |rig| {
+        let actions = rig.audit_actions().await;
+        let ends = [
+            "delivery.merged",
+            "delivery.merge_ready",
+            "delivery.escalated",
+        ];
+        actions
+            .iter()
+            .any(|a| ends.contains(&a.as_str()))
+            .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_request_merged_while_ci_is_awaited_stays_merged() {
+    for after in [CiStatus::Passed, CiStatus::Failed] {
+        let mut rig = Rig::new(ScriptedChecks::default()).await;
+        rig.forge.queue_ci(ci(CiStatus::Pending));
+        rig.coder_writes("pub fn hello() -> u8 { 0 }\n");
+        rig.agents.push(approve());
+        rig.executing().await;
+        rig.start();
+        rig.settles(TaskStatus::WaitingCi).await;
+        let pull = rig
+            .repo
+            .list::<PullRequestRecord>()
+            .await
+            .unwrap()
+            .remove(0);
+
+        // Merged on the forge and recorded; CI reports only afterwards.
+        record_merged(&rig.repo, &pull.id).await.unwrap();
+        rig.forge.set_checks(&pull.head_sha, ci(after));
+        delivery_ends(&rig).await;
+
+        assert_eq!(rig.task().await.status, TaskStatus::Merged, "{after:?}");
+        let coders = rig.prompts(SlotRole::Coder);
+        assert_eq!(coders.len(), 1, "{after:?}: no fix for a merged request");
+    }
+}
+
+/// An effect of an agent's run: the task's request is merged on the forge, and the
+/// Foundry records it, while the agent works.
+fn merge_meanwhile(rig: &Rig) -> impl FnOnce() + Send + 'static {
+    let repo = rig.repo.clone();
+    let runtime = tokio::runtime::Handle::current();
+    move || {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                runtime.block_on(async {
+                    let pulls: Vec<PullRequestRecord> = repo.list().await.unwrap();
+                    record_merged(&repo, &pulls[0].id).await.unwrap();
+                });
+            });
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_merged_during_a_review_with_findings_gets_no_fix() {
+    let mut rig = Rig::new(ScriptedChecks::default()).await;
+    rig.coder_writes("pub fn hello() -> u8 { 0 }\n");
+    rig.agents
+        .push_effect(reject("return 1"), merge_meanwhile(&rig));
+    rig.coder_writes("pub fn hello() -> u8 { 1 }\n");
+    rig.agents.push(approve());
+    rig.executing().await;
+    rig.start();
+
+    delivery_ends(&rig).await;
+
+    assert_eq!(rig.task().await.status, TaskStatus::Merged);
+    assert_eq!(rig.prompts(SlotRole::Coder).len(), 1, "no fix");
+    assert!(rig.repo.pending_questions().await.unwrap().is_empty());
+}
+
+/// A request the task already has, on the branch its coder works on.
+async fn with_open_request(rig: &Rig) {
+    let pull = PullRequestRecord {
+        id: "pr-earlier".into(),
+        task: Some(TASK.into()),
+        provider: VcsProvider::Github,
+        pr_number: 3,
+        url: "https://github.com/o/r/pull/3".into(),
+        head_branch: format!("foundry/sprint-{SPRINT}/p-001-t-001"),
+        head_sha: "a".repeat(40),
+        ci_status: "PENDING".into(),
+        review_status: "PENDING".into(),
+        staging_status: "PENDING".into(),
+        state: PrState::Open,
+        review_rounds: 0,
+        open_review_issues: None,
+        waiting_ci_since: None,
+        title: None,
+        author: None,
+        repo_id: None,
+        room_id: None,
+        merge_set: None,
+        merge_order: None,
+        additions: 0,
+        deletions: 0,
+        diff_preview: None,
+    };
+    rig.repo.put(pull).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_merged_while_its_coder_runs_again_is_finished_with() {
+    for fails in [false, true] {
+        let mut rig = Rig::new(ScriptedChecks::default()).await;
+        with_open_request(&rig).await;
+        if fails {
+            rig.agents
+                .push_effect_ending(RunEnd::failed("agent_error", None), merge_meanwhile(&rig));
+        } else {
+            rig.agents
+                .push_effect(vec![completed()], merge_meanwhile(&rig));
+        }
+        rig.executing().await;
+        rig.start();
+
+        let ends = if fails {
+            "supervisor.run_failed"
+        } else {
+            "delivery.merged"
+        };
+        rig.until(ends, async |rig| {
+            let actions = rig.audit_actions().await;
+            actions.iter().any(|a| a == ends).then_some(())
+        })
+        .await;
+
+        assert_eq!(
+            rig.task().await.status,
+            TaskStatus::Merged,
+            "fails: {fails}"
+        );
+        let asked = rig.repo.pending_questions().await.unwrap();
+        assert!(asked.is_empty(), "fails: {fails}: {asked:?}");
+        let opened = rig.forge.calls();
+        assert!(
+            !opened
+                .iter()
+                .any(|c| matches!(c, ForgeCall::CreatePr { .. })),
+            "fails: {fails}: {opened:?}"
+        );
+    }
 }

@@ -188,7 +188,7 @@ pub(super) async fn ask_the_user<D: FoundryDb>(
     })
     .await
     .map_err(storage)?;
-    repo.update::<TaskRecord>(&task.id, |t| t.status = TaskStatus::BlockedUser)
+    repo.update::<TaskRecord>(&task.id, |t| t.move_to(TaskStatus::BlockedUser))
         .await
         .map_err(storage)?;
     let held: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
@@ -247,11 +247,14 @@ pub async fn report_failure<D: FoundryDb>(
         priority: None,
     };
     let task_id = task.id.clone();
-    task.status = TaskStatus::BlockedUser;
-    let mut writes = vec![
-        repo.upsert_write(question).map_err(storage)?,
-        repo.upsert_write(task).map_err(storage)?,
-    ];
+    // A merged task needs no answer: only its slot is given back.
+    let asks = task.status != TaskStatus::Merged;
+    let mut writes = Vec::new();
+    if asks {
+        task.status = TaskStatus::BlockedUser;
+        writes.push(repo.upsert_write(question).map_err(storage)?);
+        writes.push(repo.upsert_write(task).map_err(storage)?);
+    }
     let held: Vec<AgentSlot> = repo.list().await.map_err(storage)?;
     for mut slot in held
         .into_iter()
@@ -269,7 +272,7 @@ pub async fn report_failure<D: FoundryDb>(
         actor: system(),
         action: "supervisor.run_failed".to_string(),
         subject: task_id,
-        details: json!({ "failure": safe_why, "question": question_id }),
+        details: json!({ "failure": safe_why, "question": asks.then_some(question_id) }),
     };
     writes.push(repo.upsert_write(audit).map_err(storage)?);
     repo.db().apply(writes).await.map_err(storage)
@@ -672,7 +675,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         let (path, branch) = (worktree.path.display().to_string(), worktree.branch.clone());
         self.repo
             .update::<TaskRecord>(&task.id, |record| {
-                record.status = TaskStatus::Coding;
+                record.move_to(TaskStatus::Coding);
                 record.worktree_path = Some(path);
                 record.branch_name = Some(branch);
             })
@@ -811,7 +814,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
     ) -> Result<(), OrchestratorError> {
         release_slot(&self.repo, slot, task).await?;
         self.repo
-            .update::<TaskRecord>(task, |record| record.status = TaskStatus::Failed)
+            .update::<TaskRecord>(task, |record| record.move_to(TaskStatus::Failed))
             .await
             .map_err(storage)?;
         self.repo
