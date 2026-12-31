@@ -772,3 +772,80 @@ async fn a_deploy_check_cut_off_by_a_cancel_is_not_picked_up_again() {
     left.sort();
     assert_eq!(left, ["done", "other"]);
 }
+
+#[tokio::test]
+async fn a_task_the_sync_moves_to_a_later_sprint_is_still_held_and_queued() {
+    let fx = fixture().await;
+    let dir = fx.root.join("specs/p-001-demo");
+    fs::create_dir_all(&dir).unwrap();
+    let plan = "# Implementation Plan: Demo\n\n## Tasks\n\
+                - [ ] t-001: [New Feature] Task t-001\n\
+                - [ ] t-002: [New Feature] Task t-002\n";
+    fs::write(dir.join("impl.md"), plan).unwrap();
+    for code in ["t-001", "t-002"] {
+        fs::write(dir.join(format!("{code}.md")), task_file(code, "Pending")).unwrap();
+    }
+    let sync = MarkdownSync::new(fx.repo.clone(), &fx.root);
+    sync.sync_all().await.unwrap();
+    for (code, status) in [
+        ("t-001", TaskStatus::MergeReady),
+        ("t-002", TaskStatus::Coding),
+    ] {
+        let id = format!("p-001-demo/{code}");
+        let mut task: TaskRecord = fx.repo.get(&id).await.unwrap().unwrap();
+        task.sprint = Some(SPRINT.into());
+        task.status = status;
+        fx.repo.put(task).await.unwrap();
+    }
+    fx.repo.put(request(5, "t-001")).await.unwrap();
+    fx.repo
+        .put(question("question-hold", "t-001"))
+        .await
+        .unwrap();
+    // The spec is added to a sprint planned for later while this one runs.
+    let later = fx.root.join("sprints/s-003-next");
+    fs::create_dir_all(&later).unwrap();
+    let sprint = "# Sprint s-003: Next\n\n## Metadata\n- **Sprint**: s-003-next\n\
+                  - **Status**: planned\n\n## Prioritized Scope (MoSCoW & RICE)\n\n\
+                  | Phase | Title |\n|---|---|\n| p-001-demo | Demo |\n";
+    fs::write(later.join("sprint.md"), sprint).unwrap();
+    fx.phase(FactoryStatus::ExecutingSprint, false).await;
+
+    fx.cancel(user()).await.unwrap();
+
+    let moved: TaskRecord = fx.repo.get("p-001-demo/t-001").await.unwrap().unwrap();
+    assert_eq!(moved.sprint.as_deref(), Some("s-003-next"), "it moved");
+    assert_eq!(moved.status, TaskStatus::MergeReady);
+    assert_eq!(fx.status("t-002").await, TaskStatus::Queued);
+    let audit: Vec<AuditRecord> = fx.repo.list().await.unwrap();
+    let held = audit
+        .iter()
+        .any(|a| a.action == "auto-merge.kept" && a.subject == "pr-5");
+    assert!(held, "auto-merge leaves its request to the user");
+}
+
+#[tokio::test]
+async fn a_question_of_a_task_moved_before_the_cancel_stays_open() {
+    let fx = fixture().await;
+    let mut moved = task("t-001", TaskStatus::MergeReady);
+    moved.sprint = Some("s-003-next".into());
+    fx.repo.put(moved).await.unwrap();
+    fx.repo
+        .put(question("question-hold", "t-001"))
+        .await
+        .unwrap();
+    let mut own = question("question-own", "t-001");
+    own.task = None;
+    fx.repo.put(own).await.unwrap();
+    fx.phase(FactoryStatus::ExecutingSprint, false).await;
+
+    fx.cancel(user()).await.unwrap();
+
+    for (id, status) in [
+        ("question-hold", QuestionStatus::Pending),
+        ("question-own", QuestionStatus::Dismissed),
+    ] {
+        let left: QuestionRecord = fx.repo.get(id).await.unwrap().unwrap();
+        assert_eq!(left.status, status, "{id}");
+    }
+}

@@ -133,9 +133,14 @@ struct Sprint {
 }
 
 impl Sprint {
-    async fn read<D: FoundryDb>(repo: &Repo<D>, id: &str) -> Result<Self, OrchestratorError> {
+    /// `also` are tasks that stay the sprint's wherever a sync has put them since.
+    async fn read<D: FoundryDb>(
+        repo: &Repo<D>,
+        id: &str,
+        also: &BTreeSet<&str>,
+    ) -> Result<Self, OrchestratorError> {
         let mut tasks: Vec<TaskRecord> = repo.list().await.map_err(storage)?;
-        tasks.retain(|t| t.sprint.as_deref() == Some(id));
+        tasks.retain(|t| t.sprint.as_deref() == Some(id) || also.contains(t.id.as_str()));
         let ids: BTreeSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
         let of_sprint = |task: &Option<String>| task.as_deref().is_some_and(|t| ids.contains(t));
         let mut requests: Vec<PullRequestRecord> = repo.list().await.map_err(storage)?;
@@ -203,7 +208,7 @@ async fn running_sprint<D: FoundryDb>(repo: &Repo<D>) -> Result<Sprint, Orchestr
     let id = state
         .current_sprint
         .ok_or_else(|| OrchestratorError::NotReady("no sprint is running".to_string()))?;
-    Sprint::read(repo, &id).await
+    Sprint::read(repo, &id, &BTreeSet::new()).await
 }
 
 /// What a cancel would do, without doing it.
@@ -278,7 +283,9 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
     // Takes in what the task files say now, so that queueing is written after it.
     // A file that cannot be read fails its own write below, which names it.
     let _ = orchestrator.sync.sync_all().await;
-    let now = Sprint::read(repo, &before.id).await?;
+    // The sync moves a task whose spec a later sprint also lists.
+    let own: BTreeSet<&str> = statuses.keys().copied().collect();
+    let now = Sprint::read(repo, &before.id, &own).await?;
     let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
     let mut records = Vec::new();
     let mut queued = Vec::new();
@@ -319,10 +326,17 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
     let ids: BTreeSet<&str> = now.tasks.iter().map(|t| t.id.as_str()).collect();
     let questions: Vec<QuestionRecord> = repo.list().await.map_err(storage)?;
     let deploys = format!("question-deploy-{}-", before.id);
+    let mut elsewhere: Vec<TaskRecord> = repo.list().await.map_err(storage)?;
+    elsewhere.retain(|t| !ids.contains(t.id.as_str()));
     for mut question in questions {
         let open = question.is_open();
-        let of_sprint = question.sprint.as_deref() == Some(&before.id)
-            || question.task.as_deref().is_some_and(|t| ids.contains(t));
+        let task = question.task.as_deref();
+        // One whose task has left for another sprint keeps holding its merge there.
+        let of_sprint = task.is_some_and(|t| ids.contains(t))
+            || (question.sprint.as_deref() == Some(&before.id)
+                && !elsewhere
+                    .iter()
+                    .any(|other| Some(other.id.as_str()) == task));
         // A gate reads a dismissed question as "no" for good, so these go.
         let gate = question.id.starts_with(&deploys)
             || question.id == cleanup_question_id(&before.id)
