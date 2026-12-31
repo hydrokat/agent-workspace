@@ -5,7 +5,7 @@
 mod common;
 
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::TempDir;
@@ -13,7 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tandem::foundry::forge::mock::{ForgeCall, MockForge};
-use tandem::foundry::forge::{Check, MergeState, Mergeable, ReviewDecision};
+use tandem::foundry::forge::{Check, ForgeError, MergeState, Mergeable, ReviewDecision};
 use tandem::foundry::orchestrator::merge::{
     self, CiWatch, MergeCheckError, MergeProbe, NextStep, Readiness, Reason,
 };
@@ -1548,4 +1548,89 @@ async fn a_merge_set_checks_each_request_again_right_before_merging_it() {
         .filter(|c| c.get(1).map(String::as_str) == Some("merge"))
         .count();
     assert_eq!(merges, 1);
+}
+
+/// GitHub says it does not know yet whether a request merges, for a moment after
+/// another one was merged into the same base.
+struct StillWorkingOut {
+    forge: Arc<MockForge>,
+    unknown: Arc<AtomicUsize>,
+}
+
+impl MergeProbe for StillWorkingOut {
+    fn merge_state(&self, pr: u64) -> Result<MergeState, ForgeError> {
+        let mut state = MergeProbe::merge_state(&*self.forge, pr)?;
+        let counts = self
+            .unknown
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if pr == 43 && counts.is_ok() {
+            state.mergeable = Mergeable::Unknown;
+        }
+        Ok(state)
+    }
+
+    fn list_checks(&self, head: &str) -> Result<Vec<Check>, ForgeError> {
+        MergeProbe::list_checks(&*self.forge, head)
+    }
+
+    fn rerun_failed_ci(&self, head: &str) -> Result<usize, ForgeError> {
+        MergeProbe::rerun_failed_ci(&*self.forge, head)
+    }
+
+    fn fetch_failed_ci_logs(&self, head: &str) -> Result<String, ForgeError> {
+        MergeProbe::fetch_failed_ci_logs(&*self.forge, head)
+    }
+}
+
+#[tokio::test]
+async fn a_merge_set_waits_for_the_forge_to_work_out_the_next_request() {
+    let mut desk = desk(&[], HEAD);
+    desk.unreviewed().await;
+    let second = desk.id.replace("-42-", "-43-");
+    for (id, number, order) in [(&desk.id, 42, 1), (&second, 43, 2)] {
+        let mut request = pull(id, number);
+        request.task = (number == 42).then(|| TASK.to_string());
+        request.merge_set = Some("auth".into());
+        request.merge_order = Some(order);
+        desk.repo.put(request).await.unwrap();
+        desk.forge.set_merge_state(number, state(HEAD));
+        desk.executor
+            .execute(Action::Approve {
+                pr_id: id.clone(),
+                head_sha: HEAD.to_string(),
+                confirmed: Some(0),
+            })
+            .await;
+    }
+    let unknown = Arc::new(AtomicUsize::new(0));
+    let probe: Arc<dyn MergeProbe> = Arc::new(StillWorkingOut {
+        forge: desk.forge.clone(),
+        unknown: unknown.clone(),
+    });
+    let (merging, calls) = runner(HEAD);
+    let changing: CliRunner = Arc::new(move |cwd, args: &[String]| {
+        if args.get(1).map(String::as_str) == Some("merge") {
+            unknown.store(1, Ordering::SeqCst);
+        }
+        merging(cwd, args)
+    });
+    desk.executor = desk
+        .executor
+        .with_probes(Arc::new(move |_, _| Some(probe.clone())))
+        .with_merge_runner(Arc::new(move |_| changing.clone()));
+
+    let replies = desk
+        .executor
+        .execute(Action::MergeSet {
+            group: "auth".into(),
+        })
+        .await;
+
+    let merges = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.get(1).map(String::as_str) == Some("merge"))
+        .count();
+    assert_eq!(merges, 2, "{replies:?}");
 }

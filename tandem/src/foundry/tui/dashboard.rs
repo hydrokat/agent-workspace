@@ -732,7 +732,9 @@ impl FoundryDashboard {
 
     /// Pasted text goes to whatever takes typing. It never acts as a shortcut.
     pub fn handle_paste(&mut self, text: &str) {
-        if let Some((_, reader)) = self.reader.as_mut() {
+        if self.dialog.is_none()
+            && let Some((_, reader)) = self.reader.as_mut()
+        {
             reader.handle_paste(text);
             return;
         }
@@ -833,7 +835,10 @@ impl FoundryDashboard {
         if key.kind == KeyEventKind::Release {
             return DashboardEffect::None;
         }
-        if let Some((_, reader)) = self.reader.as_mut() {
+        // A dialog is drawn over the reader, so it takes the input.
+        if self.dialog.is_none()
+            && let Some((_, reader)) = self.reader.as_mut()
+        {
             let action = reader.handle_key(&key);
             return self.reader_action(action);
         }
@@ -1509,7 +1514,9 @@ impl FoundryDashboard {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> DashboardEffect {
-        if let Some((_, reader)) = self.reader.as_mut() {
+        if self.dialog.is_none()
+            && let Some((_, reader)) = self.reader.as_mut()
+        {
             let action = reader.handle_mouse(&mouse);
             return self.reader_action(action);
         }

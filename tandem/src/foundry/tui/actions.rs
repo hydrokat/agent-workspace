@@ -51,6 +51,8 @@ use crate::prs::{CliRunner, VcsProvider as ItemProvider, remote, repos};
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_LISTED: usize = 10;
 const NEW_COMMIT: &str = "it has a new commit since it was checked.";
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+const SETTLE_TRIES: u32 = 4;
 const DELIVERY: &str = "The Foundry opens a pull request for each task and fixes what its review \
      and CI find; each merge waits for your /merge.";
 
@@ -1401,6 +1403,28 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         }
     }
 
+    /// As `ready_to_merge`, giving the forge a moment to work a request out again
+    /// after another one was merged into the same branch.
+    async fn ready_once_settled(
+        &self,
+        pull: &PullRequestRecord,
+    ) -> Result<MergeGateEvidence, String> {
+        for _ in 0..SETTLE_TRIES {
+            let probe = self.probe(&pull.id).await?;
+            let checked = merge::readiness(&self.repo, probe, &pull.id).await;
+            let unknown = matches!(
+                &checked,
+                Ok(Readiness::NotReady { reasons, .. })
+                    if reasons == &[merge::Reason::MergeabilityUnknown]
+            );
+            if !unknown {
+                break;
+            }
+            tokio::time::sleep(SETTLE).await;
+        }
+        self.ready_to_merge(pull).await
+    }
+
     async fn merge_now(&self, pr_id: &str) -> Result<String, String> {
         let pull: PullRequestRecord = self
             .repo
@@ -1438,7 +1462,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         for (pull, (pr_id, checked)) in pulls.iter().zip(ready) {
             let label = request_label(&checked);
             // Merging the ones before it may have changed it.
-            let why = match self.ready_to_merge(pull).await {
+            let why = match self.ready_once_settled(pull).await {
                 Ok(evidence) if evidence.head_sha == checked.head_sha => {
                     match self.merge_at(pr_id, &evidence).await {
                         Ok(Some(_)) => {

@@ -8,7 +8,7 @@ Gets a stuck Foundry sprint moving: merges made anywhere finish their tasks, `[A
 
 ### Added
 
-- **`/cancel-sprint` (Version impact: Minor)**: ends a sprint that is running, verifying or cleaning up, paused or not. After you type `CONFIRM`, it stops the sprint's agents, returns unfinished tasks to the queue, dismisses its questions and leaves the Foundry idle. Branches, worktrees and open requests are kept and listed. Only you can run it.
+- **`/cancel-sprint` (Version impact: Minor)**: ends a sprint that is running, verifying or cleaning up, paused or not. After you type `CONFIRM`, it stops the sprint's agents, returns unfinished tasks to the queue (also in their task files), dismisses its questions and leaves the Foundry idle. Branches, worktrees and open requests are kept and listed. Only you can run it.
 
 ### Changed
 
@@ -16,11 +16,13 @@ Gets a stuck Foundry sprint moving: merges made anywhere finish their tasks, `[A
 
 ### Fixed
 
-- **A request merged outside the Foundry left its sprint unfinished**: its task is now marked merged.
+- **A request merged outside the Foundry left its sprint unfinished**: its task is now marked merged, also when it was merged while the Foundry was still reviewing it or waiting for CI.
 - **`[MERGE]` was refused for your own pull request**: `[APPROVE]` now records your review of the current commit, which is what `[MERGE]` and `/merge` read. Over open findings of the reviewer it asks first.
 - **`[MERGE]` marked the request merged but not its task.**
 - **Approve, merge and other button results showed only on the Settings tab**: every result is now in Logs.
 - **Two dashboards could try to merge the same request twice** with auto-merge on. This needs both, and the store service, to run this release.
+- **A merge set stopped after its first request** while GitHub was still working out whether the next one merges: it now waits a few seconds.
+- **A confirmation dialog over an open document could not be answered.**
 
 ### Security
 

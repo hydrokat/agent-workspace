@@ -28,6 +28,8 @@ use tandem::foundry::tui::footer::{BudgetConfig, footer_lines};
 use tandem::foundry::tui::logs_panel::LogLevel;
 use tandem::foundry::tui::personas::{DEFAULT_ROLES, PersonaOverrides, assign_persona};
 use tandem::foundry::tui::topbar::FoundryTab;
+use tandem::planning_view::texts::TextTarget;
+use tandem::ui::reader::{Editable, ReaderDoc};
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -664,4 +666,33 @@ fn the_prs_tab_shows_what_the_forge_says_about_each_request() {
         let shown = settings_screen(&mut dash, width, height);
         assert!(shown.contains("draft"), "{width}x{height}\n{shown}");
     }
+}
+
+#[test]
+fn a_dialog_over_an_open_document_takes_the_keys() {
+    let mut dash = FoundryDashboard::new(FactoryConfig::default(), false);
+    dash.text_opened(
+        TextTarget::Sprint("s-001-demo".into()),
+        Ok(ReaderDoc {
+            heading: "SPRINT s-001".into(),
+            title: "s-001".into(),
+            body: "text".into(),
+            comments: Vec::new(),
+            editable: Editable::No("read only".into()),
+            no_comments: None,
+            save_warning: None,
+            version: "1".into(),
+        }),
+    );
+    dash.dialog = Some(ConfirmDialog::new(
+        "APPROVE PR #4".into(),
+        vec![],
+        DashboardEffect::Quit,
+    ));
+
+    for c in "CONFIRM".chars() {
+        dash.handle_key(key(KeyCode::Char(c)));
+    }
+
+    assert_eq!(dash.handle_key(key(KeyCode::Enter)), DashboardEffect::Quit);
 }
