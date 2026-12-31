@@ -73,6 +73,8 @@ pub enum TransitionCommand {
     },
     TriggerHotfix,
     HotfixCompleted,
+    /// The user ends a running or stuck sprint.
+    CancelSprint,
 }
 
 impl TransitionCommand {
@@ -90,6 +92,7 @@ impl TransitionCommand {
             Self::CleanupFinished { .. } => "CleanupFinished",
             Self::TriggerHotfix => "TriggerHotfix",
             Self::HotfixCompleted => "HotfixCompleted",
+            Self::CancelSprint => "CancelSprint",
         }
     }
 
@@ -102,6 +105,7 @@ impl TransitionCommand {
                 | Self::PivotOrReject
                 | Self::RevisePlan
                 | Self::TriggerHotfix
+                | Self::CancelSprint
         )
     }
 
@@ -210,6 +214,10 @@ pub fn transition(
             Ok(HotfixPreempt)
         }
         (HotfixPreempt, C::HotfixCompleted) => Ok(facts.resume_phase.unwrap_or(Idle)),
+        (ExecutingSprint | Verifying | Cleanup, C::CancelSprint) => Ok(Idle),
+        (HotfixPreempt, C::CancelSprint) => Err(OrchestratorError::PreconditionFailed(
+            "a hotfix is running: finish it, then cancel the sprint",
+        )),
         _ => Err(illegal()),
     }
 }

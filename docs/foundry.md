@@ -306,6 +306,7 @@ reviewer and `@A1`, `@A2`… for the other workers.
 | `/logs <slot\|@A1>` | shows the end of a worker's log, redacted |
 | `/inspect <slot>` | the same as `/logs` |
 | `/abort` | after you type `yes`: drops the plan being made or reviewed, or pauses the sprint |
+| `/cancel-sprint` | after you type `CONFIRM`: ends a running or stuck sprint and keeps its work |
 | `/wake <dwarf>` | calls a dwarf back from Quarters |
 | `/dismiss <dwarf>` | sends a dwarf to Quarters |
 
@@ -317,6 +318,15 @@ A dwarf is named by its name, its first name or its slot (`@A1`).
 A paused sprint starts nothing and is not verified. Its running workers save
 their sessions and their tasks go back to the queue with their worktrees kept,
 as when you quit the dashboard. `/build` resumes it.
+
+`/cancel-sprint` ends a sprint that is running, verifying or cleaning up, paused
+or not. It first says what it will do. It stops the sprint's agents and waits for
+them, then puts every task without a pull or merge request back in the queue,
+dismisses the sprint's questions and leaves the Foundry idle. Branches, worktrees
+and open requests are not touched, and the reply names them. To run the work
+again, `/plan <spec>`, then `/build`. While a hotfix is running, finish it first.
+If the agents do not stop within a minute, the sprint is only paused: run the
+command again.
 
 Only you can run these. In a terminal marked as an agent's (`TANDEM_ROLE`,
 `TANDEM_SESSION_ID` or `TANDEM_FACTORY_IDEA`), nothing is changed.

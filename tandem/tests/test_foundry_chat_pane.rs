@@ -663,6 +663,7 @@ fn said(replies: &[Reply]) -> String {
             Reply::Said(text) | Reply::Failed(text) => text.clone(),
             Reply::ConfirmForceMerge { pr_id, .. } => format!("confirm {pr_id}"),
             Reply::ConfirmApproval { label, .. } => format!("confirm {label}"),
+            Reply::ConfirmCancel { sprint, .. } => format!("confirm {sprint}"),
             Reply::MergeChecked { pr_id, .. } => format!("checked {pr_id}"),
             Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),
@@ -1036,4 +1037,27 @@ async fn activity_reads_running_and_just_ended_runs_and_only_host_writes() {
         host.iter().all(|row| row.starts_with("forge.push_branch")),
         "{host:?}"
     );
+}
+
+#[test]
+fn cancel_sprint_asks_and_only_the_word_confirm_goes_ahead() {
+    for (typed, confirmed) in [("CONFIRM", true), ("yes", false), ("confirm", false)] {
+        let mut app = app();
+        assert_eq!(
+            submit(&mut app, "/cancel-sprint"),
+            [Action::CancelSprint { confirmed: false }]
+        );
+        app.reply(Reply::ConfirmCancel {
+            sprint: "s-002".into(),
+            lines: vec!["Stops 2 agents. 1 task returns to the queue.".into()],
+        });
+        let shown = screen(&mut app, 160, 48);
+        assert!(shown.contains("Cancel s-002?"), "{shown}");
+        assert!(shown.contains("Stops 2 agents"), "{shown}");
+
+        let next = submit(&mut app, typed);
+
+        let expected = confirmed.then_some(Action::CancelSprint { confirmed: true });
+        assert_eq!(next, expected.into_iter().collect::<Vec<_>>(), "{typed}");
+    }
 }

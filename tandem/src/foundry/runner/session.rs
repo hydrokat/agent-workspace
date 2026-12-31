@@ -183,6 +183,9 @@ pub struct WorkerRunner<D: FoundryDb, R: AgentRunner> {
     access: Option<Arc<dyn SlotAccess>>,
     config: RunnerConfig,
     live: Mutex<HashMap<u32, Arc<Control>>>,
+    /// The runs the supervisor has in flight. It holds this while it dispatches, so
+    /// whoever holds it and reads 0 knows that no run starts until they let go.
+    pub dispatching: tokio::sync::Mutex<usize>,
 }
 
 /// The worktree must be a real directory directly under `<factory>/worktrees`, or
@@ -312,6 +315,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> WorkerRunner<D, R> {
             access,
             config,
             live: Mutex::new(HashMap::new()),
+            dispatching: tokio::sync::Mutex::new(0),
         }
     }
 

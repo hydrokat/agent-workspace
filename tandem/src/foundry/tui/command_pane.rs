@@ -20,7 +20,7 @@ pub const MAX_CMD_HISTORY: usize = 50;
 pub const COMMAND_HELP: [&str; 11] = [
     "/idea <text> | /retry <I#n> | /choose [I#n] <option number>",
     "/plan [spec] | /revise <note> | /reject",
-    "/build [sprint] | /hotfix <what> | /abort",
+    "/build [sprint] | /hotfix <what> | /abort | /cancel-sprint",
     "/merge <#pr|!mr> (readiness check) | /force-merge <#pr|!mr> (confirm in PRS tab)",
     "/status | /prs | /activity | /settings",
     "/logs <slot|@A1> | /inspect <slot> | /wake <dwarf> | /dismiss <dwarf>",

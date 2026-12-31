@@ -64,6 +64,7 @@ fn all_commands() -> Vec<C> {
         cleaned(),
         C::TriggerHotfix,
         C::HotfixCompleted,
+        C::CancelSprint,
     ]
 }
 
@@ -136,6 +137,7 @@ fn every_phase_and_command_pair_matches_the_lifecycle_diagram() {
             (Cleanup, C::CleanupFinished { .. }) => Some(Idle),
             (_, C::TriggerHotfix) => Some(HotfixPreempt),
             (HotfixPreempt, C::HotfixCompleted) => Some(Idle),
+            (ExecutingSprint | Verifying | Cleanup, C::CancelSprint) => Some(Idle),
             _ => None,
         }
     };
@@ -144,6 +146,9 @@ fn every_phase_and_command_pair_matches_the_lifecycle_diagram() {
             match (accepted(phase, &command), user(phase, &command, &facts)) {
                 (Some(expected), Ok(next)) => assert_eq!(next, expected, "{phase:?} {command:?}"),
                 (None, Err(OrchestratorError::IllegalTransition { .. })) => {}
+                // Refused with what to do first, not as a wrong phase.
+                (None, Err(OrchestratorError::PreconditionFailed(_)))
+                    if phase == HotfixPreempt && command == C::CancelSprint => {}
                 (expected, actual) => {
                     panic!("{phase:?} {command:?}: expected {expected:?}, got {actual:?}")
                 }
@@ -182,6 +187,7 @@ fn agent_cannot_trigger_build_or_hotfix() {
         (PlanReview, C::PivotOrReject),
         (PlanReview, C::RevisePlan),
         (ExecutingSprint, C::TriggerHotfix),
+        (ExecutingSprint, C::CancelSprint),
     ];
     for actor in [ActorKind::Agent, ActorKind::System] {
         for (phase, command) in &gates {

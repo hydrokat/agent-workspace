@@ -360,7 +360,11 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
                 Some(()) = nudges.recv() => {}
                 _ = tick.tick() => {}
             }
-            if let Err(error) = self.dispatch(&mut runs, &mut running).await {
+            let mut dispatching = self.workers.dispatching.lock().await;
+            let dispatched = self.dispatch(&mut runs, &mut running).await;
+            *dispatching = runs.len();
+            drop(dispatching);
+            if let Err(error) = dispatched {
                 self.repo
                     .audit(
                         system(),
@@ -436,7 +440,9 @@ impl<D: FoundryDb, R: AgentRunner + 'static, G: GitRunner + 'static> Supervisor<
         }
         let preempted =
             state.status == FactoryStatus::HotfixPreempt && *running != state.current_sprint;
-        if (state.paused || preempted) && !runs.is_empty() {
+        // Cancelled from another dashboard: the runs in flight have no sprint left.
+        let ended = state.status == FactoryStatus::Idle && running.is_some();
+        if (state.paused || preempted || ended) && !runs.is_empty() {
             return self.pause(runs).await;
         }
         if state.paused {

@@ -1517,6 +1517,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     | DashboardEffect::ChooseIdea { .. }
                     | DashboardEffect::ApprovePr { .. }
                     | DashboardEffect::ConfirmApprove { .. }
+                    | DashboardEffect::ConfirmCancel
                     | DashboardEffect::MergePr { .. }
                     | DashboardEffect::MergeSet { .. } => {}
                     DashboardEffect::CreateTask { title, repo_id, room_id } => {
@@ -1880,6 +1881,7 @@ async fn execute_dashboard_command<D: FoundryDb + 'static, R: AgentRunner + 'sta
         SlashCommand::Wake(dwarf) => Action::Wake(dwarf),
         SlashCommand::Dismiss(dwarf) => Action::Dismiss(dwarf),
         SlashCommand::Abort => Action::Abort,
+        SlashCommand::CancelSprint => Action::CancelSprint { confirmed: false },
         SlashCommand::Activity => Action::Activity,
         SlashCommand::Inspect(slot) => Action::Inspect { slot },
         SlashCommand::InspectRole(role, number) => {
@@ -1995,6 +1997,10 @@ fn decision(
                 head_sha: Some(head_sha.clone()),
             })
         }
+        DashboardEffect::ConfirmCancel => {
+            dash.log_command(self::logs_panel::LogLevel::Info, "Cancelling the sprint…");
+            Some(self::actions::Action::CancelSprint { confirmed: true })
+        }
         DashboardEffect::MergePr { pr_id } => {
             log_started(dash, "Merging", pr_id);
             Some(self::actions::Action::MergeNow {
@@ -2027,9 +2033,17 @@ fn log_started(dash: &mut self::dashboard::FoundryDashboard, doing: &str, pr_id:
     );
 }
 
-/// The dialog a reply opens: an approval over the reviewer's open findings.
+/// The dialog a reply opens: an approval over the reviewer's open findings, or
+/// `/cancel-sprint`.
 #[cfg(unix)]
 fn dialog_for(reply: &Reply) -> Option<self::confirm_dialog::ConfirmDialog> {
+    if let Reply::ConfirmCancel { sprint, lines } = reply {
+        return Some(self::confirm_dialog::ConfirmDialog::new(
+            format!("CANCEL SPRINT {sprint}"),
+            lines.clone(),
+            self::dashboard::DashboardEffect::ConfirmCancel,
+        ));
+    }
     let Reply::ConfirmApproval {
         pr_id,
         label,
@@ -2145,6 +2159,10 @@ fn format_command_reply(reply: Reply) -> (self::logs_panel::LogLevel, String) {
     match reply {
         Reply::Said(msg) => (LogLevel::Info, msg),
         Reply::Failed(msg) => (LogLevel::Error, msg),
+        Reply::ConfirmCancel { sprint, .. } => (
+            LogLevel::Warn,
+            format!("Cancel {sprint}? Nothing is cancelled until you confirm."),
+        ),
         // Only the loop that follows requests sends it, straight to the dashboard.
         Reply::AutoMerge { held, .. } => (LogLevel::Warn, held.join(" ")),
         Reply::Log { slot, lines } => {
@@ -2684,12 +2702,17 @@ mod command_log_tests {
             }
         }
 
-        async fn command(&mut self, text: &str) {
+        /// Types `text` and Enter, leaving whatever it opened on screen.
+        async fn ask(&mut self, text: &str) {
             self.dash.focus = FocusZone::Command;
             for c in text.chars() {
                 self.press(KeyCode::Char(c)).await;
             }
             self.press(KeyCode::Enter).await;
+        }
+
+        async fn command(&mut self, text: &str) {
+            self.ask(text).await;
             self.press(KeyCode::Esc).await;
         }
 
@@ -2880,6 +2903,39 @@ mod command_log_tests {
             .iter()
             .any(|entry| entry.level == LogLevel::Error && entry.message.contains("denied for"));
         assert!(refused, "{logs}");
+    }
+
+    #[tokio::test]
+    async fn cancel_sprint_opens_a_dialog_and_runs_only_after_confirm() {
+        let (_dir, root) = workspace();
+        let repo = Repo::new(Arc::new(FakeFoundryDb::new()));
+        let mut screen = screen(&root, &MockAgentRunner::new(), repo);
+        let mut state = screen.repo.factory_state().await.unwrap();
+        state.status = FactoryStatus::ExecutingSprint;
+        state.current_sprint = Some("s-002-demo".into());
+        screen.repo.put(state).await.unwrap();
+
+        screen.ask("/cancel-sprint").await;
+
+        let shown = screen.text();
+        assert!(shown.contains("CANCEL SPRINT s-002-demo"), "{shown}");
+        assert!(shown.contains("Stops 0 agents."), "{shown}");
+        screen.press(KeyCode::Esc).await;
+        assert_eq!(screen.dash.dialog, None);
+        let state = screen.repo.factory_state().await.unwrap();
+        assert_eq!(state.status, FactoryStatus::ExecutingSprint);
+
+        screen.ask("/cancel-sprint").await;
+        for c in "CONFIRM".chars() {
+            screen.press(KeyCode::Char(c)).await;
+        }
+        screen.press(KeyCode::Enter).await;
+
+        let logs = screen.logs();
+        assert!(logs.contains("Cancelling the sprint…"), "{logs}");
+        assert!(logs.contains("s-002-demo is cancelled."), "{logs}");
+        let state = screen.repo.factory_state().await.unwrap();
+        assert_eq!(state.status, FactoryStatus::Idle);
     }
 
     #[tokio::test]

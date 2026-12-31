@@ -19,6 +19,7 @@ use crate::foundry::git::GitManager;
 use crate::foundry::git::worktrees::{SystemGit, WorktreeManager};
 use crate::foundry::orchestrator::auto_merge::{self, Checkout};
 use crate::foundry::orchestrator::build_gate::{BuildGate, BuildStep, SprintTool};
+use crate::foundry::orchestrator::cancel;
 use crate::foundry::orchestrator::intake::{Assessment, Choice, IdeaIntake, label};
 use crate::foundry::orchestrator::merge::{self, MergeProbe, NextStep, Readiness, Reason};
 use crate::foundry::orchestrator::plan_review::{Lint, PlanResult, PlanReview, ReviewError};
@@ -115,6 +116,10 @@ pub enum Action {
     Dismiss(String),
     /// `/abort`, confirmed: drop the plan, or pause the sprint.
     Abort,
+    /// `/cancel-sprint`: first asks what it would do, then does it.
+    CancelSprint {
+        confirmed: bool,
+    },
     Inspect {
         slot: u32,
     },
@@ -163,6 +168,11 @@ pub enum Reply {
     AutoMerge {
         unconfirmed: bool,
         held: Vec<String>,
+    },
+    /// What `/cancel-sprint` would stop and keep, for the user to confirm.
+    ConfirmCancel {
+        sprint: String,
+        lines: Vec<String>,
     },
     ConfirmApproval {
         pr_id: String,
@@ -608,6 +618,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Approve { pr_id, .. } => ("foundry.pr.approve_denied", pr_id.clone()),
             Action::Merge { pr_id, .. } | Action::MergeNow { pr_id } => (MERGE, pr_id.clone()),
             Action::MergeSet { group } => ("foundry.pr.merge_set_denied", group.clone()),
+            Action::CancelSprint { .. } => ("sprint.cancel_denied", "sprint".to_string()),
             _ => return,
         };
         let agent = Actor {
@@ -751,6 +762,7 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
             Action::Wake(dwarf) => self.wake_or_dismiss(&dwarf, true).await,
             Action::Dismiss(dwarf) => self.wake_or_dismiss(&dwarf, false).await,
             Action::Abort => self.abort().await,
+            Action::CancelSprint { confirmed } => self.cancel_sprint(confirmed).await,
             Action::OpenSettings => self.settings_reply().await,
             Action::SetSetting { key, value } => self.set_setting(&key, &value).await,
             Action::Confirm(setting) => self.confirm(setting).await,
@@ -1021,6 +1033,32 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
         )))
     }
 
+    async fn cancel_sprint(&self, confirmed: bool) -> Result<Reply, String> {
+        if !confirmed {
+            // Refused before the question, when it could not be done anyway.
+            self.orchestrator
+                .check(&TransitionCommand::CancelSprint, &user())
+                .await
+                .map_err(text)?;
+            let summary = cancel::preview(&self.repo).await.map_err(text)?;
+            return Ok(Reply::ConfirmCancel {
+                lines: summary.plan(),
+                sprint: summary.sprint,
+            });
+        }
+        self.log("cancel-sprint", json!({})).await?;
+        let summary = cancel::cancel_sprint(
+            &self.orchestrator,
+            &self.repo,
+            &self.runner,
+            user(),
+            cancel::STOP_LIMIT,
+        )
+        .await
+        .map_err(text)?;
+        Ok(Reply::Said(summary.done()))
+    }
+
     async fn abort(&self) -> Result<Reply, String> {
         let state = self.repo.factory_state().await.map_err(text)?;
         match state.status {
@@ -1035,14 +1073,14 @@ impl<D: FoundryDb, R: AgentRunner + 'static> Executor<D, R> {
                 let sprint = state.current_sprint.unwrap_or_default();
                 if state.paused {
                     return Ok(Reply::Said(format!(
-                        "{sprint} is already paused. /build resumes it."
+                        "{sprint} is already paused. /build resumes it; /cancel-sprint ends it."
                     )));
                 }
                 self.log("abort", json!({ "sprint": sprint })).await?;
                 self.set_paused(true).await?;
                 Ok(Reply::Said(format!(
                     "{sprint} is paused: running workers save their sessions and their tasks \
-                     go back to the queue. /build resumes it."
+                     go back to the queue. /build resumes it; /cancel-sprint ends it."
                 )))
             }
             _ => Ok(Reply::Said("There is nothing to abort now.".to_string())),

@@ -143,6 +143,8 @@ pub enum DashboardEffect {
         pr_id: String,
         head_sha: String,
     },
+    /// The user typed CONFIRM in the `/cancel-sprint` dialog.
+    ConfirmCancel,
     MergeSet {
         group: String,
     },
@@ -231,6 +233,7 @@ impl std::fmt::Debug for DashboardEffect {
                 .field("next", next)
                 .finish(),
             Self::OpenPrUrl { pr_id } => f.debug_struct("OpenPrUrl").field("pr_id", pr_id).finish(),
+            Self::ConfirmCancel => f.write_str("ConfirmCancel"),
             Self::ApprovePr { pr_id } => f.debug_struct("ApprovePr").field("pr_id", pr_id).finish(),
             Self::MergePr { pr_id } => f.debug_struct("MergePr").field("pr_id", pr_id).finish(),
             Self::MergeSet { group } => f.debug_struct("MergeSet").field("group", group).finish(),
