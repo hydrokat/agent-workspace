@@ -638,3 +638,137 @@ async fn an_agent_terminal_cannot_cancel_and_the_try_is_recorded() {
         "{audits:?}"
     );
 }
+
+/// The task's file, as the planner writes it, saying `status`.
+fn task_file(code: &str, status: &str) -> String {
+    format!(
+        "# {code}: Task {code}\n\n## Objectives\n- [ ] do it\n\n## Affected Paths\n- `src/{code}.rs`\n\n\
+         ## Depends On\n- None\n\n## Status\n- [ ] {status}\n"
+    )
+}
+
+#[tokio::test]
+async fn task_files_left_in_progress_or_blocked_do_not_undo_the_queueing() {
+    let fx = fixture().await;
+    let dir = fx.root.join("specs/p-001-demo");
+    fs::create_dir_all(&dir).unwrap();
+    let plan = "# Implementation Plan: Demo\n\n## Tasks\n\
+                - [ ] t-001: [New Feature] Task t-001\n\
+                - [ ] t-002: [New Feature] Task t-002\n";
+    fs::write(dir.join("impl.md"), plan).unwrap();
+    for code in ["t-001", "t-002"] {
+        fs::write(dir.join(format!("{code}.md")), task_file(code, "Pending")).unwrap();
+    }
+    let sync = MarkdownSync::new(fx.repo.clone(), &fx.root);
+    sync.sync_all().await.unwrap();
+    for (code, status) in [
+        ("t-001", TaskStatus::Coding),
+        ("t-002", TaskStatus::BlockedUser),
+    ] {
+        let id = format!("p-001-demo/{code}");
+        let mut task: TaskRecord = fx.repo.get(&id).await.unwrap().unwrap();
+        task.sprint = Some(SPRINT.into());
+        task.status = status;
+        fx.repo.put(task).await.unwrap();
+    }
+    // What the workers reported through their files since the last sync.
+    fs::write(dir.join("t-001.md"), task_file("t-001", "In Progress")).unwrap();
+    fs::write(dir.join("t-002.md"), task_file("t-002", "Blocked")).unwrap();
+    fx.phase(FactoryStatus::ExecutingSprint, false).await;
+
+    fx.cancel(user()).await.unwrap();
+    // `/plan` and `/build` both read the files again.
+    sync.sync_all().await.unwrap();
+
+    assert_eq!(fx.status("t-001").await, TaskStatus::Queued);
+    assert_eq!(fx.status("t-002").await, TaskStatus::Queued);
+}
+
+#[tokio::test]
+async fn the_gates_of_a_cancelled_sprint_ask_again() {
+    let fx = fixture().await;
+    fx.repo
+        .put(task("t-001", TaskStatus::Merged))
+        .await
+        .unwrap();
+    let gate = |id: &str, status: QuestionStatus| {
+        let mut q = question(id, "t-001");
+        q.task = None;
+        q.status = status;
+        q
+    };
+    let deploy = format!("question-deploy-{SPRINT}-1");
+    let cleanup = format!("question-cleanup-{SPRINT}");
+    let other_cleanup = "question-cleanup-s-001-old";
+    for q in [
+        gate(&deploy, QuestionStatus::Answered),
+        gate(&cleanup, QuestionStatus::Pending),
+        gate(other_cleanup, QuestionStatus::Pending),
+        gate("question-probe-asked", QuestionStatus::Pending),
+        gate("question-probe-refused", QuestionStatus::Answered),
+    ] {
+        let mut q = q;
+        if q.id == other_cleanup {
+            q.sprint = Some("s-001-old".into());
+        }
+        fx.repo.put(q).await.unwrap();
+    }
+    fx.phase(FactoryStatus::Verifying, false).await;
+
+    fx.cancel(user()).await.unwrap();
+
+    for gone in [&deploy[..], &cleanup, "question-probe-asked"] {
+        let left: Option<QuestionRecord> = fx.repo.get(gone).await.unwrap();
+        assert_eq!(left, None, "{gone}");
+    }
+    for (kept, status) in [
+        (other_cleanup, QuestionStatus::Pending),
+        ("question-probe-refused", QuestionStatus::Answered),
+    ] {
+        let left: QuestionRecord = fx.repo.get(kept).await.unwrap().unwrap();
+        assert_eq!(left.status, status, "{kept}");
+    }
+}
+
+#[tokio::test]
+async fn a_deploy_check_cut_off_by_a_cancel_is_not_picked_up_again() {
+    let fx = fixture().await;
+    fx.repo
+        .put(task("t-001", TaskStatus::Merged))
+        .await
+        .unwrap();
+    let run = |id: &str, sprint: &str, finished_at| DeployRunRecord {
+        id: id.into(),
+        sprint: sprint.into(),
+        status: DeployStatus::Deploying,
+        workflow: Some("deploy.yml".into()),
+        external_run_id: None,
+        health_url: None,
+        http_status: None,
+        version: None,
+        error_log: None,
+        started_at: 1.0,
+        finished_at,
+    };
+    for record in [
+        run("waiting", SPRINT, None),
+        run("done", SPRINT, Some(2.0)),
+        run("other", "s-001-old", None),
+    ] {
+        fx.repo.put(record).await.unwrap();
+    }
+    fx.phase(FactoryStatus::Verifying, false).await;
+
+    fx.cancel(user()).await.unwrap();
+
+    let mut left: Vec<String> = fx
+        .repo
+        .list::<DeployRunRecord>()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    left.sort();
+    assert_eq!(left, ["done", "other"]);
+}

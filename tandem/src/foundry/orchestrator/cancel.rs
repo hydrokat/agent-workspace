@@ -10,6 +10,7 @@ use serde_json::json;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::auto_merge::kept_record;
+use super::cleanup::cleanup_question_id;
 use super::merge::request_label;
 use super::state_machine::{OrchestratorError, TransitionCommand};
 use super::supervisor::release_slot;
@@ -19,6 +20,7 @@ use crate::foundry::runner::AgentRunner;
 use crate::foundry::runner::session::WorkerRunner;
 use crate::foundry::store::models::*;
 use crate::foundry::store::repo::Repo;
+use crate::foundry::store::sync::WriteBack;
 use crate::foundry::store::{FoundryDb, FoundryDbError};
 
 /// How long the agents get to save their sessions and end.
@@ -47,6 +49,8 @@ pub struct CancelSummary {
     pub branches: Vec<String>,
     pub worktrees: Vec<String>,
     pub requests: Vec<String>,
+    /// Tasks queued whose file could not be changed.
+    pub unwritten: Vec<String>,
 }
 
 impl CancelSummary {
@@ -87,9 +91,17 @@ impl CancelSummary {
                 names.join(", ")
             }
         };
+        let by_hand = if self.unwritten.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Set these to Pending in their task files first: {}. ",
+                self.unwritten.join(", ")
+            )
+        };
         format!(
             "{} is cancelled. Stopped {}; {} back in the queue. Kept branches: {}. \
-             Kept worktrees: {}. Open requests: {}. {}",
+             Kept worktrees: {}. Open requests: {}. {by_hand}{}",
             self.sprint,
             counted(self.agents, "agent"),
             counted(self.requeued, "task"),
@@ -181,6 +193,7 @@ impl Sprint {
                 .filter(|p| p.state == PrState::Open)
                 .map(|p| request_label(p.provider, p.pr_number))
                 .collect(),
+            unwritten: Vec::new(),
         }
     }
 }
@@ -262,6 +275,9 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
         }
     }
 
+    // Takes in what the task files say now, so that queueing is written after it.
+    // A file that cannot be read fails its own write below, which names it.
+    let _ = orchestrator.sync.sync_all().await;
     let now = Sprint::read(repo, &before.id).await?;
     let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
     let mut records = Vec::new();
@@ -302,18 +318,31 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
     }
     let ids: BTreeSet<&str> = now.tasks.iter().map(|t| t.id.as_str()).collect();
     let questions: Vec<QuestionRecord> = repo.list().await.map_err(storage)?;
+    let deploys = format!("question-deploy-{}-", before.id);
     for mut question in questions {
-        let open = matches!(
-            question.status,
-            QuestionStatus::Pending | QuestionStatus::Processing
-        );
+        let open = question.is_open();
         let of_sprint = question.sprint.as_deref() == Some(&before.id)
             || question.task.as_deref().is_some_and(|t| ids.contains(t));
-        if open && of_sprint {
+        // A gate reads a dismissed question as "no" for good, so these go.
+        let gate = question.id.starts_with(&deploys)
+            || question.id == cleanup_question_id(&before.id)
+            || (open && of_sprint && question.id.starts_with("question-probe-"));
+        if gate {
+            records.push(repo.delete_write::<QuestionRecord>(&question.id));
+        } else if open && of_sprint {
             question.status = QuestionStatus::Dismissed;
             question.resolved_at = Some(repo.now());
             records.push(repo.upsert_write(question).map_err(storage)?);
         }
+    }
+
+    // A deploy check cut off here would time out at once if picked up again.
+    let runs: Vec<DeployRunRecord> = repo.list().await.map_err(storage)?;
+    for run in runs
+        .iter()
+        .filter(|r| r.sprint == before.id && r.finished_at.is_none())
+    {
+        records.push(repo.delete_write::<DeployRunRecord>(&run.id));
     }
 
     orchestrator
@@ -326,6 +355,29 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
             StateEffect::Cancel { records },
         )
         .await?;
+    // A task file left "In Progress" or "Blocked" would undo the queueing on the
+    // next sync.
+    let mut summary = summary;
+    for task in &now.tasks {
+        let queued = after_cancel(task.status, now.has_request(&task.id)) == TaskStatus::Queued;
+        let (Some(spec), Some(_), true) = (&task.spec, &task.file_path, queued) else {
+            continue;
+        };
+        let change = WriteBack {
+            spec: spec.clone(),
+            task: task.code.clone(),
+            ticks: Vec::new(),
+            status: Some(TaskStatus::Queued),
+        };
+        if orchestrator
+            .sync
+            .write_back_checklist_and_status(change)
+            .await
+            .is_err()
+        {
+            summary.unwritten.push(task.id.clone());
+        }
+    }
     repo.audit(
         actor,
         "sprint.cancelled",

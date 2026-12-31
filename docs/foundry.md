@@ -321,8 +321,10 @@ as when you quit the dashboard. `/build` resumes it.
 
 `/cancel-sprint` ends a sprint that is running, verifying or cleaning up, paused
 or not. It first says what it will do. It stops the sprint's agents and waits for
-them, then puts every task without a pull or merge request back in the queue,
-dismisses the sprint's questions and leaves the Foundry idle. Branches, worktrees
+them, then puts every task without a pull or merge request back in the queue and
+marks its task file `Pending`, dismisses the sprint's questions and leaves the
+Foundry idle. Its staging and cleanup questions are removed, so a later run of the
+sprint asks them again. Branches, worktrees
 and open requests are not touched, and the reply names them. To run the work
 again, `/plan <spec>`, then `/build`. While a hotfix is running, finish it first.
 If the agents do not stop within a minute, the sprint is only paused: run the

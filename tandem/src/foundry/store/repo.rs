@@ -176,6 +176,14 @@ impl<D: FoundryDb> Repo<D> {
         })
     }
 
+    /// The write `delete` would make, for the same kind of batch.
+    pub(crate) fn delete_write<R: Record>(&self, id: &str) -> Write {
+        Write::Delete {
+            table: R::TABLE,
+            id: id.to_string(),
+        }
+    }
+
     fn decode<R: Record>(id: String, doc: Value) -> Result<R, FoundryDbError> {
         let mut record: R = serde_json::from_value(doc)?;
         record.set_id(id);
