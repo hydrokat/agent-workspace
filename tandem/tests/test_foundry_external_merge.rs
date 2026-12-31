@@ -378,3 +378,35 @@ async fn a_merge_through_the_tools_records_the_task_and_passed_ci() {
     poll(&repo, &ws, &Forge::default()).await;
     assert_eq!(status(&repo, TASK).await, TaskStatus::Queued);
 }
+
+#[tokio::test]
+async fn an_approval_through_the_tools_records_the_review_that_merge_reads() {
+    let repo = db().await;
+    let mut open = pull("pr-tool", TASK, 7, PrState::Open);
+    open.review_status = "CHANGES_REQUESTED".into();
+    open.open_review_issues = Some(2);
+    repo.put(open).await.unwrap();
+    let user = Actor {
+        kind: ActorKind::User,
+        id: "me".into(),
+    };
+
+    call_tool_with_gate(
+        "foundry_pr_approve",
+        json!({ "id": "pr-tool" }),
+        &repo,
+        user,
+        &RedactContext::default(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let reviews: Vec<ReviewCycleRecord> = repo.list().await.unwrap();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].head_sha, HEAD);
+    assert_eq!(reviews[0].verdict, ReviewVerdict::Pass);
+    let approved: PullRequestRecord = repo.get("pr-tool").await.unwrap().unwrap();
+    assert_eq!(approved.review_status, "APPROVED");
+    assert_eq!(approved.open_review_issues, Some(0));
+}

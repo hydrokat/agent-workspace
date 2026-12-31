@@ -662,6 +662,7 @@ fn said(replies: &[Reply]) -> String {
         .map(|reply| match reply {
             Reply::Said(text) | Reply::Failed(text) => text.clone(),
             Reply::ConfirmForceMerge { pr_id, .. } => format!("confirm {pr_id}"),
+            Reply::ConfirmApproval { label, .. } => format!("confirm {label}"),
             Reply::MergeChecked { pr_id, .. } => format!("checked {pr_id}"),
             Reply::MergeCheckFailed { error, .. } => error.clone(),
             Reply::Log { slot, .. } => format!("log {slot}"),

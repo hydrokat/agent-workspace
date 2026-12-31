@@ -27,6 +27,8 @@ use crate::prs::{
 
 const MAX_SKIPPED_POLLS: u32 = 8;
 const PENDING: &str = "PENDING";
+/// The review of a commit that a newer one has replaced.
+const OUTDATED: &str = "OUTDATED";
 
 #[derive(Debug, thiserror::Error)]
 pub enum PollError {
@@ -172,7 +174,8 @@ fn is_tracked(pr: &PrItem, branches: &HashSet<String>) -> bool {
 /// verdicts belong to their writers; a new head commit voids them.
 fn refresh(stored: &mut PullRequestRecord, seen: &PullRequestRecord) {
     if stored.head_sha != seen.head_sha {
-        stored.review_status = PENDING.to_string();
+        let approved = matches!(stored.review_status.as_str(), "APPROVED" | OUTDATED);
+        stored.review_status = if approved { OUTDATED } else { PENDING }.to_string();
         stored.staging_status = PENDING.to_string();
         stored.open_review_issues = None;
     }

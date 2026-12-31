@@ -19,6 +19,7 @@ use ratatui::style::{Modifier, Style};
 
 use super::app::Snapshot;
 use super::command_pane::{CommandPane, CommandSubmit, HIT_COMMAND_PANE, render_command_pane};
+use super::confirm_dialog::{ConfirmDialog, DialogAction};
 use super::footer::{BudgetConfig, quota_breakdown};
 use super::fortress::floor6::{
     Floor6Animator, Floor6State, FoundryRoom, HIT_FLOOR_AGENT_BASE, HIT_ROOM_BASE, render_floor6,
@@ -135,6 +136,11 @@ pub enum DashboardEffect {
     MergePr {
         pr_id: String,
     },
+    /// The user confirmed an approval over the reviewer's open findings.
+    ConfirmApprove {
+        pr_id: String,
+        head_sha: String,
+    },
     MergeSet {
         group: String,
     },
@@ -226,6 +232,11 @@ impl std::fmt::Debug for DashboardEffect {
             Self::ApprovePr { pr_id } => f.debug_struct("ApprovePr").field("pr_id", pr_id).finish(),
             Self::MergePr { pr_id } => f.debug_struct("MergePr").field("pr_id", pr_id).finish(),
             Self::MergeSet { group } => f.debug_struct("MergeSet").field("group", group).finish(),
+            Self::ConfirmApprove { pr_id, head_sha } => f
+                .debug_struct("ConfirmApprove")
+                .field("pr_id", pr_id)
+                .field("head_sha", head_sha)
+                .finish(),
             Self::LinkRepo { path } => f.debug_struct("LinkRepo").field("path", path).finish(),
             Self::ClearGeminiKey => f.write_str("ClearGeminiKey"),
             Self::ToggleAgyProvider(v) => f.debug_tuple("ToggleAgyProvider").field(v).finish(),
@@ -303,6 +314,7 @@ pub struct FoundryDashboard {
     pub pr_diff_preview: Option<String>,
     pub menu_modal: Option<MenuModal>,
     pub quota_modal: Option<QuotaModal>,
+    pub dialog: Option<ConfirmDialog>,
     pub reader: Option<(TextTarget, Reader)>,
     pub floor_animator: Floor6Animator,
     pub tick: u64,
@@ -359,6 +371,7 @@ impl FoundryDashboard {
             pr_diff_preview: None,
             menu_modal: None,
             quota_modal: None,
+            dialog: None,
             reader: None,
             floor_animator: Floor6Animator::new(reduced_motion),
             tick: 0,
@@ -590,6 +603,7 @@ impl FoundryDashboard {
             || self.adding_repo
             || self.typing_gemini_key
             || self.confirm_pending.is_some()
+            || self.dialog.is_some()
             || self.reader.as_ref().is_some_and(|(_, r)| r.is_busy())
     }
 
@@ -660,6 +674,9 @@ impl FoundryDashboard {
     pub fn handle_paste(&mut self, text: &str) {
         if let Some((_, reader)) = self.reader.as_mut() {
             reader.handle_paste(text);
+            return;
+        }
+        if self.dialog.is_some() {
             return;
         }
         let line = clean(&text.trim_end().replace(['\r', '\n', '\t'], " "));
@@ -767,6 +784,21 @@ impl FoundryDashboard {
         // Leave Ctrl+g to tmux pane focus switching.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('g') {
             return DashboardEffect::None;
+        }
+
+        if let Some(dialog) = self.dialog.as_mut() {
+            return match dialog.handle_key(key) {
+                DialogAction::None => DashboardEffect::None,
+                DialogAction::Close => {
+                    self.dialog = None;
+                    self.notice = Some("Cancelled.".into());
+                    DashboardEffect::None
+                }
+                DialogAction::Confirm => self
+                    .dialog
+                    .take()
+                    .map_or(DashboardEffect::None, |dialog| dialog.confirm),
+            };
         }
 
         if let Some(effect) = self.handle_text_input_key(key) {
@@ -1420,6 +1452,9 @@ impl FoundryDashboard {
         if let Some((_, reader)) = self.reader.as_mut() {
             let action = reader.handle_mouse(&mouse);
             return self.reader_action(action);
+        }
+        if self.dialog.is_some() {
+            return DashboardEffect::None;
         }
         if let Some(modal) = self.quota_modal.as_mut() {
             return match modal.handle_mouse(mouse, &self.hits) {
@@ -2203,6 +2238,9 @@ impl FoundryDashboard {
                 alert: base.fg(palette.yellow),
             };
             reader.render(area, buf, &theme);
+        }
+        if let Some(dialog) = &self.dialog {
+            dialog.render(area, buf, &palette);
         }
     }
 }

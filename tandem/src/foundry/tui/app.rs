@@ -596,6 +596,12 @@ impl FoundryApp {
                 }
                 self.say(LineKind::Alert, &text);
             }
+            Reply::ConfirmApproval {
+                label, findings, ..
+            } => self.say(
+                LineKind::Alert,
+                &format!("{label} has {findings} open finding(s); nothing was approved."),
+            ),
             Reply::ConfirmForceMerge { pr_id, evidence } => {
                 self.modal = Some(ForceMergeModal::new(pr_id, evidence));
                 self.touch(&[Region::Chat]);

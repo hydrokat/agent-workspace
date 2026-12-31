@@ -10,7 +10,7 @@ use super::protocol::{ERR_INTERNAL, ERR_INVALID_PARAMS};
 use super::tools::{MAX_TOOL_OUTPUT_CHARS, err_json, ok_json, parse_args};
 use crate::factory::redact::RedactContext;
 use crate::foundry::forge::{Check, ForgeError, MergeState, ReviewDecision, summarize};
-use crate::foundry::orchestrator::merge::record_merged;
+use crate::foundry::orchestrator::merge::{approve, record_merged};
 use crate::foundry::store::FoundryDb;
 use crate::foundry::store::models::{
     Actor, ActorKind, PrState, PullRequestRecord, ReviewCycleRecord, ReviewVerdict,
@@ -296,7 +296,7 @@ pub async fn call_tool_with_gate<D: FoundryDb>(
             if let Some(denied) = require_user_actor(&actor, redaction, "foundry_pr_approve") {
                 return Ok(denied);
             }
-            let Some(mut pr) = repo
+            let Some(pr) = repo
                 .get::<PullRequestRecord>(&args.id)
                 .await
                 .map_err(internal)?
@@ -312,12 +312,17 @@ pub async fn call_tool_with_gate<D: FoundryDb>(
                     redaction,
                 ));
             }
-            pr.review_status = "APPROVED".to_string();
-            repo.put(pr.clone()).await.map_err(internal)?;
-            let _ = repo
-                .audit(actor, "foundry.pr.approve", &pr.id, json!({}))
-                .await;
-            Ok(ok_json(json!({ "pr": with_id(&pr) }), redaction))
+            approve(repo, &pr.id, &pr.head_sha, actor)
+                .await
+                .map_err(internal)?;
+            let pr = repo
+                .get::<PullRequestRecord>(&args.id)
+                .await
+                .map_err(internal)?;
+            Ok(ok_json(
+                json!({ "pr": pr.as_ref().map(with_id) }),
+                redaction,
+            ))
         }
         "foundry_pr_merge" => {
             let args: MergeArgs = parse_args(raw_args)?;
