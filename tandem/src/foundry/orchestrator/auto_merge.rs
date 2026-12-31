@@ -348,8 +348,9 @@ async fn merge<D: FoundryDb>(
         return Ok(false);
     };
     let head = evidence.head_sha.clone();
-    // The check took a while: a pause or a cancel may have come meanwhile.
+    // The check took a while: a pause, a cancel or a question may have come meanwhile.
     if waiting(repo, task, &pull.id, Some(&head)).await?.is_some()
+        || asked(repo, &task.id).await?
         || tried(repo, &pull.id, &head).await?.is_some()
         || !is_on(repo, factory_dir).await
     {

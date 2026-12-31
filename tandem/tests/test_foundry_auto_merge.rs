@@ -919,31 +919,8 @@ async fn requests_of_a_sprint_that_is_not_running_are_left_to_the_user() {
 #[tokio::test]
 async fn a_question_an_agent_is_working_on_still_holds_the_merge() {
     let desk = desk().await;
-    desk.repo
-        .put(QuestionRecord {
-            id: "question-1".into(),
-            sprint: None,
-            task: Some(TASK.into()),
-            kind: QuestionKind::Decision,
-            prompt: "Which one?".into(),
-            options: Vec::new(),
-            answer: Some("A suggestion".into()),
-            kb_checked_paths: Vec::new(),
-            kb_vagueness_reason: None,
-            status: QuestionStatus::Processing,
-            actor: Actor {
-                kind: ActorKind::System,
-                id: "delivery".into(),
-            },
-            severity: None,
-            progress_pct: 10,
-            resolved_at: None,
-            repo_id: None,
-            room_id: None,
-            priority: None,
-        })
-        .await
-        .unwrap();
+    let working = question(QuestionStatus::Processing);
+    desk.repo.put(working).await.unwrap();
 
     desk.waits(Some("question about it is open")).await;
 }
@@ -979,18 +956,57 @@ async fn a_cancelled_sprint_keeps_its_requests_for_the_user_also_when_it_runs_ag
     }
 }
 
-/// Pauses the Foundry during a check made once `armed`.
-struct PausesMeanwhile {
+fn question(status: QuestionStatus) -> QuestionRecord {
+    QuestionRecord {
+        id: "question-1".into(),
+        sprint: None,
+        task: Some(TASK.into()),
+        kind: QuestionKind::Decision,
+        prompt: "Which one?".into(),
+        options: Vec::new(),
+        answer: None,
+        kb_checked_paths: Vec::new(),
+        kb_vagueness_reason: None,
+        status,
+        actor: Actor {
+            kind: ActorKind::System,
+            id: "delivery".into(),
+        },
+        severity: None,
+        progress_pct: 0,
+        resolved_at: None,
+        repo_id: None,
+        room_id: None,
+        priority: None,
+    }
+}
+
+/// What arrives while a check runs.
+#[derive(Debug, Clone, Copy)]
+enum Arrives {
+    Pause,
+    Question,
+}
+
+/// A forge whose check, once `armed`, takes long enough for something to arrive.
+struct Meanwhile {
     forge: Arc<MockForge>,
     repo: Repo<FakeFoundryDb>,
     runtime: tokio::runtime::Handle,
     armed: AtomicBool,
+    arrives: Arrives,
 }
 
-impl MergeProbe for PausesMeanwhile {
+impl MergeProbe for Meanwhile {
     fn merge_state(&self, pr: u64) -> Result<MergeState, ForgeError> {
         if self.armed.load(Ordering::SeqCst) {
-            self.runtime.block_on(self.repo.put(running(true))).unwrap();
+            let arrived = async {
+                match self.arrives {
+                    Arrives::Pause => self.repo.put(running(true)).await,
+                    Arrives::Question => self.repo.put(question(QuestionStatus::Pending)).await,
+                }
+            };
+            self.runtime.block_on(arrived).unwrap();
         }
         MergeProbe::merge_state(&*self.forge, pr)
     }
@@ -1009,22 +1025,25 @@ impl MergeProbe for PausesMeanwhile {
 }
 
 #[tokio::test]
-async fn a_pause_during_the_last_check_stops_that_merge() {
-    let mut desk = desk().await;
-    let probe = Arc::new(PausesMeanwhile {
-        forge: desk.forge.clone(),
-        repo: desk.repo.clone(),
-        runtime: tokio::runtime::Handle::current(),
-        armed: AtomicBool::new(false),
-    });
-    let seam: Arc<dyn MergeProbe> = probe.clone();
-    desk.executor = desk
-        .executor
-        .with_probes(Arc::new(move |_, _| Some(seam.clone())));
-    let seen = desk.look().await;
-    probe.armed.store(true, Ordering::SeqCst);
+async fn a_pause_or_a_question_during_the_last_check_stops_that_merge() {
+    for arrives in [Arrives::Pause, Arrives::Question] {
+        let mut desk = desk().await;
+        let probe = Arc::new(Meanwhile {
+            forge: desk.forge.clone(),
+            repo: desk.repo.clone(),
+            runtime: tokio::runtime::Handle::current(),
+            armed: AtomicBool::new(false),
+            arrives,
+        });
+        let seam: Arc<dyn MergeProbe> = probe.clone();
+        desk.executor = desk
+            .executor
+            .with_probes(Arc::new(move |_, _| Some(seam.clone())));
+        let seen = desk.look().await;
+        probe.armed.store(true, Ordering::SeqCst);
 
-    desk.executor.auto_merge(&seen).await.unwrap();
+        desk.executor.auto_merge(&seen).await.unwrap();
 
-    assert_eq!(desk.merges(), 0);
+        assert_eq!(desk.merges(), 0, "{arrives:?}");
+    }
 }
