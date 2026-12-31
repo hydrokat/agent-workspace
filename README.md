@@ -553,6 +553,7 @@ lint = [["npm", "run", "lint"]]
 | `/activity` | what agents, CI and the host are doing |
 | `/logs <slot or @A1>`, `/inspect <slot>` | a worker's log |
 | `/abort` | drops the plan, or pauses the sprint |
+| `/cancel-sprint` | ends a running or stuck sprint and keeps its branches and requests |
 | `/settings` | sign-in, models, Gemini, auto-merge, budget and caps |
 | `/wake <dwarf>`, `/dismiss <dwarf>` | calls a dwarf back from its quarters, or sends it there |
 

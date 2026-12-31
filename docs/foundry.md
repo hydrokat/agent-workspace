@@ -646,6 +646,15 @@ request is not ready. No agent can do either: they work only from the dashboard'
 own keyboard. Every merge is recorded in the audit log, with the commit, the
 verdict and any gates you skipped.
 
+The dashboard's `PRS` tab has two buttons for the same thing. `[APPROVE]` records
+your own review of the request's current commit, which is the review `/merge`
+reads; it posts no approval on GitHub or GitLab. If the reviewer still has
+findings open on that commit, it says how many and asks for `CONFIRM` first. A
+new commit makes the approval outdated. `[MERGE]` runs the same check as `/merge`
+and merges only a **Ready** request; otherwise it says why. What the forge holds
+back, such as a required approval, stays held back. A request merged anywhere
+else, on the forge for one, also finishes its task.
+
 ### Auto-merge
 
 Auto-merge lets the Foundry merge its own requests without asking you each time. It
