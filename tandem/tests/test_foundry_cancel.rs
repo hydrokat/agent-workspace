@@ -320,6 +320,12 @@ async fn it_stops_the_agents_and_keeps_the_work() {
     }
     fx.repo.put(request(5, "t-002")).await.unwrap();
     fx.repo.put(question("q-1", "t-003")).await.unwrap();
+    let mut elsewhere = task("t-009", TaskStatus::BlockedUser);
+    elsewhere.sprint = Some("s-001-other".into());
+    fx.repo.put(elsewhere).await.unwrap();
+    let mut theirs = question("q-9", "t-009");
+    theirs.sprint = Some("s-001-other".into());
+    fx.repo.put(theirs).await.unwrap();
     fx.phase(FactoryStatus::ExecutingSprint, false).await;
     fx.agents.push_hold(vec![]);
     let running = fx.supervise();
@@ -345,6 +351,9 @@ async fn it_stops_the_agents_and_keeps_the_work() {
     assert_eq!(fx.status("t-004").await, TaskStatus::Merged);
     let asked: QuestionRecord = fx.repo.get("q-1").await.unwrap().unwrap();
     assert_eq!(asked.status, QuestionStatus::Dismissed);
+    assert_eq!(fx.status("t-009").await, TaskStatus::BlockedUser);
+    let theirs: QuestionRecord = fx.repo.get("q-9").await.unwrap().unwrap();
+    assert_eq!(theirs.status, QuestionStatus::Pending, "another sprint's");
     let open: PullRequestRecord = fx.repo.get("pr-5").await.unwrap().unwrap();
     assert_eq!(open.state, PrState::Open);
     assert!(worktree.is_dir(), "the worktree is kept");
@@ -590,4 +599,38 @@ async fn the_command_asks_first_and_then_says_what_was_kept() {
     );
     assert!(said.contains("/plan p-001-demo, then /build"), "{said}");
     assert_eq!(fx.state().await.status, FactoryStatus::Idle);
+}
+
+#[tokio::test]
+async fn an_agent_terminal_cannot_cancel_and_the_try_is_recorded() {
+    let fx = fixture().await;
+    fx.phase(FactoryStatus::ExecutingSprint, false).await;
+    let sync = Arc::new(MarkdownSync::new(fx.repo.clone(), &fx.root));
+    let executor = Executor::with_agents(
+        fx.repo.clone(),
+        sync,
+        fx.root.clone(),
+        Arc::new(fx.agents.clone()),
+    )
+    .with_env(Arc::new(|name| {
+        (name == "TANDEM_ROLE").then(|| "worker".to_string())
+    }))
+    .with_pane_role(Arc::new(|_| None));
+
+    let refused = executor
+        .execute(Action::CancelSprint { confirmed: true })
+        .await;
+
+    assert!(
+        matches!(refused.as_slice(), [Reply::Failed(_)]),
+        "{refused:?}"
+    );
+    let state = fx.state().await;
+    assert_eq!(state.status, FactoryStatus::ExecutingSprint);
+    assert!(!state.paused);
+    let audits: Vec<AuditRecord> = fx.repo.list().await.unwrap();
+    assert!(
+        audits.iter().any(|a| a.action == "sprint.cancel_denied"),
+        "{audits:?}"
+    );
 }
