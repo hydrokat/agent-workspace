@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::TempDir;
 use tandem::foundry::config::FactoryConfig;
 use tandem::foundry::forge::mock::MockForge;
-use tandem::foundry::forge::{Check, MergeState, Mergeable, ReviewDecision};
+use tandem::foundry::forge::{Check, ForgeError, MergeState, Mergeable, ReviewDecision};
 use tandem::foundry::orchestrator::merge::MergeProbe;
 use tandem::foundry::orchestrator::pr_status::{PrStatus, StatusPoller};
 use tandem::foundry::runner::settings::Confirmation;
@@ -946,4 +946,85 @@ async fn a_question_an_agent_is_working_on_still_holds_the_merge() {
         .unwrap();
 
     desk.waits(Some("question about it is open")).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_sprint_keeps_its_requests_for_the_user_also_when_it_runs_again() {
+    let desk = desk().await;
+    let cancelled = desk
+        .executor
+        .execute(Action::CancelSprint { confirmed: true })
+        .await;
+    assert!(matches!(&cancelled[..], [Reply::Said(_)]), "{cancelled:?}");
+
+    // The sprint built again, then the task moved to another one that runs.
+    for sprint in ["s-001-demo", "s-002-other"] {
+        let mut task: TaskRecord = desk.repo.get(TASK).await.unwrap().unwrap();
+        task.sprint = Some(sprint.into());
+        desk.repo.put(task).await.unwrap();
+        let state = FactoryState {
+            current_sprint: Some(sprint.into()),
+            ..running(false)
+        };
+        desk.repo.put(state).await.unwrap();
+
+        let held = desk.held().await;
+
+        assert_eq!(
+            held,
+            ["PR #42 (3f2a91c) was not merged automatically: its sprint was cancelled."],
+            "{sprint}"
+        );
+        assert_eq!(desk.merges(), 0);
+    }
+}
+
+/// Pauses the Foundry during a check made once `armed`.
+struct PausesMeanwhile {
+    forge: Arc<MockForge>,
+    repo: Repo<FakeFoundryDb>,
+    runtime: tokio::runtime::Handle,
+    armed: AtomicBool,
+}
+
+impl MergeProbe for PausesMeanwhile {
+    fn merge_state(&self, pr: u64) -> Result<MergeState, ForgeError> {
+        if self.armed.load(Ordering::SeqCst) {
+            self.runtime.block_on(self.repo.put(running(true))).unwrap();
+        }
+        MergeProbe::merge_state(&*self.forge, pr)
+    }
+
+    fn list_checks(&self, head: &str) -> Result<Vec<Check>, ForgeError> {
+        MergeProbe::list_checks(&*self.forge, head)
+    }
+
+    fn rerun_failed_ci(&self, head: &str) -> Result<usize, ForgeError> {
+        MergeProbe::rerun_failed_ci(&*self.forge, head)
+    }
+
+    fn fetch_failed_ci_logs(&self, head: &str) -> Result<String, ForgeError> {
+        MergeProbe::fetch_failed_ci_logs(&*self.forge, head)
+    }
+}
+
+#[tokio::test]
+async fn a_pause_during_the_last_check_stops_that_merge() {
+    let mut desk = desk().await;
+    let probe = Arc::new(PausesMeanwhile {
+        forge: desk.forge.clone(),
+        repo: desk.repo.clone(),
+        runtime: tokio::runtime::Handle::current(),
+        armed: AtomicBool::new(false),
+    });
+    let seam: Arc<dyn MergeProbe> = probe.clone();
+    desk.executor = desk
+        .executor
+        .with_probes(Arc::new(move |_, _| Some(seam.clone())));
+    let seen = desk.look().await;
+    probe.armed.store(true, Ordering::SeqCst);
+
+    desk.executor.auto_merge(&seen).await.unwrap();
+
+    assert_eq!(desk.merges(), 0);
 }

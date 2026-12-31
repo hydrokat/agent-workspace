@@ -24,7 +24,7 @@ Gets a stuck Foundry sprint moving: merges made anywhere finish their tasks, `[A
 
 ### Security
 
-- **Auto-merge holds (Version impact: Minor)**: it merges only requests of the running sprint, so cancelling a sprint does not release its open requests to it. A question an agent has only suggested an answer to still holds the merge. Agents can no longer resolve or delete a question that holds a merge, or set a task to `MERGE_READY` or `MERGED` through the MCP tools.
+- **Auto-merge holds (Version impact: Minor)**: it merges only requests of the running sprint, and never a commit that a cancelled sprint left open, also when the sprint is built again. A question an agent has only suggested an answer to still holds the merge. Agents can no longer resolve or delete a question that holds a merge, or set a task to `MERGE_READY` or `MERGED` through the MCP tools.
 - **Dashboard settings from an agent's terminal**: turning auto-merge on, other settings, pausing and task status changes are refused and recorded, as commands already were.
 - **`[APPROVE]`** asks before it approves a commit the screen has not shown or nothing has reviewed.
 

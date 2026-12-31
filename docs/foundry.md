@@ -677,8 +677,8 @@ command to use:
 - a merge the forge did not confirm. It is tried once for each commit.
 
 It never skips a gate. It merges only requests of the sprint that is running, so
-nothing is merged while the sprint is paused, and what a cancelled sprint leaves
-open is yours to merge. Agents cannot resolve a question that holds a merge, or
+nothing is merged while the sprint is paused. What a cancelled sprint leaves open
+stays yours to merge, also after you build that sprint again. Agents cannot resolve a question that holds a merge, or
 set a task to `MERGE_READY` or `MERGED`. Turning it off takes effect at once.
 
 ### Merge-ability and activity

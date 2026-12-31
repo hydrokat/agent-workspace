@@ -71,6 +71,45 @@ fn attempt_id(pull: &str, head: &str) -> String {
     format!("auto-merge:{pull}:{head}")
 }
 
+fn kept_id(pull: &str, head: &str) -> String {
+    format!("auto-merge-kept:{pull}:{head}")
+}
+
+/// The record a cancel writes so that `head` stays the user's to merge, whatever
+/// sprint runs later.
+pub(super) fn kept_record(pull: &str, head: &str, actor: &Actor, at: f64) -> AuditRecord {
+    AuditRecord {
+        id: kept_id(pull, head),
+        at,
+        actor: actor.clone(),
+        action: "auto-merge.kept".to_string(),
+        subject: pull.to_string(),
+        details: json!({ "head": head }),
+    }
+}
+
+/// Why a request of `task` is left alone however ready it is.
+async fn waiting<D: FoundryDb>(
+    repo: &Repo<D>,
+    task: &TaskRecord,
+    pull: &str,
+    head: Option<&str>,
+) -> Result<Option<&'static str>, MergeCheckError> {
+    let state = repo.get::<FactoryState>(FACTORY_STATE_ID).await;
+    let state = state.map_err(storage)?.unwrap_or_default();
+    if task.sprint.is_none() || task.sprint != state.current_sprint {
+        return Ok(Some("its sprint is not running."));
+    }
+    if state.paused {
+        return Ok(Some("the Foundry is paused."));
+    }
+    let Some(head) = head else {
+        return Ok(None);
+    };
+    let kept = repo.get::<AuditRecord>(&kept_id(pull, head)).await;
+    Ok(kept.map_err(storage)?.map(|_| "its sprint was cancelled."))
+}
+
 /// When the commit was tried, if it was.
 async fn tried<D: FoundryDb>(
     repo: &Repo<D>,
@@ -235,8 +274,6 @@ pub async fn step<D: FoundryDb>(
     if !is_on(repo, factory_dir).await {
         return Ok(held);
     }
-    let state = repo.get::<FactoryState>(FACTORY_STATE_ID).await;
-    let state = state.map_err(storage)?.unwrap_or_default();
     let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
     let reviewed: BTreeSet<&str> = cycles.iter().map(|c| c.pull_request.as_str()).collect();
     for (task, pull) in &ready {
@@ -248,14 +285,12 @@ pub async fn step<D: FoundryDb>(
         let Some(status) = seen.get(&pull.id).filter(|s| !s.unavailable) else {
             continue;
         };
-        // What a cancelled sprint leaves behind is the user's to merge.
-        let waiting = if task.sprint.is_none() || task.sprint != state.current_sprint {
-            Some("its sprint is not running.")
-        } else {
-            state.paused.then_some("the Foundry is paused.")
+        let head = match &status.verdict {
+            Some(Readiness::Ready { evidence }) => Some(evidence.head_sha.as_str()),
+            _ => None,
         };
-        if let Some(why) = waiting {
-            if matches!(status.verdict, Some(Readiness::Ready { .. })) {
+        if let Some(why) = waiting(repo, task, &pull.id, head).await? {
+            if head.is_some() {
                 held.push(not_merged(pull, why));
             }
             continue;
@@ -313,7 +348,11 @@ async fn merge<D: FoundryDb>(
         return Ok(false);
     };
     let head = evidence.head_sha.clone();
-    if tried(repo, &pull.id, &head).await?.is_some() || !is_on(repo, factory_dir).await {
+    // The check took a while: a pause or a cancel may have come meanwhile.
+    if waiting(repo, task, &pull.id, Some(&head)).await?.is_some()
+        || tried(repo, &pull.id, &head).await?.is_some()
+        || !is_on(repo, factory_dir).await
+    {
         return Ok(false);
     }
     let target = MergeTarget {

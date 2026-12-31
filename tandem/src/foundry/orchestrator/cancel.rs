@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::time::{Instant, sleep, timeout_at};
 
+use super::auto_merge::kept_record;
 use super::merge::request_label;
 use super::state_machine::{OrchestratorError, TransitionCommand};
 use super::supervisor::release_slot;
@@ -262,6 +263,7 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
     }
 
     let now = Sprint::read(repo, &before.id).await?;
+    let cycles: Vec<ReviewCycleRecord> = repo.list().await.map_err(storage)?;
     let mut records = Vec::new();
     let mut queued = Vec::new();
     for task in &now.tasks {
@@ -277,6 +279,25 @@ pub async fn cancel_sprint<D: FoundryDb, R: AgentRunner + 'static>(
             let mut task = task.clone();
             task.status = status;
             records.push(repo.upsert_write(task).map_err(storage)?);
+        }
+        if matches!(status, TaskStatus::Queued | TaskStatus::Merged) {
+            continue;
+        }
+        // Auto-merge never takes back a commit the cancel left to the user.
+        for pull in now
+            .requests
+            .iter()
+            .filter(|p| p.task.as_ref() == Some(&task.id))
+        {
+            let reviewed = cycles.iter().filter(|c| c.pull_request == pull.id);
+            let heads: BTreeSet<&str> = reviewed
+                .map(|c| c.head_sha.as_str())
+                .chain([pull.head_sha.as_str()])
+                .collect();
+            for head in heads {
+                let kept = kept_record(&pull.id, head, &actor, repo.now());
+                records.push(repo.upsert_write(kept).map_err(storage)?);
+            }
         }
     }
     let ids: BTreeSet<&str> = now.tasks.iter().map(|t| t.id.as_str()).collect();
