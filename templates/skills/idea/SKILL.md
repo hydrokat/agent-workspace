@@ -74,6 +74,8 @@ python3 .agents/skills/factory-orchestrator/scripts/factory.py --idea "<idea_id>
 
 ## Step 3: Gate
 
+In Classic Mode, first record the idea as Step 4 describes, so that a stopped or declined idea is listed too.
+
 Run the gate policy script:
 
 ```bash
@@ -98,7 +100,9 @@ If `--stage feasibility` was requested, stop here and emit `idea_result` with st
 
 ### Classic Mode (`mode == "classic"`)
 
-Invoke `/spec-planner` with:
+**Record the idea** (before the gate in Step 3), so it shows in the Ideas tab of tandem mode: call `foundry_idea_create` with a short title and the idea text, then `foundry_idea_update` with the returned id, `feasibility_path`, `verdict` and `effort`. If `foundry_idea_list` already has an idea with the same title, update that one. If these tools or the workspace store are unavailable, say so and go on.
+
+Then invoke `/spec-planner` with:
 - the idea text,
 - the saved feasibility report path, and
 - the report's **Recommended** approach (plus caveats as assumptions when applicable).
