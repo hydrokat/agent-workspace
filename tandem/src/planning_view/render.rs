@@ -29,6 +29,7 @@ impl PlanningApp {
         self.btn_reload_hit = None;
         self.btn_delete_hit = None;
         if area.height < 6 || area.width < 28 {
+            self.confirming = None;
             buf.set_string(
                 area.x,
                 area.y,

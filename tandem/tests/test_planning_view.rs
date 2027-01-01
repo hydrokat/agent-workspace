@@ -452,6 +452,15 @@ fn d_deletes_an_idea_only_after_y() {
     assert_eq!(*deleted.lock().unwrap(), ["ideas/idea-1"]);
     assert!(app.confirming.is_none());
 
+    app.handle_key(&key(KeyCode::Char('d')));
+    draw(&mut app, 20, 4);
+    app.handle_key(&key(KeyCode::Char('y')));
+    assert_eq!(
+        deleted.lock().unwrap().len(),
+        1,
+        "a pane too small to ask must not delete"
+    );
+
     app.deleter = Arc::new(|_| Err("it is kept".into()));
     app.handle_key(&key(KeyCode::Char('d')));
     app.handle_key(&key(KeyCode::Char('y')));
