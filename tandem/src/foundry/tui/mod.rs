@@ -1327,7 +1327,9 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
     };
 
-    use crate::planning_view::texts::{TextTarget, comment_text, open_text, save_text};
+    use crate::planning_view::texts::{
+        TextTarget, comment_idea, comment_text, open_text, save_text,
+    };
 
     use self::dashboard::{DASHBOARD_TICK, DashboardEffect, FoundryDashboard};
     use self::telemetry::TelemetrySampler;
@@ -1694,7 +1696,7 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                         dash.report(execute_tui_update_idea(&repo, &id, title, text).await);
                     }
                     DashboardEffect::CommentIdea { id, text } => {
-                        dash.report(comment_idea(&repo, &id, text).await);
+                        dash.report(comment_idea(&repo, &id, text, dashboard_user_actor()).await);
                     }
                     DashboardEffect::OpenText(target) => {
                         let result = open_text(workspace, &repo, &target).await;
@@ -1707,7 +1709,11 @@ async fn serve_dashboard(workspace: &Path, reduced_motion: bool) -> Result<(), F
                     }
                     DashboardEffect::CommentText { target, text } => {
                         let kept = match &target {
-                            TextTarget::Idea(id) => comment_idea(&repo, id, text).await.map(|_| ()),
+                            TextTarget::Idea(id) => {
+                                comment_idea(&repo, id, text, dashboard_user_actor())
+                                    .await
+                                    .map(|_| ())
+                            }
                             _ => comment_text(workspace, &repo, &target, &text).await,
                         };
                         let result = match kept {
@@ -2363,55 +2369,6 @@ async fn execute_tui_update_idea<D: FoundryDb>(
 
 /// Adds the user's comment to an idea. Both results are messages for the user.
 #[cfg(unix)]
-async fn comment_idea<D: FoundryDb>(
-    repo: &Repo<D>,
-    id: &str,
-    text: String,
-) -> Result<String, String> {
-    let text = crate::sanitize::clean(&text).trim().to_string();
-    if text.is_empty() || text.chars().count() > MAX_COMMENT_TEXT {
-        return Err(format!(
-            "Comment must be 1..={MAX_COMMENT_TEXT} characters."
-        ));
-    }
-    let actor = dashboard_user_actor();
-    let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
-    let comment = IdeaComment {
-        id: comment_id.clone(),
-        author: actor.clone(),
-        text,
-        created_at: repo.now(),
-    };
-    let mut limit_reached = false;
-    match repo
-        .update::<IdeaRecord>(id, |idea| {
-            if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
-                limit_reached = true;
-                return;
-            }
-            idea.comments.push(comment.clone());
-        })
-        .await
-    {
-        Ok(Some(_)) if limit_reached => Err(format!(
-            "Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit."
-        )),
-        Ok(Some(_)) => {
-            let _ = repo
-                .audit(
-                    actor,
-                    "foundry.idea.comment",
-                    id,
-                    json!({ "comment_id": comment_id }),
-                )
-                .await;
-            Ok(format!("Comment added to {id}."))
-        }
-        Ok(None) => Err(format!("Idea {id} not found.")),
-        Err(err) => Err(format!("Failed to comment on {id}: {err}")),
-    }
-}
-
 #[cfg(unix)]
 async fn execute_tui_delete_idea<D: FoundryDb>(repo: &Repo<D>, id: &str) -> Result<String, String> {
     match repo.get::<IdeaRecord>(id).await {

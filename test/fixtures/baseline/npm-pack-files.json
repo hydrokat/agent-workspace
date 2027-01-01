@@ -550,6 +550,7 @@
   "tandem/src/planning/waves.rs",
   "tandem/src/planning_view/app.rs",
   "tandem/src/planning_view/data.rs",
+  "tandem/src/planning_view/delete.rs",
   "tandem/src/planning_view/mod.rs",
   "tandem/src/planning_view/render.rs",
   "tandem/src/planning_view/texts.rs",

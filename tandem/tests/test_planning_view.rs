@@ -10,10 +10,16 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tandem::coordination::store::CoordStore;
+use tandem::foundry::store::SurrealKvDb;
+use tandem::foundry::store::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
+use tandem::foundry::store::models::{
+    Actor, ActorKind, DocumentKind, DocumentMediaType, IdeaRecord,
+};
+use tandem::foundry::store::repo::Repo;
 use tandem::planning_view::PlanningApp;
 use tandem::planning_view::data::{
-    PlanningTab, append_review_comment, load_workspace, parse_review_comments, save_comment,
-    valid_planning_doc_id,
+    PlanningItem, PlanningSnapshot, PlanningTab, append_review_comment, load_stored,
+    load_workspace, parse_review_comments, save_comment, valid_planning_doc_id,
 };
 use tandem::sidebar::app::SidebarApp;
 use tandem::sidebar::model::SidebarRow;
@@ -271,4 +277,183 @@ fn the_detail_pane_wraps_and_stops_at_its_end() {
         app.handle_key(&key(KeyCode::PageDown));
     }
     assert!(draw(&mut app, 100, 12).contains("LASTWORD"));
+}
+
+#[test]
+fn ideas_and_feasibility_are_the_fourth_and_fifth_tabs() {
+    let dir = TempDir::new();
+    let mut app = open_app(dir.path());
+
+    app.handle_key(&key(KeyCode::Char('4')));
+    assert_eq!(app.tab, PlanningTab::Ideas);
+    app.handle_key(&key(KeyCode::Char('5')));
+    assert_eq!(app.tab, PlanningTab::Feasibility);
+    app.handle_key(&key(KeyCode::Tab));
+    assert_eq!(app.tab, PlanningTab::Sprints);
+    app.handle_key(&key(KeyCode::BackTab));
+    assert_eq!(app.tab, PlanningTab::Feasibility);
+
+    draw(&mut app, 100, 24);
+    assert_eq!(app.tab_hits.len(), 5);
+    let (hit, tab) = app.tab_hits[3];
+    app.handle_mouse(&MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.x,
+        row: hit.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.tab, tab);
+    assert_eq!(app.tab, PlanningTab::Ideas);
+}
+
+#[test]
+fn folder_mode_says_ideas_and_reports_need_the_store() {
+    let dir = TempDir::new();
+    let mut app = open_app(dir.path());
+    for tab in ['4', '5'] {
+        app.handle_key(&key(KeyCode::Char(tab)));
+        let screen = draw(&mut app, 100, 24);
+        assert!(screen.contains("Needs the workspace store."), "{screen}");
+    }
+}
+
+#[test]
+fn five_tabs_stay_reachable_in_a_narrow_pane() {
+    let dir = TempDir::new();
+    let mut app = open_app(dir.path());
+    for width in [100, 60, 40] {
+        app.handle_key(&key(KeyCode::Char('5')));
+        let screen = draw(&mut app, width, 24);
+        assert!(screen.contains("[5 Feasibility"), "{width}: {screen}");
+        assert_eq!(app.tab_hits.len(), 5, "{width}");
+        let (last, _) = app.tab_hits[4];
+        assert!(last.x + last.width <= width, "{width}: {screen}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_store_lists_ideas_newest_first_and_reports_by_name() {
+    let dir = TempDir::new();
+    let repo = Repo::new(Arc::new(SurrealKvDb::open(dir.path()).await.unwrap()));
+    for (id, title, created) in [("idea-1", "Old", 1.0), ("idea-2", "New \u{1b}[31m", 2.0)] {
+        let idea: IdeaRecord = serde_json::from_value(serde_json::json!({
+            "title": title, "text": "text", "status": "ASSESSED", "feasibility_path": null,
+            "verdict": null, "options": [], "chosen_option": null, "spec": null,
+            "comments": [{ "id": "c", "author": { "kind": "user", "id": "ana" }, "text": "hm", "created_at": 1.0 }],
+            "actor": { "kind": "user", "id": "ana" }, "created_at": created
+        }))
+        .unwrap();
+        repo.put(IdeaRecord {
+            id: id.into(),
+            ..idea
+        })
+        .await
+        .unwrap();
+    }
+    let docs = DocumentStore::new(repo.clone());
+    for (name, body) in [
+        (
+            "b-export",
+            "# Feasibility: Export\n<!-- feasibility: {\"verdict\": \"needs-spike\", \"effort\": \"M\"} -->\n",
+        ),
+        (
+            "a-dark",
+            "no heading\n\n## Review Comments\n\n- keep it small\n",
+        ),
+    ] {
+        docs.put(
+            DocWriteOp {
+                id: format!("specs/feasibility/{name}.md"),
+                kind: DocumentKind::Other,
+                media_type: DocumentMediaType::Markdown,
+                body: body.into(),
+                meta: serde_json::json!({}),
+                expected: ExpectedRevision::New,
+            },
+            Actor {
+                kind: ActorKind::Agent,
+                id: "agent".into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let snap = load_stored(&repo).await.unwrap();
+    assert!(snap.store_mode);
+    let ideas: Vec<_> = snap.ideas.iter().map(|i| i.doc_id.as_str()).collect();
+    assert_eq!(ideas, ["ideas/idea-2", "ideas/idea-1"]);
+    assert!(snap.ideas[0].title.starts_with("New"));
+    assert!(!snap.ideas[0].title.contains('\u{1b}'));
+    assert_eq!(snap.ideas[0].status, "ASSESSED");
+    assert_eq!(snap.ideas[0].comments, ["ana: hm"]);
+
+    let reports: Vec<_> = snap.feasibility.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(reports, ["a-dark", "Feasibility: Export"]);
+    assert_eq!(snap.feasibility[0].status, "no verdict");
+    assert_eq!(snap.feasibility[0].comments, ["keep it small"]);
+    assert_eq!(snap.feasibility[1].status, "needs-spike");
+}
+
+#[test]
+fn d_deletes_an_idea_only_after_y() {
+    let dir = TempDir::new();
+    let item = PlanningItem {
+        tab: PlanningTab::Ideas,
+        id: "idea-1".into(),
+        title: "Dark mode".into(),
+        status: "INBOX".into(),
+        subtitle: "idea-1".into(),
+        doc_id: "ideas/idea-1".into(),
+        body: "text".into(),
+        comments: Vec::new(),
+    };
+    let snapshot = PlanningSnapshot {
+        ideas: vec![item],
+        store_mode: true,
+        ..PlanningSnapshot::default()
+    };
+    let mut app = PlanningApp::with_io(
+        dir.path().to_path_buf(),
+        Arc::new(move || Ok(snapshot.clone())),
+        Arc::new(|_, _| Ok(())),
+    );
+    let deleted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = deleted.clone();
+    app.deleter = Arc::new(move |item| {
+        log.lock().unwrap().push(item.doc_id.clone());
+        Ok(())
+    });
+
+    app.handle_key(&key(KeyCode::Char('d')));
+    assert!(app.confirming.is_none(), "the sprints tab has no delete");
+
+    app.handle_key(&key(KeyCode::Char('4')));
+    assert!(draw(&mut app, 100, 24).contains("[d Delete]"));
+    app.handle_key(&key(KeyCode::Char('d')));
+    let screen = draw(&mut app, 100, 24);
+    assert!(
+        screen.contains("Delete idea \"Dark mode\"? y delete · n keep"),
+        "{screen}"
+    );
+    for keep in [
+        KeyCode::Char('n'),
+        KeyCode::Esc,
+        KeyCode::Enter,
+        KeyCode::Char('q'),
+    ] {
+        app.handle_key(&key(keep));
+        assert!(app.confirming.is_none() && !app.should_quit());
+        app.handle_key(&key(KeyCode::Char('d')));
+    }
+    assert!(deleted.lock().unwrap().is_empty());
+
+    app.handle_key(&key(KeyCode::Char('y')));
+    assert_eq!(*deleted.lock().unwrap(), ["ideas/idea-1"]);
+    assert!(app.confirming.is_none());
+
+    app.deleter = Arc::new(|_| Err("it is kept".into()));
+    app.handle_key(&key(KeyCode::Char('d')));
+    app.handle_key(&key(KeyCode::Char('y')));
+    assert!(draw(&mut app, 100, 24).contains("it is kept"));
 }

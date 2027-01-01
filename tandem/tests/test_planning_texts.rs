@@ -9,9 +9,11 @@ use tandem::foundry::store::SurrealKvDb;
 use tandem::foundry::store::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
 use tandem::foundry::store::models::*;
 use tandem::foundry::store::repo::Repo;
+use tandem::planning_view::data::{PlanningItem, comment_stored, load_stored};
+use tandem::planning_view::delete::delete_item;
 use tandem::planning_view::texts::{
-    SaveOutcome, TextTarget, comment_text, open_document, open_file, open_text, save_document,
-    save_file, save_text,
+    SaveOutcome, TextTarget, comment_text, open_document, open_file, open_stored, open_text,
+    save_document, save_file, save_item, save_text,
 };
 use tandem::ui::reader::Editable;
 
@@ -285,10 +287,10 @@ fn a_workspace_file_is_saved_only_over_the_text_that_was_opened() {
     write(&ws, "one\r\ntwo\r\n");
     let doc = open_document(&ws, TASK).unwrap();
     assert_eq!(doc.body, "one\ntwo\n");
-    saved(save_document(&ws, TASK, "one\ntwo\nthree\n", &doc.version).unwrap());
+    saved(save_document(&ws, TASK, "", "one\ntwo\nthree\n", &doc.version).unwrap());
     let bytes = std::fs::read_to_string(ws.join(TASK)).unwrap();
     assert_eq!(bytes, "one\r\ntwo\r\nthree\r\n");
-    let newer = conflict(save_document(&ws, TASK, "lost?", &doc.version).unwrap());
+    let newer = conflict(save_document(&ws, TASK, "", "lost?", &doc.version).unwrap());
     assert_eq!(newer.body, "one\ntwo\nthree\n");
     assert_eq!(std::fs::read_to_string(ws.join(TASK)).unwrap(), bytes);
 }
@@ -323,4 +325,271 @@ fn paths_outside_the_plans_and_links_are_refused() {
         assert!(save_file(&ws, id, "x", "v").is_err(), "{id} was saved");
     }
     assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+}
+
+const REPORT: &str = "specs/feasibility/dark.md";
+const VERDICT: &str = "# Feasibility: Dark\n<!-- feasibility: {\"verdict\": \"feasible\", \"effort\": \"S\"} -->\n\nBody\n";
+
+async fn put_report(repo: &Repo<SurrealKvDb>, id: &str, body: &str) {
+    DocumentStore::new(repo.clone())
+        .put(
+            DocWriteOp {
+                id: id.into(),
+                kind: DocumentKind::Other,
+                media_type: DocumentMediaType::Markdown,
+                body: body.into(),
+                meta: json!({ "kept": true }),
+                expected: ExpectedRevision::Any,
+            },
+            agent(),
+        )
+        .await
+        .unwrap();
+}
+
+async fn put_idea(repo: &Repo<SurrealKvDb>, text: &str) {
+    let idea: IdeaRecord = serde_json::from_value(json!({
+        "title": "Idea", "text": text, "status": "INBOX", "feasibility_path": null,
+        "verdict": null, "options": [], "chosen_option": null, "spec": null,
+        "actor": { "kind": "user", "id": "ana" }, "created_at": 1.0
+    }))
+    .unwrap();
+    repo.put(IdeaRecord {
+        id: "idea-1".into(),
+        ..idea
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_opens_comments_on_and_edits_an_idea() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_idea(&repo, "text\n").await;
+
+    let opened = open_stored(&repo, "ideas/idea-1").await.unwrap();
+    assert_eq!(opened.title, "Idea");
+    comment_stored(&repo, "ideas/idea-1", "keep it small", "now")
+        .await
+        .unwrap();
+    assert!(
+        comment_stored(&repo, "ideas/idea-1", &"x".repeat(2001), "now")
+            .await
+            .is_err()
+    );
+
+    let after = saved(
+        save_item(&repo, "ideas/idea-1", "New", "more\n", &opened.version)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        (after.title.as_str(), after.body.as_str()),
+        ("New", "more\n")
+    );
+    assert_eq!(after.comments.len(), 1);
+    assert!(after.comments[0].ends_with(": keep it small"));
+    let stale = conflict(
+        save_item(&repo, "ideas/idea-1", "Old", "x", &opened.version)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(stale.title, "New");
+
+    let audits: Vec<AuditRecord> = repo.list().await.unwrap();
+    for action in ["foundry.idea.comment", "foundry.idea.update"] {
+        let audit = audits.iter().find(|a| a.action == action).unwrap();
+        assert_eq!(audit.actor.kind, ActorKind::User, "{action}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_is_commented_on_and_edited_without_losing_its_verdict() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_report(&repo, REPORT, VERDICT).await;
+
+    let opened = open_stored(&repo, REPORT).await.unwrap();
+    assert_eq!(opened.heading, "FEASIBILITY dark · rev 1");
+    comment_stored(&repo, REPORT, "check mobile", "now")
+        .await
+        .unwrap();
+    let commented = open_stored(&repo, REPORT).await.unwrap();
+    assert!(commented.body.contains("(user, open): check mobile"));
+
+    conflict(
+        save_item(&repo, REPORT, "", "stale", &opened.version)
+            .await
+            .unwrap(),
+    );
+    for broken in [
+        "# Feasibility: Dark\n",
+        "<!-- feasibility: {\"verdict\": \"maybe\", \"effort\": \"S\"} -->\n",
+    ] {
+        let reason = save_item(&repo, REPORT, "", broken, &commented.version)
+            .await
+            .unwrap_err();
+        assert!(reason.contains("verdict line"), "{reason}");
+    }
+    let edited = format!("{}more\n", commented.body);
+    saved(
+        save_item(&repo, REPORT, "", &edited, &commented.version)
+            .await
+            .unwrap(),
+    );
+    let record = DocumentStore::new(repo.clone())
+        .get(REPORT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.kind, DocumentKind::Other);
+    assert_eq!(record.meta, json!({ "kept": true }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hidden_parts_are_read_only_and_other_paths_are_refused() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_idea(&repo, "escape \u{1b}[31m").await;
+    let idea = open_stored(&repo, "ideas/idea-1").await.unwrap();
+    assert!(matches!(idea.editable, Editable::No(_)));
+
+    put_report(&repo, REPORT, &format!("token {TOKEN}\n")).await;
+    let report = open_stored(&repo, REPORT).await.unwrap();
+    assert!(!report.body.contains(TOKEN));
+    assert!(matches!(report.editable, Editable::No(_)));
+
+    assert!(
+        open_stored(&repo, "specs/feasibility/../../secret.md")
+            .await
+            .is_err()
+    );
+    assert!(open_stored(&repo, "ideas/idea-404").await.is_err());
+}
+
+async fn listed(repo: &Repo<SurrealKvDb>) -> (Option<PlanningItem>, Option<PlanningItem>) {
+    let snap = load_stored(repo).await.unwrap();
+    (
+        snap.ideas.first().cloned(),
+        snap.feasibility.first().cloned(),
+    )
+}
+
+async fn link(repo: &Repo<SurrealKvDb>, change: impl FnOnce(&mut IdeaRecord) + Send) {
+    repo.update::<IdeaRecord>("idea-1", change).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_idea_leaves_its_report_and_is_audited_as_the_user() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_idea(&repo, "text").await;
+    put_report(&repo, REPORT, VERDICT).await;
+    link(&repo, |i| i.feasibility_path = Some(REPORT.into())).await;
+
+    let (idea, _) = listed(&repo).await;
+    delete_item(&repo, &idea.unwrap()).await.unwrap();
+
+    let (idea, report) = listed(&repo).await;
+    assert!(idea.is_none() && report.is_some());
+    let audits: Vec<AuditRecord> = repo.list().await.unwrap();
+    let audit = audits
+        .iter()
+        .find(|a| a.action == "foundry.idea.delete")
+        .unwrap();
+    assert_eq!(audit.actor.kind, ActorKind::User);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_report_clears_the_link_and_verdict_of_its_idea() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_idea(&repo, "text").await;
+    put_report(&repo, REPORT, VERDICT).await;
+    link(&repo, |i| {
+        i.feasibility_path = Some(REPORT.into());
+        i.verdict = Some("feasible".into());
+    })
+    .await;
+
+    let (_, report) = listed(&repo).await;
+    delete_item(&repo, &report.unwrap()).await.unwrap();
+
+    let idea: IdeaRecord = repo.get("idea-1").await.unwrap().unwrap();
+    assert_eq!((idea.feasibility_path, idea.verdict), (None, None));
+    let store = DocumentStore::new(repo.clone());
+    assert!(store.get(REPORT).await.unwrap().is_none());
+    assert!(
+        store
+            .get_including_deleted(REPORT)
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted
+    );
+    let audits: Vec<AuditRecord> = repo.list().await.unwrap();
+    let audit = audits
+        .iter()
+        .find(|a| a.action == "feasibility.delete")
+        .unwrap();
+    assert_eq!(audit.actor.kind, ActorKind::User);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_is_refused_for_planned_changed_or_foreign_items() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_idea(&repo, "text").await;
+    put_report(&repo, REPORT, VERDICT).await;
+    put_doc(&repo, TASK, BODY).await;
+
+    let (idea, report) = listed(&repo).await;
+    let (idea, report) = (idea.unwrap(), report.unwrap());
+    comment_stored(&repo, "ideas/idea-1", "new", "now")
+        .await
+        .unwrap();
+    comment_stored(&repo, REPORT, "new", "now").await.unwrap();
+    for stale in [&idea, &report] {
+        let reason = delete_item(&repo, stale).await.unwrap_err();
+        assert!(reason.contains("changed"), "{reason}");
+    }
+
+    let plans: [fn(&mut IdeaRecord); 3] = [
+        |i| i.spec = Some("p-001-app".into()),
+        |i| i.sprint = Some("s-001".into()),
+        |i| i.task_ids = vec!["t-001".into()],
+    ];
+    for plan in plans {
+        link(&repo, |i| {
+            (i.spec, i.sprint, i.task_ids) = (None, None, Vec::new());
+            plan(i);
+        })
+        .await;
+        let (idea, _) = listed(&repo).await;
+        let reason = delete_item(&repo, &idea.unwrap()).await.unwrap_err();
+        assert!(reason.contains("is kept"), "{reason}");
+    }
+
+    let mut foreign = report.clone();
+    foreign.doc_id = TASK.into();
+    assert!(delete_item(&repo, &foreign).await.is_err());
+    assert!(
+        DocumentStore::new(repo.clone())
+            .get(TASK)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_in_a_report_heading_is_not_listed() {
+    let dir = TempDir::new();
+    let repo = dir.repo().await;
+    put_report(&repo, REPORT, &format!("# Use {TOKEN}\n")).await;
+    let (_, report) = listed(&repo).await;
+    let report = report.unwrap();
+    assert!(!report.title.contains(TOKEN), "{}", report.title);
+    delete_item(&repo, &report).await.unwrap();
 }

@@ -1,4 +1,4 @@
-//! Rendering for the Specs, Tasks, and Sprints browser window.
+//! Rendering for the planning browser window.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -14,12 +14,20 @@ use crate::ui::text::{truncate_to_width, wrap_ranges};
 
 const ROW_HEIGHT: u16 = 2;
 
+#[derive(Clone, Copy)]
+enum TabDetail {
+    Counts,
+    Names,
+    Numbers,
+}
+
 impl PlanningApp {
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
         self.tab_hits.clear();
         self.row_hits.clear();
         self.btn_comment_hit = None;
         self.btn_reload_hit = None;
+        self.btn_delete_hit = None;
         if area.height < 6 || area.width < 28 {
             buf.set_string(
                 area.x,
@@ -54,26 +62,7 @@ impl PlanningApp {
             );
         }
 
-        let tab_y = area.y + 1;
-        let mut x = area.x;
-        for (idx, tab) in PlanningTab::ALL.into_iter().enumerate() {
-            let count = self.snapshot.items(tab).len();
-            let active = self.tab == tab;
-            let text = if active {
-                format!("[{} {} ({count})]", idx + 1, tab.label())
-            } else {
-                format!(" {} {} ({count}) ", idx + 1, tab.label())
-            };
-            let tw = text.width() as u16;
-            let style = if active {
-                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
-            } else {
-                Style::default().fg(Color::Cyan)
-            };
-            buf.set_string(x, tab_y, &text, style);
-            self.tab_hits.push((Rect::new(x, tab_y, tw, 1), tab));
-            x = x.saturating_add(tw + 1);
-        }
+        self.render_tabs(area, area.y + 1, buf);
 
         let sep_y = area.y + 2;
         buf.set_string(
@@ -110,6 +99,56 @@ impl PlanningApp {
         self.render_reader(area, buf);
     }
 
+    /// The tab names, shortened as far as the pane needs: first without counts,
+    /// then as bare numbers beside the open tab.
+    fn render_tabs(&mut self, area: Rect, y: u16, buf: &mut Buffer) {
+        let labels = |detail: TabDetail| -> Vec<String> {
+            PlanningTab::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(idx, tab)| {
+                    let active = self.tab == tab;
+                    let number = idx + 1;
+                    let name = match detail {
+                        TabDetail::Counts => format!(
+                            "{number} {} ({})",
+                            tab.label(),
+                            self.snapshot.items(tab).len()
+                        ),
+                        TabDetail::Numbers if !active => number.to_string(),
+                        _ => format!("{number} {}", tab.label()),
+                    };
+                    if active {
+                        format!("[{name}]")
+                    } else {
+                        format!(" {name} ")
+                    }
+                })
+                .collect()
+        };
+        let fits = |labels: &[String]| {
+            labels.iter().map(|l| l.width() + 1).sum::<usize>() <= usize::from(area.width) + 1
+        };
+        let texts = [TabDetail::Counts, TabDetail::Names]
+            .into_iter()
+            .map(labels)
+            .find(|texts| fits(texts))
+            .unwrap_or_else(|| labels(TabDetail::Numbers));
+
+        let mut x = area.x;
+        for (tab, text) in PlanningTab::ALL.into_iter().zip(texts) {
+            let width = text.width() as u16;
+            let style = if self.tab == tab {
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::default().fg(Color::Cyan)
+            };
+            buf.set_string(x, y, &text, style);
+            self.tab_hits.push((Rect::new(x, y, width, 1), tab));
+            x = x.saturating_add(width + 1);
+        }
+    }
+
     fn render_reader(&mut self, area: Rect, buf: &mut Buffer) {
         if let Some((_, reader)) = self.reader.as_mut() {
             reader.render(area, buf, &ReaderTheme::default());
@@ -119,10 +158,15 @@ impl PlanningApp {
     fn render_list(&mut self, area: Rect, buf: &mut Buffer) {
         let len = self.items().len();
         if len == 0 {
+            let message = if self.tab.needs_store() && !self.snapshot.store_mode {
+                "Needs the workspace store."
+            } else {
+                "No items found."
+            };
             buf.set_string(
                 area.x + 1,
                 area.y,
-                truncate_to_width("No items found.", area.width.saturating_sub(2) as usize),
+                truncate_to_width(message, area.width.saturating_sub(2) as usize),
                 Style::default().fg(Color::DarkGray),
             );
             return;
@@ -265,6 +309,26 @@ impl PlanningApp {
     }
 
     fn render_footer(&mut self, x: u16, y: u16, width: u16, buf: &mut Buffer) {
+        if let Some(item) = &self.confirming {
+            let kind = match item.tab {
+                PlanningTab::Ideas => "idea",
+                _ => "report",
+            };
+            let answer = "? y delete · n keep";
+            let room = usize::from(width)
+                .saturating_sub(answer.width() + kind.width() + "Delete  \"\"".len());
+            let prompt = format!(
+                "Delete {kind} \"{}\"{answer}",
+                truncate_to_width(&clean(&item.title), room)
+            );
+            buf.set_string(
+                x,
+                y,
+                truncate_to_width(&prompt, usize::from(width)),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            );
+            return;
+        }
         if self.commenting {
             let prompt = format!(
                 "Comment> {}_  (Enter save · Esc cancel)",
@@ -284,7 +348,13 @@ impl PlanningApp {
         let reload_btn = "[r Reload]";
         buf.set_string(x, y, comment_btn, Style::default().fg(Color::Cyan));
         self.btn_comment_hit = Some(Rect::new(x, y, comment_btn.len() as u16, 1));
-        let rx = x + comment_btn.len() as u16 + 1;
+        let mut rx = x + comment_btn.len() as u16 + 1;
+        if self.tab.needs_store() {
+            let delete_btn = "[d Delete]";
+            buf.set_string(rx, y, delete_btn, Style::default().fg(Color::Cyan));
+            self.btn_delete_hit = Some(Rect::new(rx, y, delete_btn.len() as u16, 1));
+            rx += delete_btn.len() as u16 + 1;
+        }
         buf.set_string(rx, y, reload_btn, Style::default().fg(Color::Cyan));
         self.btn_reload_hit = Some(Rect::new(rx, y, reload_btn.len() as u16, 1));
         let msg_x = rx + reload_btn.len() as u16 + 2;
@@ -292,7 +362,7 @@ impl PlanningApp {
             let msg = self
                 .status_msg
                 .as_deref()
-                .unwrap_or("Enter open · ↑↓ select · J/K scroll · Tab/1-3 switch · q quit");
+                .unwrap_or("Enter open · ↑↓ select · J/K scroll · Tab/1-5 switch · q quit");
             buf.set_string(
                 msg_x,
                 y,
