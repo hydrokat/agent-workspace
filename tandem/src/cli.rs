@@ -175,7 +175,7 @@ pub enum Command {
     #[command(about = "list pull requests for the workspace repositories")]
     Prs(PrsArgs),
 
-    #[command(about = "browse specs, tasks, and sprints and leave review comments")]
+    #[command(about = "browse specs, tasks, sprints, ideas and feasibility reports")]
     Planning,
 
     #[command(about = "open the Foundry dashboard for this workspace")]

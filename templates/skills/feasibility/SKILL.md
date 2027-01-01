@@ -60,6 +60,8 @@ Fill `assets/report.md` and print it in chat. Write the machine-readable line (`
 
 Print the report in chat first. With `--save`, also write it to `specs/feasibility/YYYY-MM-DD-<slug>.md` (`<slug>` is lowercase letters, digits, and `-`). That folder is not a `p-###-*` phase, so `specs.py` ignores it. Never overwrite an existing report: add `-2`, `-3`, and so on.
 
+In store mode (`.factory/workspace.json` sets `"authority": "store"`), also save the report to the store, so that it shows in the Feasibility tab of tandem mode: `tandem spec write specs/feasibility/<name>.md --base-revision 0 --file specs/feasibility/<name>.md`. Keep the file on disk for `idea.py`, and do not commit it.
+
 ## Mandates
 
 - **Trigger**: Easy to invoke with `/feasibility`.

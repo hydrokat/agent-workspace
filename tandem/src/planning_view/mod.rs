@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod data;
+pub mod delete;
 pub mod render;
 pub mod texts;
 

@@ -10,12 +10,14 @@ use super::protocol::{ERR_INTERNAL, ERR_INVALID_PARAMS};
 use super::tools::{err_json, ok_json, parse_args};
 use crate::factory::redact::RedactContext;
 use crate::foundry::store::FoundryDb;
+use crate::foundry::store::documents::validate_doc_id;
 use crate::foundry::store::models::{
     Actor, AuditRecord, IdeaComment, IdeaRecord, IdeaStatus, MAX_COMMENT_TEXT,
     MAX_COMMENTS_PER_IDEA, MAX_IDEA_TEXT, MAX_IDEA_TITLE, QuestionKind, QuestionRecord,
     QuestionStatus, RepoRecord, TaskRecord, TaskStatus,
 };
 use crate::foundry::store::repo::Repo;
+use crate::planning_view::data::FEASIBILITY_PREFIX;
 use crate::prs::repos::{discover, link_codebase_repo};
 use crate::sanitize::clean;
 
@@ -29,7 +31,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({ "name": "foundry_idea_list", "description": "List Foundry ideas.", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }, "annotations": ro }),
         json!({ "name": "foundry_idea_read", "description": "Read a Foundry idea by id.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ro }),
         json!({ "name": "foundry_idea_create", "description": "Create a Foundry idea.", "inputSchema": { "type": "object", "properties": { "title": { "type": "string" }, "text": { "type": "string" } }, "required": ["title", "text"], "additionalProperties": false }, "annotations": wr }),
-        json!({ "name": "foundry_idea_update", "description": "Update a Foundry idea (title, text, status, verdict, effort, risks, options, sprint, spec, task_ids).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "text": { "type": "string" }, "status": { "type": "string" }, "verdict": { "type": "string" }, "effort": { "type": "string" }, "risks": { "type": "array", "items": { "type": "string" } }, "options": { "type": "array", "items": { "type": "string" } }, "sprint": { "type": "string" }, "spec": { "type": "string" }, "task_ids": { "type": "array", "items": { "type": "string" } } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
+        json!({ "name": "foundry_idea_update", "description": "Update a Foundry idea (title, text, status, verdict, effort, risks, options, sprint, spec, task_ids, feasibility_path).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "text": { "type": "string" }, "status": { "type": "string" }, "verdict": { "type": "string" }, "effort": { "type": "string" }, "risks": { "type": "array", "items": { "type": "string" } }, "options": { "type": "array", "items": { "type": "string" } }, "sprint": { "type": "string" }, "spec": { "type": "string" }, "task_ids": { "type": "array", "items": { "type": "string" } }, "feasibility_path": { "type": "string", "description": "A report under specs/feasibility/." } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
         json!({ "name": "foundry_idea_comment", "description": "Append a comment to a Foundry idea (author comes from the authenticated MCP session).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "text": { "type": "string" } }, "required": ["id", "text"], "additionalProperties": false }, "annotations": wr }),
         json!({ "name": "foundry_idea_delete", "description": "Delete a Foundry idea.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ds }),
         json!({ "name": "foundry_task_list", "description": "List Foundry tasks with optional repo/room/spec/sprint/status filters.", "inputSchema": { "type": "object", "properties": { "repo_id": { "type": "string" }, "room_id": { "type": "string" }, "spec": { "type": "string" }, "sprint": { "type": "string" }, "status": { "type": "string" } }, "additionalProperties": false }, "annotations": ro }),
@@ -52,6 +54,10 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({ "name": "foundry_repo_update", "description": "Update metadata (stack, branch, color, ci_status) for a registered Foundry repo.", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "stack": { "type": "string" }, "branch": { "type": "string" }, "color": { "type": "string" }, "ci_status": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": wr }),
         json!({ "name": "foundry_repo_delete", "description": "Remove a repository registration from Foundry (does not delete git files).", "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }, "annotations": ds }),
     ]
+}
+
+fn is_report_id(path: &str) -> bool {
+    validate_doc_id(path).is_ok() && path.starts_with(FEASIBILITY_PREFIX) && path.ends_with(".md")
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,6 +88,7 @@ struct IdeaUpdateArgs {
     sprint: Option<String>,
     spec: Option<String>,
     task_ids: Option<Vec<String>>,
+    feasibility_path: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +349,14 @@ pub async fn call_tool<D: FoundryDb>(
                 }
                 None => None,
             };
+            if let Some(ref path) = args.feasibility_path
+                && !is_report_id(path)
+            {
+                return Err((
+                    ERR_INVALID_PARAMS,
+                    "feasibility_path must name a .md report under specs/feasibility/".to_string(),
+                ));
+            }
             let new_status = match args.status {
                 Some(v) => Some(parse_idea_status(&v)?),
                 None => None,
@@ -377,6 +392,9 @@ pub async fn call_tool<D: FoundryDb>(
                     }
                     if let Some(ref v) = args.task_ids {
                         idea.task_ids = v.clone();
+                    }
+                    if let Some(ref v) = args.feasibility_path {
+                        idea.feasibility_path = Some(v.clone());
                     }
                 })
                 .await

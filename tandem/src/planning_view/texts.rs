@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::data::{
-    comment_stored, current_timestamp, document_kind, save_comment, user, valid_planning_doc_id,
+    FEASIBILITY_PREFIX, IDEA_PREFIX, comment_stored, current_timestamp, save_comment,
+    stated_verdict, user, valid_planning_doc_id,
 };
 use crate::factory::redact::{RedactContext, redact};
 use crate::factory::store::write_atomic;
@@ -14,8 +15,9 @@ use crate::foundry::store::documents::{
     DocWriteOp, DocumentError, DocumentStore, ExpectedRevision, validate_doc_id,
 };
 use crate::foundry::store::models::{
-    AuditRecord, DocumentMediaType, IdeaRecord, MAX_IDEA_TEXT, MAX_IDEA_TITLE, Record, SpecRecord,
-    SprintRecord, TaskRecord,
+    Actor, AuditRecord, DocumentMediaType, IdeaComment, IdeaRecord, MAX_COMMENT_TEXT,
+    MAX_COMMENTS_PER_IDEA, MAX_IDEA_TEXT, MAX_IDEA_TITLE, Record, SpecRecord, SprintRecord,
+    TaskRecord,
 };
 use crate::foundry::store::repo::{Repo, sha256_hex};
 use crate::foundry::store::{FoundryDb, MAX_DOCUMENT_BYTES};
@@ -81,10 +83,13 @@ fn document(doc_id: &str, raw: &str, version: String, label: &str) -> ReaderDoc 
         "SPRINT"
     } else if doc_id.ends_with("/impl.md") {
         "SPEC"
+    } else if doc_id.starts_with(FEASIBILITY_PREFIX) {
+        "FEASIBILITY"
     } else {
         "TASK"
     };
     let name = doc_id
+        .trim_start_matches(FEASIBILITY_PREFIX)
         .trim_start_matches("specs/")
         .trim_start_matches("sprints/")
         .trim_end_matches(".md")
@@ -175,6 +180,9 @@ pub fn save_file(
 }
 
 pub async fn open_stored<D: FoundryDb>(repo: &Repo<D>, doc_id: &str) -> Result<ReaderDoc, String> {
+    if let Some(id) = doc_id.strip_prefix(IDEA_PREFIX) {
+        return Ok(idea_doc(&find::<D, IdeaRecord>(repo, id).await?));
+    }
     check_id(doc_id)?;
     let record = DocumentStore::new(repo.clone())
         .get(doc_id)
@@ -202,9 +210,19 @@ pub async fn save_stored<D: FoundryDb>(
         .await
         .map_err(text_of)?
         .ok_or_else(|| format!("{doc_id} is no longer in the store."))?;
+    if doc_id.starts_with(FEASIBILITY_PREFIX)
+        && revision == current.revision
+        && stated_verdict(&current.body).is_some()
+        && stated_verdict(body).is_none()
+    {
+        return Err(
+            "The report's verdict line would be lost: keep `<!-- feasibility: {...} -->` with a known verdict and effort."
+                .to_string(),
+        );
+    }
     let op = DocWriteOp {
         id: doc_id.to_string(),
-        kind: document_kind(doc_id),
+        kind: current.kind,
         media_type: DocumentMediaType::Markdown,
         body: with_line_breaks_of(&current.body, body),
         meta: current.meta,
@@ -216,6 +234,69 @@ pub async fn save_stored<D: FoundryDb>(
             open_stored(repo, doc_id).await.map(SaveOutcome::Conflict)
         }
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Saves what the window lists: an idea or a stored document.
+pub async fn save_item<D: FoundryDb>(
+    repo: &Repo<D>,
+    doc_id: &str,
+    title: &str,
+    body: &str,
+    version: &str,
+) -> Result<SaveOutcome, String> {
+    match doc_id.strip_prefix(IDEA_PREFIX) {
+        Some(id) => save_idea(repo, id, title, body, version).await,
+        None => save_stored(repo, doc_id, body, version).await,
+    }
+}
+
+pub async fn comment_idea<D: FoundryDb>(
+    repo: &Repo<D>,
+    id: &str,
+    text: String,
+    actor: Actor,
+) -> Result<String, String> {
+    let text = clean(&text).trim().to_string();
+    if text.is_empty() || text.chars().count() > MAX_COMMENT_TEXT {
+        return Err(format!(
+            "Comment must be 1..={MAX_COMMENT_TEXT} characters."
+        ));
+    }
+    let comment_id = format!("cmt-{}", uuid::Uuid::new_v4().simple());
+    let comment = IdeaComment {
+        id: comment_id.clone(),
+        author: actor.clone(),
+        text,
+        created_at: repo.now(),
+    };
+    let mut limit_reached = false;
+    match repo
+        .update::<IdeaRecord>(id, |idea| {
+            if idea.comments.len() >= MAX_COMMENTS_PER_IDEA {
+                limit_reached = true;
+                return;
+            }
+            idea.comments.push(comment.clone());
+        })
+        .await
+    {
+        Ok(Some(_)) if limit_reached => Err(format!(
+            "Idea {id} reached the {MAX_COMMENTS_PER_IDEA}-comment limit."
+        )),
+        Ok(Some(_)) => {
+            let _ = repo
+                .audit(
+                    actor,
+                    "foundry.idea.comment",
+                    id,
+                    json!({ "comment_id": comment_id }),
+                )
+                .await;
+            Ok(format!("Comment added to {id}."))
+        }
+        Ok(None) => Err(format!("Idea {id} not found.")),
+        Err(err) => Err(format!("Failed to comment on {id}: {err}")),
     }
 }
 
@@ -453,6 +534,7 @@ pub fn open_document(workspace: &Path, doc_id: &str) -> Result<ReaderDoc, String
 pub fn save_document(
     workspace: &Path,
     doc_id: &str,
+    title: &str,
     body: &str,
     version: &str,
 ) -> Result<SaveOutcome, String> {
@@ -461,7 +543,7 @@ pub fn save_document(
     }
     #[cfg(unix)]
     return super::data::with_store(workspace, |repo| async move {
-        save_stored(&repo, doc_id, body, version).await
+        save_item(&repo, doc_id, title, body, version).await
     });
     #[cfg(not(unix))]
     Err("Store mode requires Unix domain sockets.".to_string())

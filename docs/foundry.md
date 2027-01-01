@@ -45,6 +45,12 @@ gate), shortcut keys type literally.
 `Enter`, or a click on the selected row, opens an idea, sprint, spec or task in a window.
 The Specs, Tasks & Sprints browser of tandem mode opens the same window.
 
+That browser also has **Ideas** (`4`) and **Feasibility** (`5`) tabs in store mode. Ideas are
+the ones the Foundry lists; reports are `specs/feasibility/*.md`. There, `c` comments, `Enter`
+opens the item to read or edit, and `d` deletes it after `y`. An idea that has a spec, sprint
+or tasks is kept. Deleting a report clears the link and verdict on its idea. An edit of a
+report must keep its `<!-- feasibility: {...} -->` line.
+
 | Key | What it does |
 |---|---|
 | `↑`/`↓`, `PgUp`/`PgDn`, `Home`/`End`, wheel | Scroll |

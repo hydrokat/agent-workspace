@@ -338,7 +338,7 @@ Repetitive steps run as small Python 3 scripts (standard library only) that prin
 
 ## tandem: run several AI CLIs side by side
 
-`init` and `update` install `./run.sh` in your workspace (the tandem project goes under `.agent-workspace/tandem/`). `./run.sh` launches **tandem**: your `claude`, `agy`, and (optionally) `opencode` sessions in one tmux window, an agent sidebar on the left, a responsive multi-agent grid in the main area, and a 6-tab status window below.
+`init` and `update` install `./run.sh` in your workspace (the tandem project goes under `.agent-workspace/tandem/`). `./run.sh` launches **tandem**: your `claude`, `agy`, and (optionally) `opencode` sessions in one tmux window, an agent sidebar on the left, a responsive multi-agent grid in the main area, and a 6-tab status window below. The sidebar's **Specs & Sprints** row opens a window with Sprints, Specs, Tasks, Ideas and Feasibility tabs; in store mode, ideas and feasibility reports can be read, commented on, edited and deleted there.
 
 ```bash
 ./run.sh            # check dependencies, ask before installing/updating, then launch

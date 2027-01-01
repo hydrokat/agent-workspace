@@ -1,4 +1,4 @@
-//! State and input handling for the Specs, Tasks, and Sprints browser window.
+//! State and input handling for the planning browser window.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Rect;
 
 use super::data::{PlanningItem, PlanningSnapshot, PlanningTab, load_workspace, save_comment};
+use super::delete::delete_in_workspace;
 use super::texts::{SaveOutcome, open_document, save_document};
 
 use crate::sanitize::clean;
@@ -15,8 +16,10 @@ use crate::ui::reader::{Reader, ReaderAction, ReaderDoc};
 pub type Loader = Arc<dyn Fn() -> Result<PlanningSnapshot, String> + Send + Sync>;
 /// Opens a document by its id.
 pub type TextOpener = Arc<dyn Fn(&str) -> Result<ReaderDoc, String> + Send + Sync>;
-/// Saves a document: its id, its text, and the version that was opened.
-pub type TextSaver = Arc<dyn Fn(&str, &str, &str) -> Result<SaveOutcome, String> + Send + Sync>;
+/// Saves a document: its id, title, text, and the version that was opened.
+pub type TextSaver =
+    Arc<dyn Fn(&str, &str, &str, &str) -> Result<SaveOutcome, String> + Send + Sync>;
+pub type Deleter = Arc<dyn Fn(&PlanningItem) -> Result<(), String> + Send + Sync>;
 pub type CommentSaver = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
 pub struct PlanningApp {
@@ -35,6 +38,10 @@ pub struct PlanningApp {
     pub row_hits: Vec<(Rect, usize)>,
     pub btn_comment_hit: Option<Rect>,
     pub btn_reload_hit: Option<Rect>,
+    pub btn_delete_hit: Option<Rect>,
+    /// The item that `y` would delete.
+    pub confirming: Option<PlanningItem>,
+    pub deleter: Deleter,
     pub list_area: Rect,
     pub detail_area: Rect,
     loader: Loader,
@@ -57,7 +64,8 @@ impl PlanningApp {
     }
 
     pub fn with_io(workspace: PathBuf, loader: Loader, saver: CommentSaver) -> Self {
-        let (open_in, save_in) = (workspace.clone(), workspace.clone());
+        let (open_in, save_in, delete_in) =
+            (workspace.clone(), workspace.clone(), workspace.clone());
         let mut app = Self {
             workspace,
             snapshot: PlanningSnapshot::default(),
@@ -74,13 +82,16 @@ impl PlanningApp {
             row_hits: Vec::new(),
             btn_comment_hit: None,
             btn_reload_hit: None,
+            btn_delete_hit: None,
+            confirming: None,
+            deleter: Arc::new(move |item| delete_in_workspace(&delete_in, item)),
             list_area: Rect::default(),
             detail_area: Rect::default(),
             loader,
             saver,
             opener: Arc::new(move |id| open_document(&open_in, id)),
-            text_saver: Arc::new(move |id, body, version| {
-                save_document(&save_in, id, body, version)
+            text_saver: Arc::new(move |id, title, body, version| {
+                save_document(&save_in, id, title, body, version)
             }),
             reader: None,
         };
@@ -119,13 +130,15 @@ impl PlanningApp {
                 Ok(()) => reader.commented((self.opener)(id)),
                 Err(reason) => reader.failed(&reason),
             },
-            ReaderAction::Save { body, version, .. } => {
-                match (self.text_saver)(id, &body, &version) {
-                    Ok(SaveOutcome::Saved(doc)) => reader.replace(doc, "Saved."),
-                    Ok(SaveOutcome::Conflict(newer)) => reader.conflict(newer),
-                    Err(reason) => reader.failed(&format!("Not saved: {reason}")),
-                }
-            }
+            ReaderAction::Save {
+                title,
+                body,
+                version,
+            } => match (self.text_saver)(id, &title, &body, &version) {
+                Ok(SaveOutcome::Saved(doc)) => reader.replace(doc, "Saved."),
+                Ok(SaveOutcome::Conflict(newer)) => reader.conflict(newer),
+                Err(reason) => reader.failed(&format!("Not saved: {reason}")),
+            },
         }
         self.reload();
     }
@@ -221,6 +234,36 @@ impl PlanningApp {
         self.dirty = true;
     }
 
+    fn ask_to_delete(&mut self) {
+        if !self.tab.needs_store() {
+            self.status_msg = Some("Only ideas and reports can be deleted.".into());
+        } else if let Some(item) = self.current_item() {
+            self.confirming = Some(item.clone());
+        } else {
+            self.status_msg = Some("Nothing selected to delete.".into());
+        }
+        self.dirty = true;
+    }
+
+    fn answer_delete(&mut self, delete: bool) {
+        let Some(item) = self.confirming.take() else {
+            return;
+        };
+        self.status_msg = Some(if !delete {
+            "Kept.".into()
+        } else {
+            match (self.deleter)(&item) {
+                Ok(()) => {
+                    self.reload();
+                    self.detail_scroll = 0;
+                    "Deleted.".into()
+                }
+                Err(reason) => format!("Not deleted: {reason}"),
+            }
+        });
+        self.dirty = true;
+    }
+
     pub fn handle_key(&mut self, key: &KeyEvent) {
         if let Some((_, reader)) = self.reader.as_mut() {
             let action = reader.handle_key(key);
@@ -229,6 +272,11 @@ impl PlanningApp {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+
+        if self.confirming.is_some() {
+            self.answer_delete(matches!(key.code, KeyCode::Char('y' | 'Y')));
             return;
         }
 
@@ -261,6 +309,8 @@ impl PlanningApp {
             KeyCode::Char('1') => self.set_tab(PlanningTab::Sprints),
             KeyCode::Char('2') => self.set_tab(PlanningTab::Specs),
             KeyCode::Char('3') => self.set_tab(PlanningTab::Tasks),
+            KeyCode::Char('4') => self.set_tab(PlanningTab::Ideas),
+            KeyCode::Char('5') => self.set_tab(PlanningTab::Feasibility),
             KeyCode::Up | KeyCode::Char('k') if self.selected > 0 => {
                 self.selected -= 1;
                 self.detail_scroll = 0;
@@ -292,6 +342,7 @@ impl PlanningApp {
                 }
                 self.dirty = true;
             }
+            KeyCode::Char('d') => self.ask_to_delete(),
             KeyCode::Enter => self.open_selected(),
             KeyCode::Char('r') => {
                 self.status_msg = Some("Reloaded.".into());
@@ -311,6 +362,10 @@ impl PlanningApp {
         let row = mouse.row;
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.confirming.is_some() {
+                    self.answer_delete(false);
+                    return;
+                }
                 if let Some(&(_, tab)) = self.tab_hits.iter().find(|(r, _)| contains(*r, col, row))
                 {
                     self.set_tab(tab);
@@ -322,6 +377,10 @@ impl PlanningApp {
                         self.comment_input.clear();
                     }
                     self.dirty = true;
+                    return;
+                }
+                if self.btn_delete_hit.is_some_and(|r| contains(r, col, row)) {
+                    self.ask_to_delete();
                     return;
                 }
                 if self.btn_reload_hit.is_some_and(|r| contains(r, col, row)) {
@@ -340,6 +399,7 @@ impl PlanningApp {
                     self.dirty = true;
                 }
             }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.confirming.is_some() => {}
             MouseEventKind::ScrollUp => {
                 if contains(self.detail_area, col, row) {
                     self.detail_scroll = self.detail_scroll.saturating_sub(3);

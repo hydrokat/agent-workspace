@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Ideas and Feasibility tabs in tandem mode (Version impact: Minor)**: the Specs, Tasks & Sprints window lists ideas and feasibility reports from the workspace store. Both can be read, commented on, edited and deleted; a delete asks first. `/idea` records the idea there and links its report, and `foundry_idea_update` takes `feasibility_path`.
+
 ## [2.10.0] — 2026-12-31
 
 Gets a stuck Foundry sprint moving: merges made anywhere finish their tasks, `[APPROVE]` and `[MERGE]` work when you work alone, auto-merge runs in the dashboard, and a sprint can be cancelled (`p-073`). **Version impact: Minor.**

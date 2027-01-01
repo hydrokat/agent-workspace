@@ -311,3 +311,55 @@ async fn every_record_saves_with_all_its_fields() {
     assert_eq!(saved, all, "a table has no record in this test");
     close(db, repo).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_is_linked_only_from_the_feasibility_folder() {
+    let dir = TempDir::new();
+    let (db, repo) = open(&dir).await;
+    let created = tool(
+        &repo,
+        "foundry_idea_create",
+        json!({ "title": "Dark mode", "text": "Please" }),
+    )
+    .await;
+    let id = created["idea"]["id"].as_str().unwrap().to_string();
+
+    let linked = tool(
+        &repo,
+        "foundry_idea_update",
+        json!({ "id": id, "feasibility_path": "specs/feasibility/2027-01-01-dark-mode.md" }),
+    )
+    .await;
+    assert_eq!(
+        linked["idea"]["feasibility_path"],
+        "specs/feasibility/2027-01-01-dark-mode.md"
+    );
+
+    for bad in [
+        "specs/p-001-app/impl.md",
+        "specs/feasibility/../p-001-app/impl.md",
+        "specs/feasibility/notes.txt",
+        "/etc/passwd",
+    ] {
+        let actor = Actor {
+            kind: ActorKind::Agent,
+            id: "orchestrator:s-1".to_string(),
+        };
+        let refused = call_tool(
+            "foundry_idea_update",
+            json!({ "id": id, "feasibility_path": bad }),
+            &repo,
+            actor,
+            &RedactContext::default(),
+            None,
+        )
+        .await;
+        assert!(refused.is_err(), "{bad}: {refused:?}");
+    }
+    let idea = repo.get::<IdeaRecord>(&id).await.unwrap().unwrap();
+    assert_eq!(
+        idea.feasibility_path.as_deref(),
+        Some("specs/feasibility/2027-01-01-dark-mode.md")
+    );
+    close(db, repo).await;
+}

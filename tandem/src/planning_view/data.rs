@@ -1,15 +1,16 @@
-//! Data loading and review comment persistence for the Specs/Tasks/Sprints window.
+//! Data loading and review comment persistence for the planning window.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use super::texts::comment_idea;
 use crate::factory::redact::{RedactContext, redact};
 use crate::factory::store::write_atomic;
 use crate::foundry::store::FoundryDb;
 #[cfg(unix)]
 use crate::foundry::store::client::RemoteDb;
 use crate::foundry::store::documents::{DocWriteOp, DocumentStore, ExpectedRevision};
-use crate::foundry::store::models::{Actor, ActorKind, DocumentKind, DocumentMediaType};
+use crate::foundry::store::models::{Actor, ActorKind, DocumentMediaType, IdeaRecord};
 use crate::foundry::store::repo::Repo;
 use crate::planning::specs::{list_phases, parse_phase};
 use crate::planning::sprints::list_sprints;
@@ -19,39 +20,55 @@ use crate::sources::planning::database_is_in_charge;
 
 pub const REVIEW_COMMENTS_HEADING: &str = "## Review Comments";
 pub const MAX_COMMENT_CHARS: usize = 1000;
+pub const FEASIBILITY_PREFIX: &str = "specs/feasibility/";
+pub const IDEA_PREFIX: &str = "ideas/";
+const VERDICTS: [&str; 4] = [
+    "feasible",
+    "feasible-with-caveats",
+    "needs-spike",
+    "not-feasible",
+];
+const EFFORTS: [&str; 4] = ["S", "M", "L", "XL"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanningTab {
     Sprints,
     Specs,
     Tasks,
+    Ideas,
+    Feasibility,
 }
 
 impl PlanningTab {
-    pub const ALL: [Self; 3] = [Self::Sprints, Self::Specs, Self::Tasks];
+    pub const ALL: [Self; 5] = [
+        Self::Sprints,
+        Self::Specs,
+        Self::Tasks,
+        Self::Ideas,
+        Self::Feasibility,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Sprints => "Sprints",
             Self::Specs => "Specs",
             Self::Tasks => "Tasks",
+            Self::Ideas => "Ideas",
+            Self::Feasibility => "Feasibility",
         }
+    }
+
+    /// Whether folder mode has nothing to show in this tab.
+    pub const fn needs_store(self) -> bool {
+        matches!(self, Self::Ideas | Self::Feasibility)
     }
 
     pub fn next(self) -> Self {
-        match self {
-            Self::Sprints => Self::Specs,
-            Self::Specs => Self::Tasks,
-            Self::Tasks => Self::Sprints,
-        }
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 
     pub fn prev(self) -> Self {
-        match self {
-            Self::Sprints => Self::Tasks,
-            Self::Specs => Self::Sprints,
-            Self::Tasks => Self::Specs,
-        }
+        Self::ALL[(self as usize + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 }
 
@@ -72,6 +89,8 @@ pub struct PlanningSnapshot {
     pub sprints: Vec<PlanningItem>,
     pub specs: Vec<PlanningItem>,
     pub tasks: Vec<PlanningItem>,
+    pub ideas: Vec<PlanningItem>,
+    pub feasibility: Vec<PlanningItem>,
     pub store_mode: bool,
 }
 
@@ -81,6 +100,8 @@ impl PlanningSnapshot {
             PlanningTab::Sprints => &self.sprints,
             PlanningTab::Specs => &self.specs,
             PlanningTab::Tasks => &self.tasks,
+            PlanningTab::Ideas => &self.ideas,
+            PlanningTab::Feasibility => &self.feasibility,
         }
     }
 }
@@ -266,6 +287,100 @@ pub async fn load_from_docs<D: Documents>(
     Ok(snap)
 }
 
+fn safe_line(text: &str, context: &RedactContext) -> String {
+    redact(&clean(text), context).into_string()
+}
+
+pub(super) fn report_item(doc_id: String, body: String) -> PlanningItem {
+    let name = doc_id
+        .trim_start_matches(FEASIBILITY_PREFIX)
+        .trim_end_matches(".md")
+        .to_string();
+    let title = body
+        .lines()
+        .find_map(|line| line.strip_prefix("# "))
+        .map_or_else(
+            || name.clone(),
+            |line| safe_line(line.trim(), &RedactContext::from_env()),
+        );
+    PlanningItem {
+        tab: PlanningTab::Feasibility,
+        id: name.clone(),
+        title,
+        status: stated_verdict(&body).unwrap_or_else(|| "no verdict".into()),
+        subtitle: name,
+        comments: parse_review_comments(&body),
+        doc_id,
+        body,
+    }
+}
+
+/// The verdict on a report's machine-readable line, as `idea.py` reads it.
+pub(super) fn stated_verdict(body: &str) -> Option<String> {
+    let json = body.lines().find_map(|line| {
+        line.strip_prefix("<!-- feasibility: ")?
+            .strip_suffix(" -->")
+    })?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let one_of = |key: &str, allowed: &[&str]| {
+        let stated = value.get(key)?.as_str()?;
+        allowed.contains(&stated).then(|| stated.to_string())
+    };
+    one_of("effort", &EFFORTS)?;
+    one_of("verdict", &VERDICTS)
+}
+
+pub(super) fn idea_item(idea: IdeaRecord, context: &RedactContext) -> PlanningItem {
+    let status = serde_json::to_value(idea.status)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into());
+    PlanningItem {
+        tab: PlanningTab::Ideas,
+        title: safe_line(&idea.title, context),
+        status,
+        subtitle: idea.id.clone(),
+        doc_id: format!("{IDEA_PREFIX}{}", idea.id),
+        comments: idea
+            .comments
+            .iter()
+            .map(|c| safe_line(&format!("{}: {}", c.author.id, c.text), context))
+            .collect(),
+        body: idea.text,
+        id: idea.id,
+    }
+}
+
+/// Everything the window lists in store mode.
+pub async fn load_stored<D: FoundryDb>(repo: &Repo<D>) -> Result<PlanningSnapshot, String> {
+    let actor = Actor {
+        kind: ActorKind::User,
+        id: "planning-view".into(),
+    };
+    let docs = StoreDocuments::new(DocumentStore::new(repo.clone()), actor);
+    let mut snap = load_from_docs(&docs, true).await?;
+
+    let mut ideas: Vec<IdeaRecord> = repo.list().await.map_err(|e| e.to_string())?;
+    ideas.sort_by(|a, b| b.created_at.total_cmp(&a.created_at));
+    let context = RedactContext::from_env();
+    snap.ideas = ideas
+        .into_iter()
+        .map(|idea| idea_item(idea, &context))
+        .collect();
+
+    let mut reports = docs
+        .list_prefix(FEASIBILITY_PREFIX)
+        .await
+        .map_err(|e| e.to_string())?;
+    reports.retain(|(id, _)| id.ends_with(".md"));
+    reports.sort();
+    snap.feasibility = reports
+        .into_iter()
+        .map(|(id, body)| report_item(id, body))
+        .collect();
+    Ok(snap)
+}
+
 pub(super) fn current_timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
@@ -290,7 +405,8 @@ pub fn load_workspace(workspace: &Path) -> Result<PlanningSnapshot, String> {
 }
 
 pub fn save_comment(workspace: &Path, doc_id: &str, comment: &str) -> Result<(), String> {
-    if !valid_planning_doc_id(doc_id) {
+    let stored_idea = doc_id.starts_with(IDEA_PREFIX) && database_is_in_charge(workspace);
+    if !stored_idea && !valid_planning_doc_id(doc_id) {
         return Err(format!(
             "Refusing to comment on invalid document path: {doc_id}"
         ));
@@ -349,28 +465,7 @@ where
 
 #[cfg(unix)]
 fn load_workspace_store(workspace: &Path) -> Result<PlanningSnapshot, String> {
-    with_store(workspace, |repo| async {
-        let actor = Actor {
-            kind: ActorKind::User,
-            id: "planning-view".into(),
-        };
-        let docs = StoreDocuments::new(DocumentStore::new(repo), actor);
-        load_from_docs(&docs, true).await
-    })
-}
-
-pub(super) fn document_kind(doc_id: &str) -> DocumentKind {
-    if doc_id.starts_with("sprints/") {
-        if doc_id.ends_with("/sprint.md") {
-            DocumentKind::Sprint
-        } else {
-            DocumentKind::SprintDoc
-        }
-    } else if doc_id.ends_with("/impl.md") {
-        DocumentKind::SpecImpl
-    } else {
-        DocumentKind::SpecTask
-    }
+    with_store(workspace, |repo| async move { load_stored(&repo).await })
 }
 
 pub(super) fn user() -> Actor {
@@ -387,6 +482,11 @@ pub async fn comment_stored<D: FoundryDb>(
     comment: &str,
     timestamp: &str,
 ) -> Result<(), String> {
+    if let Some(id) = doc_id.strip_prefix(IDEA_PREFIX) {
+        return comment_idea(repo, id, comment.to_string(), user())
+            .await
+            .map(|_| ());
+    }
     let store = DocumentStore::new(repo.clone());
     let doc = store
         .get(doc_id)
@@ -396,7 +496,7 @@ pub async fn comment_stored<D: FoundryDb>(
     let updated = append_review_comment(&doc.body, comment, timestamp)?;
     let op = DocWriteOp {
         id: doc_id.to_string(),
-        kind: document_kind(doc_id),
+        kind: doc.kind,
         media_type: DocumentMediaType::Markdown,
         body: updated,
         meta: doc.meta,

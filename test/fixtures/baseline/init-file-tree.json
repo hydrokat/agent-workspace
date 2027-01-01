@@ -261,6 +261,7 @@
   ".agent-workspace/tandem/src/planning/waves.rs",
   ".agent-workspace/tandem/src/planning_view/app.rs",
   ".agent-workspace/tandem/src/planning_view/data.rs",
+  ".agent-workspace/tandem/src/planning_view/delete.rs",
   ".agent-workspace/tandem/src/planning_view/mod.rs",
   ".agent-workspace/tandem/src/planning_view/render.rs",
   ".agent-workspace/tandem/src/planning_view/texts.rs",
