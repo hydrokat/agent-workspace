@@ -40,7 +40,7 @@ Commands:
   rename-agent      rename an agent to a custom label
   factory           Factory Mode commands (deprecated): ideas, events, status, rebuild
   prs               list pull requests for the workspace repositories
-  planning          browse specs, tasks, and sprints and leave review comments
+  planning          browse specs, tasks, sprints, ideas and feasibility reports
   foundry           open the Foundry dashboard for this workspace
   agent-setup       install the Foundry's agent: its script, and the locked packages from npm
   self-check        check what the Foundry needs: tandem, Bun, the agent and Claude Code

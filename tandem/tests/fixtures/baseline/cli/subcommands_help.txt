@@ -268,7 +268,7 @@ Options:
 
 
 === SUBCOMMAND: planning ===
-browse specs, tasks, and sprints and leave review comments
+browse specs, tasks, sprints, ideas and feasibility reports
 
 Usage: planning
 
