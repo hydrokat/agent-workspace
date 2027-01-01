@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.11.0] — 2027-01-01
+
+Adds Ideas and Feasibility tabs to tandem mode (`p-080`). **Version impact: Minor.**
+
 ### Added
 
 - **Ideas and Feasibility tabs in tandem mode (Version impact: Minor)**: the Specs, Tasks & Sprints window lists ideas and feasibility reports from the workspace store. Both can be read, commented on, edited and deleted; a delete asks first. `/idea` records the idea there and links its report, and `foundry_idea_update` takes `feasibility_path`.
